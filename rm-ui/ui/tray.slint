@@ -1,0 +1,33 @@
+// tray.slint — system tray icon and menu (Step 9 of §10).
+// Slint 1.19 SystemTrayIcon is a top-level component: it is instantiated next
+// to the main window and shares the Slint event loop with it.
+
+import { ThemeDark } from "themes/dark.slint";
+
+export component TrayIcon inherits SystemTrayIcon {
+    icon: @image-url("../assets/rustmixer.ico");
+    tooltip: "RustMixer";
+    visible: true;
+
+    callback show-window();
+    callback quit-requested();
+    callback toggle-monitor-mute();
+
+    Menu {
+        MenuItem {
+            title: "Show RustMixer";
+            activated => { root.show-window(); }
+        }
+        MenuItem {
+            title: "Toggle Monitor Mute";
+            activated => { root.toggle-monitor-mute(); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit-requested(); }
+        }
+    }
+
+    clicked => { root.show-window(); }
+}

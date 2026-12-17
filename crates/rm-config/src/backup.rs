@@ -10,7 +10,6 @@
 //! `max_files` files (the oldest are removed first).
 
 use crate::error::ConfigError;
-use crate::profile::save_profile_as;
 use crate::types::{AppProfile, BackupConfig, RustMixerPaths};
 use std::{
     fs,
@@ -250,8 +249,30 @@ pub fn backup_profile_on_close(
     profile: &AppProfile,
     now: SystemTime,
 ) -> Result<PathBuf, ConfigError> {
-    let name = format!("{}-{}", profile.name, format_timestamp(now));
-    save_profile_as(paths, &name, profile)
+    // Snapshots are written to `backups\sessions\` (not `profiles\`) so they
+    // never show up in the profile list and are only pruned by [`prune_sessions`].
+    fs::create_dir_all(&paths.backup_sessions).map_err(|source| {
+        ConfigError::DirectoryCreate {
+            path: paths.backup_sessions.display().to_string(),
+            source,
+        }
+    })?;
+
+    let safe_name = if crate::profile::validate_profile_name(&profile.name).is_ok() {
+        profile.name.as_str()
+    } else {
+        "profile"
+    };
+    let path = paths
+        .backup_sessions
+        .join(format!("{safe_name}-{}.toml", format_timestamp(now)));
+    let text = crate::profile::serialize_profile(profile)?;
+
+    fs::write(&path, text.as_bytes()).map_err(|source| ConfigError::WriteError {
+        path: path.display().to_string(),
+        source,
+    })?;
+    Ok(path)
 }
 
 /// Writes `contents` into `backups\crash\crash-<YYYYMMDD-HHMMSS>.json`.

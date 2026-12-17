@@ -50,10 +50,14 @@ pub use types::{
 };
 
 mod engine;
+mod process;
 mod session;
 mod system;
 mod watchdog;
 mod wasapi;
 
 pub use engine::AudioEngine;
+pub use process::{
+    display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of,
+};
 pub use system::detect_windows_capabilities;

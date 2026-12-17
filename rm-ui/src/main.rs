@@ -64,9 +64,10 @@ mod ui {
 mod app;
 mod audio_bridge;
 mod config_bridge;
+mod hotkeys;
 
 use crate::app::ChannelsRefresh;
-use crate::ui::MainWindow;
+use crate::ui::{MainWindow, TrayIcon};
 use anyhow::Context;
 use once_cell::sync::OnceLock;
 use parking_lot::Mutex;
@@ -144,13 +145,116 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
+    // Step 9: system tray icon + menu. The tray shares the event loop with the
+    // main window; failing to create it must not abort the application.
+    let tray = match TrayIcon::new() {
+        Ok(tray) => {
+            let ui_weak = ui.as_weak();
+            tray.on_show_window(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    let _ = ui.show();
+                }
+            });
+            let ui_weak = ui.as_weak();
+            let state_for_tray = Arc::clone(&state);
+            tray.on_quit_requested(move || {
+                if let Err(error) = state_for_tray.lock().save_on_close() {
+                    tracing::error!(%error, "failed to save profile from tray quit");
+                }
+                if let Some(ui) = ui_weak.upgrade() {
+                    let _ = ui.hide();
+                }
+            });
+            let ui_weak = ui.as_weak();
+            let state_for_tray = Arc::clone(&state);
+            tray.on_toggle_monitor_mute(move || {
+                let mut state = state_for_tray.lock();
+                if state.toggle_master_mute("Monitor") {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_master_monitor_muted(state.master_monitor_muted);
+                    }
+                }
+            });
+            tracing::info!("system tray icon created");
+            Some(tray)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "system tray unavailable; continuing without it");
+            None
+        }
+    };
+
+    // Step 9: global hotkeys. Absent or invalid bindings are logged and skipped;
+    // hotkeys are an optional feature and never block startup (§9.2).
+    let hotkey_manager = match hotkeys::HotkeyManager::new(&state.lock().profile.hotkeys) {
+        Ok(manager) => {
+            tracing::info!(count = manager.len(), "global hotkeys registered");
+            Some(manager)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "global hotkeys unavailable");
+            None
+        }
+    };
+
     ui.run().context("running the Slint event loop")?;
+    // Hotkey polling happens on the UI thread; `global-hotkey` requires the
+    // Win32 message loop that Slint already runs here.
+    let hotkey_timer = slint::Timer::default();
+    if let Some(manager) = hotkey_manager {
+        let state = Arc::clone(&state);
+        let ui_weak = ui.as_weak();
+        hotkey_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(UI_REFRESH_MS),
+            move || {
+                let Some(action) = manager.poll() else {
+                    return;
+                };
+                let Some(ui) = ui_weak.upgrade() else {
+                    return;
+                };
+                let mut state = state.lock();
+                match action {
+                    hotkeys::HotkeyAction::ToggleMonitorMute => {
+                        if state.toggle_master_mute("Monitor") {
+                            ui.set_master_monitor_muted(state.master_monitor_muted);
+                        }
+                    }
+                    hotkeys::HotkeyAction::ToggleStreamMute => {
+                        if state.toggle_master_mute("Stream") {
+                            ui.set_master_stream_muted(state.master_stream_muted);
+                        }
+                    }
+                    hotkeys::HotkeyAction::VolumeUpMonitor => {
+                        let next = (state.master_monitor_vol + hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
+                        if state.set_master_volume("Monitor", next) {
+                            ui.set_master_monitor_volume(state.master_monitor_vol);
+                        }
+                    }
+                    hotkeys::HotkeyAction::VolumeDownMonitor => {
+                        let next = (state.master_monitor_vol - hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
+                        if state.set_master_volume("Monitor", next) {
+                            ui.set_master_monitor_volume(state.master_monitor_vol);
+                        }
+                    }
+                    hotkeys::HotkeyAction::ToggleMiniMode => {
+                        state.status_text = "mini mode toggled".to_owned();
+                        ui.set_status_text(state.status_text.as_str().into());
+                    }
+                }
+            },
+        );
+    }
+
 
     // Clean close (§0.9): keep the volumes as they are and persist the profile.
     if let Err(error) = state.lock().save_on_close() {
         tracing::error!(%error, "failed to save the profile on clean close");
     }
+    drop(hotkey_timer);
     drop(refresh_timer);
+    drop(tray);
     Ok(())
 }
 

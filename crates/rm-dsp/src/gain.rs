@@ -209,16 +209,26 @@ impl Gain {
     /// Advances the ramp by one frame and returns the gain to apply.
     fn next_gain(&mut self) -> f32 {
         if self.frames_left > 0 {
-            let next = self.current + self.step;
-            let passed_target = (self.step > 0.0 && next >= self.target)
-                || (self.step < 0.0 && next <= self.target);
-            if passed_target {
+            let remaining = self.frames_left.saturating_sub(1);
+            if remaining == 0 {
+                // Snap exactly to the target on the last ramp frame: summing
+                // `ramp_frames` steps in f32 can otherwise end a rounding error
+                // short of the target.
                 self.current = self.target;
                 self.step = 0.0;
                 self.frames_left = 0;
             } else {
-                self.current = next;
-                self.frames_left = self.frames_left.saturating_sub(1);
+                let next = self.current + self.step;
+                let passed_target = (self.step > 0.0 && next >= self.target)
+                    || (self.step < 0.0 && next <= self.target);
+                if passed_target {
+                    self.current = self.target;
+                    self.step = 0.0;
+                    self.frames_left = 0;
+                } else {
+                    self.current = next;
+                    self.frames_left = remaining;
+                }
             }
         }
         self.current

@@ -5,8 +5,11 @@
 
 // Note: ChannelProfile, SessionGuid and BusKind live in rm-audio::types (see
 // §11.1/§11.2 of the canonical document) and are re-exported here for
-// convenience.
+// convenience. DspConfig is re-exported from rm-dsp because AppProfile
+// consumers (rm-ui, tests) build ChannelProfile values without importing
+// rm-dsp directly.
 pub use rm_audio::types::{BusKind, ChannelProfile, SessionGuid};
+pub use rm_dsp::types::DspConfig;
 
 // ==============================================================================
 // FULL APPLICATION PROFILE
