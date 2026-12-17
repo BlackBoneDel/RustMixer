@@ -5,8 +5,9 @@
 //! de-esser and ducking) plus the serializable [`DspConfig`] that describes
 //! them for profile persistence.
 //!
-//! Product 1 ships [`Gain`] only. The remaining stages are placeholders in
-//! Product 1 and are implemented in Product 2 (see `docs/implementation-notes.md`).
+//! Product 1 shipped [`Gain`] only. Product 2 implements every remaining stage
+//! and exposes them together as [`DspChain`], which the audio engine runs on
+//! each channel buffer.
 //!
 //! The crate must never depend on `windows`, WASAPI, `std::thread` or any
 //! other OS facility.
@@ -44,6 +45,7 @@
     clippy::module_name_repetitions,
 )]
 
+pub mod chain;
 pub mod compressor;
 pub mod deesser;
 pub mod ducking;
@@ -54,6 +56,8 @@ pub mod gate;
 pub mod limiter;
 pub mod types;
 
+pub use chain::DspChain;
 pub use error::DspError;
 pub use gain::Gain;
+pub use limiter::Limiter;
 pub use types::{DspConfig, EqBand, EqFilterType};
