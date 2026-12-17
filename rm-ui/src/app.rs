@@ -408,6 +408,53 @@ impl AppState {
             .collect()
     }
 
+    /// Persists the active profile under a new name and switches to it.
+    ///
+    /// The previous profile file is left untouched; the in-memory profile is
+    /// renamed and saved atomically (used by the profile selector).
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ConfigError`] raised by the profile writer (invalid name
+    /// or I/O failure).
+    pub fn save_profile_as(&mut self, name: &str) -> Result<PathBuf, ConfigError> {
+        let mut renamed = self.profile.clone();
+        renamed.name = name.to_owned();
+        let path = save_profile(&self.paths, &renamed)?;
+        self.profile = renamed;
+        Ok(path)
+    }
+
+    /// Lists the profile names stored on disk (sorted, empty on I/O error).
+    #[must_use]
+    pub fn available_profiles(&self) -> Vec<String> {
+        crate::config_bridge::available_profiles(&self.paths)
+    }
+
+    /// Loads the named profile from disk and makes it the active one.
+    ///
+    /// The live channel list is rebuilt from the loaded profile and the master
+    /// atomics are updated through [`AppState::set_master_volume`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ConfigError`] raised by the loader.
+    pub fn switch_profile(&mut self, name: &str) -> Result<(), ConfigError> {
+        let loaded = load_or_default(&self.paths, name)?;
+        self.master_monitor_vol = loaded.master_monitor_vol;
+        self.master_stream_vol = loaded.master_stream_vol;
+        self.set_master_volume("Monitor", loaded.master_monitor_vol);
+        self.set_master_volume("Stream", loaded.master_stream_vol);
+        let mut ordered: Vec<&ChannelProfile> = loaded.channels.values().collect();
+        ordered.sort_by(|a, b| a.order.cmp(&b.order));
+        self.channels = ordered
+            .into_iter()
+            .map(|channel| ChannelViewModel::from_profile(channel, "Unknown"))
+            .collect();
+        self.profile = loaded;
+        Ok(())
+    }
+
     /// Returns the numeric percentage text for the Monitor Bus master.
     #[must_use]
     pub fn master_monitor_volume_text(&self) -> String {
@@ -897,6 +944,24 @@ mod tests {
         assert!(state.toggle_master_mute("Stream"));
         assert!(state.master_stream_muted);
         assert!(!state.toggle_master_mute("Rear"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_profile_as_and_switch_profile_round_trip() {
+        let root = temp_root("profiles");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths.clone(), DEFAULT_PROFILE_NAME, true).expect("state");
+        state.set_master_volume("Monitor", 0.4);
+        let saved = state.save_profile_as("Streaming").expect("save as");
+        assert_eq!(saved, paths.profiles.join("Streaming.toml"));
+        assert_eq!(state.profile.name, "Streaming");
+        assert!(state.available_profiles().contains(&"Streaming".to_owned()));
+
+        state.set_master_volume("Monitor", 0.9);
+        state.switch_profile(DEFAULT_PROFILE_NAME).expect("switch");
+        assert_eq!(state.profile.name, DEFAULT_PROFILE_NAME);
+        assert!((state.master_monitor_vol - 1.0).abs() < 1e-6 || (state.master_monitor_vol - 0.4).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(&root);
     }
 
