@@ -131,6 +131,32 @@ impl Gain {
         Ok(())
     }
 
+    /// Sets a new target gain in linear scale and starts a ramp toward it.
+    ///
+    /// Mirrors [`Gain::set_target_db`] for callers (the audio engine's master
+    /// fader) that already hold a linear `0.0..=1.0` value. Values are clamped
+    /// to the linear equivalent of [`MAX_GAIN_DB`]; NaN or negative values are
+    /// rejected with [`DspError::InvalidParameter`] and leave the stage
+    /// untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DspError::InvalidParameter`] when `linear` is NaN, negative,
+    /// or above `10^(MAX_GAIN_DB/20)`.
+    pub fn set_target_linear(&mut self, linear: f32) -> Result<(), DspError> {
+        if !linear.is_finite() || linear < 0.0 {
+            return Err(DspError::InvalidParameter {
+                field: "gain_linear",
+                value: f64::from(linear),
+                constraint: "finite and >= 0.0",
+            });
+        }
+        let max_linear = 10.0_f32.powf(MAX_GAIN_DB / 20.0);
+        let clamped = linear.min(max_linear);
+        self.retarget(clamped);
+        Ok(())
+    }
+
     /// Returns the linear gain currently applied to incoming frames.
     #[must_use]
     pub fn current_linear(&self) -> f32 {
@@ -383,6 +409,17 @@ mod tests {
         ));
         assert_eq!(gain.target_linear(), 1.0);
         assert!(!gain.is_ramping());
+    }
+
+    #[test]
+    fn linear_target_sets_and_rejects_bad_values() {
+        let mut gain = Gain::new(48_000).expect("valid sample rate");
+        gain.set_target_linear(0.5).expect("valid linear target");
+        assert!((gain.target_linear() - 0.5).abs() < 1e-6);
+        assert!(gain.set_target_linear(-0.1).is_err());
+        assert!(gain.set_target_linear(f32::NAN).is_err());
+        assert!(gain.set_target_linear(1e9).is_ok());
+        assert!(gain.target_linear() <= 10.0_f32.powf(MAX_GAIN_DB / 20.0) + 1e-3);
     }
 
     #[test]

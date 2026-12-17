@@ -12,6 +12,7 @@
 use crate::ui::{ChannelModel, MainWindow};
 use anyhow::Context;
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use rm_config::types::{BusKind, ChannelProfile, RustMixerPaths};
 use rm_config::{
     backup_profile_on_close, load_or_default, prune_on_startup, save_profile, AppProfile,
@@ -26,6 +27,9 @@ pub const DEFAULT_PROFILE_NAME: &str = "Default";
 /// One channel as presented to the Slint view model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChannelViewModel {
+    /// Engine-side session identifier when the channel comes from a live
+    /// session (`None` for profile-only entries loaded at startup).
+    pub session_id: Option<rm_audio::types::SessionId>,
     /// Name shown on the strip (custom name or process display name).
     pub name: String,
     /// Fader volume, linear 0.0..=1.0.
@@ -57,6 +61,7 @@ impl ChannelViewModel {
             .clone()
             .unwrap_or_else(|| fallback_name.to_owned());
         Self {
+            session_id: None,
             name,
             volume: profile.fader_volume,
             peak_l: 0.0,
@@ -131,6 +136,16 @@ pub struct AppState {
     pub stream_bus_enabled: bool,
     /// Short user-facing status line.
     pub status_text: String,
+    /// Engine's shared master Monitor Bus volume (`Some` once the engine is
+    /// attached). Written with `Release` so the audio thread reads it with
+    /// `Acquire` (§3.1).
+    shared_master_monitor_vol: Option<Arc<atomic_float::AtomicF32>>,
+    /// Engine's shared master Monitor Bus mute flag (`Some` once attached).
+    shared_master_monitor_muted: Option<Arc<AtomicU32>>,
+    /// Engine's shared master Stream Bus volume (`Some` once attached).
+    shared_master_stream_vol: Option<Arc<atomic_float::AtomicF32>>,
+    /// Engine's shared master Stream Bus mute flag (`Some` once attached).
+    shared_master_stream_muted: Option<Arc<AtomicU32>>,
 }
 
 impl AppState {
@@ -174,7 +189,26 @@ impl AppState {
             channels,
             stream_bus_enabled,
             status_text: "ready".to_owned(),
+            shared_master_monitor_vol: None,
+            shared_master_monitor_muted: None,
+            shared_master_stream_vol: None,
+            shared_master_stream_muted: None,
         })
+    }
+
+    /// Attaches the engine's shared master atomics so UI fader and mute writes
+    /// reach the audio thread (§0.5: UI writes `Release`, audio reads `Acquire`).
+    pub fn attach_engine(
+        &mut self,
+        monitor_volume: Arc<atomic_float::AtomicF32>,
+        monitor_muted: Arc<AtomicU32>,
+        stream_volume: Arc<atomic_float::AtomicF32>,
+        stream_muted: Arc<AtomicU32>,
+    ) {
+        self.shared_master_monitor_vol = Some(monitor_volume);
+        self.shared_master_monitor_muted = Some(monitor_muted);
+        self.shared_master_stream_vol = Some(stream_volume);
+        self.shared_master_stream_muted = Some(stream_muted);
     }
 
     /// Sets the fader of the channel at `index`, clamping to 0.0..=1.0.
@@ -208,10 +242,16 @@ impl AppState {
         match bus {
             "Monitor" => {
                 self.master_monitor_vol = clamped;
+                if let Some(shared) = &self.shared_master_monitor_vol {
+                    shared.store(clamped, Ordering::Release);
+                }
                 true
             }
             "Stream" => {
                 self.master_stream_vol = clamped;
+                if let Some(shared) = &self.shared_master_stream_vol {
+                    shared.store(clamped, Ordering::Release);
+                }
                 true
             }
             _ => false,
@@ -225,10 +265,16 @@ impl AppState {
         match bus {
             "Monitor" => {
                 self.master_monitor_muted = !self.master_monitor_muted;
+                if let Some(shared) = &self.shared_master_monitor_muted {
+                    shared.store(u32::from(self.master_monitor_muted), Ordering::Release);
+                }
                 true
             }
             "Stream" => {
                 self.master_stream_muted = !self.master_stream_muted;
+                if let Some(shared) = &self.shared_master_stream_muted {
+                    shared.store(u32::from(self.master_stream_muted), Ordering::Release);
+                }
                 true
             }
             _ => false,
@@ -307,6 +353,68 @@ impl AppState {
         ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
             self.channel_model(),
         )));
+    }
+
+    /// Applies one [`rm_audio::types::SessionEvent`] from the engine's bounded
+    /// `SessionEvent` channel to the UI state.
+    ///
+    /// Returns `true` when the channel list changed and the window must be
+    /// republished. Events that do not imply a channel change return `false`.
+    /// `Appeared` adds a pending channel (deduplicated by `SessionId` via the
+    /// order in which events arrive); `Disappeared` removes it; the remaining
+    /// variants only update the status line.
+    pub fn apply_session_event(&mut self, event: &rm_audio::types::SessionEvent) -> bool {
+        use rm_audio::types::SessionEvent;
+        match event {
+            SessionEvent::Appeared {
+                id,
+                display_name,
+                exe_path,
+                ..
+            } => {
+                if self.channels.iter().any(|c| c.session_id == Some(*id)) {
+                    return false;
+                }
+                let loop_warning = rm_audio::is_obs_executable(exe_path);
+                self.channels.push(ChannelViewModel {
+                    session_id: Some(*id),
+                    name: display_name.clone(),
+                    volume: 1.0,
+                    peak_l: 0.0,
+                    peak_r: 0.0,
+                    muted: false,
+                    clipped: false,
+                    pending: true,
+                    loop_warning,
+                    has_error: false,
+                    bus: BusKind::Monitor,
+                });
+                self.status_text = format!("new session: {display_name}");
+                true
+            }
+            SessionEvent::Disappeared { id } => {
+                let before = self.channels.len();
+                self.channels.retain(|c| c.session_id != Some(*id));
+                self.channels.len() != before
+            }
+            SessionEvent::ObsLoopWarning { .. } => {
+                self.status_text = "OBS detected: loop warning".to_owned();
+                false
+            }
+            SessionEvent::SessionError { message, .. } => {
+                self.status_text = format!("session error: {message}");
+                false
+            }
+            SessionEvent::CrashRecovered => {
+                self.status_text = "recovered from crash".to_owned();
+                false
+            }
+            SessionEvent::DefaultDeviceChanged { .. } => {
+                self.status_text = "default output device changed".to_owned();
+                false
+            }
+            SessionEvent::AutoConfigured { .. } => false,
+        }
     }
 
     /// Persists the active profile and writes the session backup on a clean

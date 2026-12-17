@@ -110,10 +110,34 @@ fn main() -> anyhow::Result<()> {
             .context("loading the active profile")?,
     ));
 
-    // The engine validates the configuration on construction; it is kept alive
-    // for the whole run so later steps can attach the render loop to it.
+    // The engine validates the configuration on construction and is kept alive
+    // for the whole run. Its master fader/mute handles are attached to the UI
+    // state so user writes reach the audio thread through `Release`/`Acquire`
+    // atomics (§0.5, §3.1).
     let engine = AudioEngine::new(AudioEngineConfig::default()).context("creating the audio engine")?;
     tracing::debug!(config = ?engine.config(), "audio engine handle created");
+
+    // Session event channel: `bounded(64)` + `try_send` (§3.1, §0.5). The COM
+    // thread will emit on the sender; the UI drains the receiver on its timer.
+    let (session_tx, session_rx) =
+        crossbeam_channel::bounded(rm_audio::session::SESSION_EVENT_CHANNEL_CAPACITY);
+    engine.set_session_event_sender(session_tx);
+
+    {
+        let mut state_guard = state.lock();
+        state_guard.attach_engine(
+            engine.master_volume(),
+            engine.master_muted(),
+            engine.stream_volume(),
+            engine.stream_muted(),
+        );
+    }
+
+    // Starting the render loop is degradable (§9.2): a missing endpoint is
+    // logged and the UI keeps running with silent output.
+    if let Err(error) = engine.start() {
+        tracing::warn!(%error, "audio engine did not start; continuing silently");
+    }
 
     let ui = MainWindow::new().context("creating the Slint main window")?;
     {
@@ -138,9 +162,22 @@ fn main() -> anyhow::Result<()> {
                 let Some(ui) = ui_weak.upgrade() else {
                     return;
                 };
-                let refresh_channels = channels_dirty.lock().take();
-                let state = state.lock();
+                let mut refresh_channels = channels_dirty.lock().take();
+                let mut state = state.lock();
+                // Drain at most 16 session events per tick so a burst can never
+                // stall the UI thread (§0.5: never block on the channel).
+                for _ in 0..16 {
+                    let Ok(event) = session_rx.try_recv() else {
+                        break;
+                    };
+                    if state.apply_session_event(&event) {
+                        refresh_channels = true;
+                        channels_dirty.lock().mark_dirty();
+                    }
+                }
                 state.refresh_meters(&ui, refresh_channels);
+                // One extra tick is scheduled when events changed the model.
+                let _ = &mut refresh_channels;
             },
         );
     }
@@ -255,6 +292,7 @@ fn main() -> anyhow::Result<()> {
     drop(hotkey_timer);
     drop(refresh_timer);
     drop(tray);
+    engine.stop();
     Ok(())
 }
 
