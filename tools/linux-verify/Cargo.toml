@@ -1,0 +1,79 @@
+# Offline verification harness for Linux hosts (see README.md).
+# Not a member of the main workspace: it re-uses the real sources of every
+# non-Windows module through `[lib] path = "../../../crates/..."` and builds
+# the Windows/GUI dependencies from the API stubs in `stubs/`.
+[workspace]
+resolver = "2"
+members = [
+    "checks/rm_dsp",
+    "checks/rm_audio",
+    "checks/rm_config",
+    "checks/rm_ipc",
+    "checks/rm_chat",
+    "checks/rm_watchdog",
+    "checks/rm_ui",
+]
+
+[workspace.dependencies]
+# ---- vendored crates (fetch-crates.sh downloads the sources) ----------------
+serde = { path = "/tmp/verify-vendor/serde_219/serde", features = ["derive"] }
+serde_json = { path = "/tmp/verify-vendor/serde_json" }
+thiserror = { path = "/tmp/verify-vendor/thiserror" }
+tracing = { path = "/tmp/verify-vendor/tracing", default-features = false, features = ["std"] }
+fnv = { path = "/tmp/verify-vendor/fnv" }
+crossbeam-channel = { path = "/tmp/verify-vendor/crossbeam-channel" }
+toml = { path = "/tmp/verify-vendor/toml", features = ["preserve_order"] }
+anyhow = { path = "/tmp/verify-vendor/anyhow" }
+# ---- API stubs (Windows-only / GUI / small) ---------------------------------
+atomic_float = { path = "stubs/atomic_float" }
+parking_lot = { path = "stubs/parking_lot" }
+once_cell = { path = "stubs/once_cell" }
+global-hotkey = { path = "stubs/global_hotkey" }
+tracing-subscriber = { path = "stubs/tracing_subscriber" }
+slint = { path = "stubs/slint", features = ["std", "renderer-software", "backend-winit", "accessibility", "system-tray", "compat-1-2"] }
+windows = { path = "stubs/windows", features = [
+  "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
+  "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_SystemInformation",
+  "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Storage_FileSystem",
+  "Win32_System_Pipes", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi",
+  "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_System_ProcessStatus",
+  "Win32_Security", "Wdk_System_SystemInformation",
+] }
+ringbuf = { path = "stubs/ringbuf" }
+rubato = { path = "stubs/rubato" }
+# ---- workspace crates under test (source paths point at the real files) -----
+rm-dsp = { path = "checks/rm_dsp" }
+rm-audio = { path = "checks/rm_audio" }
+rm-config = { path = "checks/rm_config" }
+rm-ipc = { path = "checks/rm_ipc" }
+rm-chat = { path = "checks/rm_chat" }
+
+[patch.crates-io]
+thiserror-impl = { path = "/tmp/verify-vendor/thiserror/impl" }
+serde = { path = "/tmp/verify-vendor/serde_219/serde" }
+serde_derive = { path = "/tmp/verify-vendor/serde_219/serde_derive" }
+serde_json = { path = "/tmp/verify-vendor/serde_json" }
+thiserror = { path = "/tmp/verify-vendor/thiserror" }
+tracing = { path = "/tmp/verify-vendor/tracing" }
+tracing-core = { path = "/tmp/verify-vendor/tracing-core" }
+tracing-attributes = { path = "/tmp/verify-vendor/tracing-attributes" }
+toml = { path = "/tmp/verify-vendor/toml" }
+toml_edit = { path = "/tmp/verify-vendor/toml_edit" }
+toml_datetime = { path = "/tmp/verify-vendor/toml_datetime" }
+serde_spanned = { path = "/tmp/verify-vendor/serde_spanned" }
+winnow = { path = "/tmp/verify-vendor/winnow" }
+indexmap = { path = "/tmp/verify-vendor/indexmap" }
+equivalent = { path = "/tmp/verify-vendor/equivalent" }
+hashbrown = { path = "/tmp/verify-vendor/hashbrown" }
+proc-macro2 = { path = "/tmp/verify-vendor/proc-macro2" }
+quote = { path = "/tmp/verify-vendor/quote" }
+syn = { path = "/tmp/verify-vendor/syn" }
+unicode-ident = { path = "/tmp/verify-vendor/unicode-ident" }
+itoa = { path = "/tmp/verify-vendor/itoa" }
+ryu = { path = "/tmp/verify-vendor/ryu" }
+memchr = { path = "/tmp/verify-vendor/memchr" }
+pin-project-lite = { path = "/tmp/verify-vendor/pin-project-lite" }
+fnv = { path = "/tmp/verify-vendor/fnv" }
+anyhow = { path = "/tmp/verify-vendor/anyhow" }
+crossbeam-channel = { path = "/tmp/verify-vendor/crossbeam-channel" }
+crossbeam-utils = { path = "/tmp/verify-vendor/crossbeam-utils" }

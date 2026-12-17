@@ -225,6 +225,11 @@ mod tests {
     use crate::wasapi::render::RenderSource;
 
     #[test]
+    fn idle_wait_stays_short_for_low_stream_latency() {
+        assert_eq!(super::STREAM_IDLE_WAIT_MS, 5);
+    }
+
+    #[test]
     fn stream_source_passes_blocks_through_and_zero_fills_when_empty() {
         let queue = StreamBlockQueue::new();
         let (producer, consumer) = queue.split();

@@ -588,7 +588,7 @@ pub mod client {
 mod tests {
     use super::{
         clamp_volume, decode_command, decode_response, encode_command, encode_response,
-        validate_command, MAX_MESSAGE_BYTES, REQUEST_CHANNEL_CAPACITY,
+        validate_command, MAX_MESSAGE_BYTES, REPLY_TIMEOUT_MS, REQUEST_CHANNEL_CAPACITY,
     };
     use crate::types::{IpcCommand, IpcResponse};
 
@@ -702,5 +702,44 @@ mod tests {
     #[test]
     fn request_channel_capacity_matches_the_specification() {
         assert_eq!(REQUEST_CHANNEL_CAPACITY, 64);
+    }
+
+    #[test]
+    fn message_cap_and_reply_timeout_match_the_documented_limits() {
+        // 64 KiB maximum message and a 2 s reply timeout (see
+        // docs/implementation-notes.md).
+        assert_eq!(MAX_MESSAGE_BYTES, 64 * 1024);
+        assert_eq!(REPLY_TIMEOUT_MS, 2_000);
+    }
+
+    #[test]
+    fn the_size_cap_counts_padding_as_well_as_payload() {
+        // The cap applies to the raw line, not to the trimmed line: a
+        // payload hidden behind enough whitespace to exceed the cap is
+        // rejected as oversized rather than parsed.
+        let padded = format!(
+            "{}{}",
+            " ".repeat(MAX_MESSAGE_BYTES),
+            encode_command(&IpcCommand::Ping).expect("encode")
+        );
+        assert!(padded.len() > MAX_MESSAGE_BYTES);
+        assert!(matches!(
+            decode_command(&padded),
+            Err(crate::IpcError::MessageTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn a_message_at_the_cap_is_accepted_and_one_byte_more_is_rejected() {
+        let payload = "x".repeat(MAX_MESSAGE_BYTES);
+        assert!(decode_command(&payload).is_err_and(|e| match e {
+            crate::IpcError::Protocol { .. } | crate::IpcError::Json(_) => true,
+            _ => false,
+        }));
+        let oversized = "x".repeat(MAX_MESSAGE_BYTES + 1);
+        assert!(matches!(
+            decode_command(&oversized),
+            Err(crate::IpcError::MessageTooLarge { .. })
+        ));
     }
 }

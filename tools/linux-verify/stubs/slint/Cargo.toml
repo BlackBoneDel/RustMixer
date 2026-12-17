@@ -1,0 +1,13 @@
+[package]
+name = "slint"
+version = "1.19.1"
+edition = "2021"
+
+[features]
+default = []
+std = []
+renderer-software = []
+backend-winit = []
+accessibility = []
+system-tray = []
+compat-1-2 = []

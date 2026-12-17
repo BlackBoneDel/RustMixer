@@ -67,24 +67,24 @@ Todas están justificadas y son reversibles en una línea:
    cargo clippy --workspace --all-features -- -D warnings
    cargo fmt --all --check
    ```
-7. **Verificación real realizada aquí:** se instaló `rustc`/`cargo` 1.100.1
-   desde PyPI (`rustc-bin`) y se montó un workspace offline de verificación
-   (`/tmp/verify`, fuera del repo) que incluye las fuentes reales de `rm-dsp`
-   (todos los stages y `chain`), `rm-audio` (`types`, `error`, `process`,
-   `session`, `mixer`, `engine`, `capture`, `stream`, `watchdog`, `system`,
-   `wasapi/{com,render,capture}`), `rm-config`, `rm-ipc`, `rm-watchdog`,
-   `rm-ui::{app,audio_bridge,config_bridge,hotkeys}` (con un stub de la API
-   generada por Slint) y `rm-chat`, con las crates externas traídas de GitHub
-   (`serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
-   `crossbeam-channel`, `parking_lot`, `fnv`, `atomic_float`;
-   `global-hotkey`/`anyhow`/`tracing-subscriber`/`slint` con stubs de API
-   exacta). **197 tests unitarios pasan** (rm-dsp 59, rm-audio 65, rm-config
-   27, rm-ipc 15, rm-ui 26 = ui_check 7 + app_check 19, rm-watchdog 3,
-   rm-chat 2, repartidos en 8 crates del harness). No hay
-   `clippy`, `rustfmt`, ni compilación para target Windows/MSVC, ni
-   `slint`/`windows` reales compilados: las ramas `#[cfg(windows)]` y el código
-   `.slint` se revisaron a mano contra las firmas documentadas de windows-rs
-   0.62.2 y Slint 1.19.1. 
+7. **Verificación real realizada aquí:** el harness offline vive en el repo en
+   [`tools/linux-verify/`](../tools/linux-verify/README.md) (ya no en `/tmp`).
+   `tools/linux-verify/bootstrap.sh` instala `rustc`/`cargo` 1.100.1 desde PyPI
+   (`rustc-bin`) y descarga las crates desde GitHub codeload a
+   `/tmp/verify-vendor`; `run-tests.sh` compila y ejecuta los tests;
+   `mutate.py` hace mutation testing. El workspace `tools/linux-verify/`
+   referencia las fuentes reales (`[lib] path = "../../../../crates/..."`) y
+   compila las dependencias Windows/GUI contra stubs de API exacta en
+   `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
+   `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
+   `atomic_float`). Cobertura actual: **207 tests unitarios** (rm-dsp 59,
+   rm-audio 68, rm-config 32, rm-ipc 18, rm-chat 2, rm-watchdog 3, rm-ui 25;
+   rm-ui también bajo `--features ipc-api`) y **30/30 mutantes muertos** en
+   `mutate.py` (constantes de spec, clamps, signos, comparaciones de frontera,
+   ofuscaciones de formato/validación). No hay `clippy`, `rustfmt`, ni
+   compilación para target Windows/MSVC, ni `slint`/`windows` reales
+   compilados: las ramas `#[cfg(windows)]` y el código `.slint` se revisaron a
+   mano contra las firmas documentadas de windows-rs 0.62.2 y Slint 1.19.1.
 8. **`rm-ui/src/main.rs`**: el código generado por `slint::include_modules!()`
    se incluye dentro de `mod ui` con lints relajados solo para ese módulo; el
    binario conserva la política `deny` canónica.
@@ -104,10 +104,10 @@ Todas están justificadas y son reversibles en una línea:
 | :---: | :--- | :--- |
 | **1** Estructura | Completo | Árbol §7 completo, manifests, `.cargo/config.toml`, `rustfmt.toml`, `clippy.toml`, `.gitignore`, `.gitattributes`, assets Windows (`rustmixer.ico` multi-res 16/32/48/256, `.manifest`, `.rc`), `build.rs`, plantillas `.slint` e i18n. |
 | **2** `rm-dsp` | Completo | `types.rs` (§3.2), `error.rs` (§4.3), **`gain.rs` implementado**: conversión dB→lineal, rampa anti-click de 10 ms por frame (480 frames a 48 kHz), re-target continuo, `snap_to_target`, proceso estéreo/mono, 14 tests unitarios. Bench `dsp_chain` con `criterion`. |
-| **3** `rm-config` | Completo | `types.rs` (§3.3 + `ChannelProfile` re-exportado), `error.rs` (§4.4), `profile.rs` (load/save atómico, validación de nombres, versión de formato, list/delete, 15 tests), `backup.rs` (poda > 30 días **o** > 50 archivos, snapshot al cerrar, volcado de crash, 11 tests). |
+| **3** `rm-config` | Completo | `types.rs` (§3.3 + `ChannelProfile` re-exportado), `error.rs` (§4.4), `profile.rs` (load/save atómico, validación de nombres, versión de formato, list/delete, 20 tests), `backup.rs` (poda > 30 días **o** > 50 archivos, snapshot al cerrar, volcado de crash, 12 tests). |
 | **4** `rm-audio` tipos | Completo | `types.rs` (§3.1 + `ChannelProfile`, `AudioEngineConfig::default`, `WindowsCapabilities::from_version`), `error.rs` (§4.2), `AudioEngine::new` valida el formato interno §0.4 (3 tests), `system.rs`/`detect_windows_capabilities` (2 tests), `unsafe` solo en `system.rs` (`RtlGetVersion`). |
 | **5** COM/WASAPI | Implementado (compilación Windows pendiente) | `engine.rs`: `MonitorMixer` (implementa `RenderSource`; silencio + medidores VU/clip por sesión + rampa de máster `Gain`", hilo #3 con MMCSS `"Audio"`), `AudioEngine::{new,start,stop}` con handles atómicos compartidos (`master_volume`, `master_muted`, `stream_volume`, `stream_muted`) y canal `SessionEvent` (`bounded(64)` + `try_send`); `session.rs`: `ComSessionManager` (`IMMDeviceEnumerator` → `GetDefaultAudioEndpoint(eRender, eConsole)` → `Activate` → `IAudioSessionManager2`), `SessionNotificationSink` con `#[windows::core::implement(IAudioSessionNotification)]`, `RegisterSessionNotification` + `GetSessionEnumerator` inmediato, dedupe por `SessionId`, `Drop` con `UnregisterSessionNotification`; `process.rs`: `executable_path_for_pid` (`OpenProcess` + `QueryFullProcessImageNameW`), `file_name_of`/`file_stem_of`/`display_name_from_path`; `wasapi/com.rs`: `ComGuard<T>`, `ComInitGuard` (MTA/STA + `CoUninitialize` en `Drop`); `wasapi/render.rs`: `RenderClient` (shared + event-driven + 480 frames, `WAVEFORMATEX` 48 kHz estéreo f32, MMCSS `"Audio"`, 3 reintentos a 1 s); `wasapi/capture.rs`: `ActivateAudioInterfaceAsync` con `ActivationHandler` `#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]`, `drain_capture`, `ProcessLoopbackTarget`. |
-| **6** `rm-ipc` | Implementado (compilación Windows pendiente) | `types.rs` (§3.4), `error.rs` (§11.8), `server.rs`: `IpcServer` (hilo aceptador, `CreateNamedPipeW` + `ConnectNamedPipe`, framing JSON por línea, `bounded(64)` + `try_send`, respuesta con timeout de 2 s), `client::PipeClient` (`connect`, `request`, `ping`), `validate_command`/`clamp_volume`; 15 tests. |
+| **6** `rm-ipc` | Implementado (compilación Windows pendiente) | `types.rs` (§3.4), `error.rs` (§11.8), `server.rs`: `IpcServer` (hilo aceptador, `CreateNamedPipeW` + `ConnectNamedPipe`, framing JSON por línea, `bounded(64)` + `try_send`, respuesta con timeout de 2 s), `client::PipeClient` (`connect`, `request`, `ping`), `validate_command`/`clamp_volume`; 18 tests. |
 | **7** `rm-watchdog` | Implementado (compilación Windows pendiente) | `main.rs`: espera acotada al pipe (5 s), `probe_pipe` con `Ping`/`Pong`, al desconectarse restaura con COM directo `ISimpleAudioVolume::SetMasterVolume(1.0)` + `SetMute(false)` en el endpoint por defecto, con presupuesto de 2 s; 3 tests. |
 | **8** `rm-ui` bootstrap | Parcial | `main.rs` (tracing, `OnceLock<WindowsCapabilities>`, gating de `process-loopback`, `MainWindow`, `wire_callbacks`, timer de refresco 20 Hz, guardado al cerrar), `app.rs` (`AppState` + 6 tests de transiciones), `config_bridge.rs` (`effective_language`, 4 tests), `audio_bridge.rs` (`pending_channel_from_event`, 2 tests), `main.slint` + componentes + temas. |
 | **9** Canales/faders/VU/tray | Completo (Product 1) | `rm-ui/ui/tray.slint` (`SystemTrayIcon` + menú Mostrar/Silenciar Monitor/Salir) instanciado en `main.rs` junto a la ventana; `rm-ui/src/hotkeys.rs` (`parse_hotkey`, `resolve_bindings`, `HotkeyManager::{new,poll,replace}` sobre `global-hotkey` 0.6) con polling en el timer de UI; `main.rs` arranca el `AudioEngine`, adjunta los atómicos de máster (`attach_engine`), el registro de sesiones (`attach_registry`) y los medidores de máster (`attach_meters`) al `AppState`, drena hasta 16 `SessionEvent` por tick con `try_recv` y aplica `apply_session_event` (alta/baja de canales, `AutoConfigured` aplica el perfil, `SessionError` marca error, `CrashRecovered` informa la recuperación), publica el `DspConfig` de cada sesión en el motor (`set_channel_dsp_config`) y refresca los VU de canales y buses (`refresh_engine_meters`). `session::SessionThread::spawn` (hilo #2, MTA, `ComSessionManager` + `ComApartment`, reconciliación cada 1 s con `Disappeared`). UI: fader arrastrable con `TouchArea`, porcentaje numérico del máster (`percent_text`, `master_monitor_volume_text`/`master_stream_volume_text`), badge de bus conmutable (`toggle_channel_bus`, OBS bloqueado del Stream Bus), reordenado de canales (`move_channel`, botones `<`/`>` en `channel_strip.slint`, persistido en `ChannelProfile::order`), `save_profile_as`/`switch_profile`/`available_profiles`. |
@@ -160,7 +160,15 @@ Todas están justificadas y son reversibles en una línea:
     `global-hotkey` 0.6 exige el message loop Win32 en el mismo hilo que creó
     el manager: el manager se crea en el hilo principal (donde corre Slint) y
     el poll ocurre en el timer de UI de 50 ms.
-13. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta
+13. **Harness de verificación versionado (`tools/linux-verify/`):** además de
+    los stubs, el harness incluye `fetch-crates.sh` (descarga y parchea los
+    manifests de `serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
+    `indexmap`, `winnow`, `crossbeam-*`, etc. para usar rutas locales y
+    eliminar herencia de workspace/`[lints]`), `bootstrap.sh`, `run-tests.sh`
+    y `mutate.py` (30 mutantes, informe JSON en
+    `tools/linux-verify/mutants-report.json`, ignorado por git). No es miembro
+    del workspace principal y no entra en el producto.
+14. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta
     `rm_dsp::types::DspConfig` además de `ChannelProfile`/`BusKind`/`SessionGuid`
     para que consumidores y tests construyan `ChannelProfile` sin depender
     directamente de `rm-dsp`.

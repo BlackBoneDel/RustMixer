@@ -353,6 +353,12 @@ mod tests {
         assert!(Compressor::from_config(&cfg, SR).is_ok());
         cfg.comp_ratio = MAX_RATIO;
         assert!(Compressor::from_config(&cfg, SR).is_ok());
+        assert_eq!(MAX_RATIO, 100.0);
+        cfg.comp_ratio = 101.0;
+        assert!(matches!(
+            Compressor::from_config(&cfg, SR),
+            Err(DspError::InvalidParameter { .. })
+        ));
         assert!(Compressor::from_config(&cfg, 10).is_err());
     }
 }

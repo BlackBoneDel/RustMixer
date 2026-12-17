@@ -1,0 +1,33 @@
+[package]
+name = "rm-audio"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["audio-core"]
+audio-core = []
+process-loopback = []
+diagnostics = []
+
+[lib]
+path = "../../../../crates/rm-audio/src/lib.rs"
+
+[dependencies]
+windows = { workspace = true, features = [
+  "Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
+  "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_SystemInformation",
+  "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Storage_FileSystem",
+  "Win32_System_Pipes", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi",
+  "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_System_ProcessStatus",
+  "Win32_Security", "Wdk_System_SystemInformation",
+] }
+crossbeam-channel = { workspace = true }
+parking_lot = { workspace = true }
+ringbuf = { workspace = true }
+rubato = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+fnv = { workspace = true }
+atomic_float = { workspace = true }
+serde = { workspace = true }
+rm-dsp = { workspace = true }

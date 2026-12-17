@@ -148,6 +148,18 @@ fn code_from_token(token: &str) -> Option<Code> {
         "F10" => Code::F10,
         "F11" => Code::F11,
         "F12" => Code::F12,
+        "F13" => Code::F13,
+        "F14" => Code::F14,
+        "F15" => Code::F15,
+        "F16" => Code::F16,
+        "F17" => Code::F17,
+        "F18" => Code::F18,
+        "F19" => Code::F19,
+        "F20" => Code::F20,
+        "F21" => Code::F21,
+        "F22" => Code::F22,
+        "F23" => Code::F23,
+        "F24" => Code::F24,
         _ => return None,
     };
     Some(code)
@@ -290,15 +302,61 @@ mod tests {
 
     #[test]
     fn parses_modifiers_and_letters() {
-        assert_eq!(
-            parse_hotkey("Ctrl+Shift+M"),
-            Some(HotKey::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM))
+        // `HotKey::new` assigns a fresh numeric id each call, so equality is
+        // checked on the semantic fields (modifiers + key code).
+        let assert_binding = |binding: &str, mods: Option<Modifiers>, key: Code| {
+            let parsed = parse_hotkey(binding).expect("valid binding");
+            assert_eq!(parsed.mods(), mods, "modifiers of {binding}");
+            assert_eq!(parsed.key(), key, "key code of {binding}");
+        };
+        assert_binding(
+            "Ctrl+Shift+M",
+            Some(Modifiers::CONTROL | Modifiers::SHIFT),
+            Code::KeyM,
         );
+        assert_binding("alt+f4", Some(Modifiers::ALT), Code::F4);
+        assert_binding("A", None, Code::KeyA);
+    }
+
+    #[test]
+    fn maps_super_win_and_meta_to_the_super_modifier() {
+        for binding in ["super+k", "win+k", "meta+k", "SUPER+K"] {
+            let parsed = parse_hotkey(binding).expect("valid binding");
+            assert_eq!(parsed.mods(), Some(Modifiers::SUPER), "{binding}");
+            assert_eq!(parsed.key(), Code::KeyK, "{binding}");
+        }
+        // Every modifier combination round-trips without collapsing.
+        let parsed = parse_hotkey("Ctrl+Alt+Shift+Super+F12").expect("valid binding");
         assert_eq!(
-            parse_hotkey("alt+f4"),
-            Some(HotKey::new(Some(Modifiers::ALT), Code::F4))
+            parsed.mods(),
+            Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT | Modifiers::SUPER)
         );
-        assert_eq!(parse_hotkey("A"), Some(HotKey::new(None, Code::KeyA)));
+        assert_eq!(parsed.key(), Code::F12);
+    }
+
+    #[test]
+    fn maps_navigation_and_editing_key_tokens() {
+        for (token, code) in [
+            ("Space", Code::Space),
+            ("Tab", Code::Tab),
+            ("Up", Code::ArrowUp),
+            ("Down", Code::ArrowDown),
+            ("Left", Code::ArrowLeft),
+            ("Right", Code::ArrowRight),
+            ("Home", Code::Home),
+            ("End", Code::End),
+            ("Insert", Code::Insert),
+            ("Delete", Code::Delete),
+            ("PageUp", Code::PageUp),
+            ("PageDown", Code::PageDown),
+            ("0", Code::Digit0),
+            ("9", Code::Digit9),
+            ("F24", Code::F24),
+        ] {
+            let parsed = parse_hotkey(token).expect(token);
+            assert_eq!(parsed.key(), code, "{token}");
+            assert_eq!(parsed.mods(), None, "{token}");
+        }
     }
 
     #[test]

@@ -808,6 +808,32 @@ mod tests {
     }
 
     #[test]
+    fn fader_read_is_clamped_to_full_scale() {
+        let registry = SessionRegistry::new();
+        let desc = SessionDescriptor::from_com("guid-clamp", 12, "App", "");
+        let state = registry.insert(&desc, BusKind::Monitor);
+        let (tx, rx) = capture_ring(2_048);
+        let mut proc = ChannelProcessor::new(&state, Some(rx), 480).expect("proc");
+        // A bogus atomic value above unity must never produce gain > 1.
+        state.fader_volume.store(3.0, Ordering::Release);
+        let block = vec![0.25_f32; 2 * 480];
+        tx.push_interleaved(&block);
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        let tail = proc.contribution(480)[2 * 479];
+        assert!(tail <= 0.2501, "tail {tail} exceeded unity");
+        assert!((tail - 0.25).abs() < 1e-3, "tail {tail} not at unity");
+
+        // Negative values collapse to silence.
+        state.fader_volume.store(-1.0, Ordering::Release);
+        tx.push_interleaved(&block);
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        let tail = proc.contribution(480)[2 * 479];
+        assert!(tail.abs() < 1e-3, "negative fader tail {tail}");
+    }
+
+    #[test]
     fn fader_and_mute_scale_the_contribution() {
         let registry = SessionRegistry::new();
         let desc = SessionDescriptor::from_com("guid-fader", 11, "App", "");
@@ -931,6 +957,14 @@ mod tests {
         let tail = music_proc.contribution(480)[2 * 479];
         assert!(tail < 0.5, "music tail {tail} was not attenuated");
         assert!(voice_proc.chain().is_triggering());
+    }
+
+    #[test]
+    fn stream_block_queue_holds_eight_blocks() {
+        assert_eq!(STREAM_BLOCK_QUEUE_DEPTH, 8);
+        let queue = StreamBlockQueue::new();
+        let (producer, consumer) = queue.split();
+        assert_eq!(consumer.capacity_frames(), 8 * super::STREAM_BLOCK_FRAMES);
     }
 
     #[test]

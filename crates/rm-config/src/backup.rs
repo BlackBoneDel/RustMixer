@@ -419,6 +419,42 @@ mod tests {
     }
 
     #[test]
+    fn a_file_one_second_past_max_age_is_removed() {
+        let root = temp_root("age-edge");
+        touch_all(&root, &["a.toml"]);
+        let mtime = mtime_of(&root, "a.toml");
+        let cfg = BackupConfig {
+            max_age_days: 30,
+            max_files: 50,
+            ..BackupConfig::default()
+        };
+        // One second past the age limit: the file must be pruned, so the
+        // comparison cannot be `>=` against the same number of seconds.
+        let now = mtime + Duration::from_secs(30 * 86_400 + 1);
+        let report = prune_dir(&root, &cfg, now).expect("prune");
+        assert_eq!(report.removed_old, 1);
+        assert!(!root.join("a.toml").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_zero_max_age_keeps_files_younger_than_a_day() {
+        let root = temp_root("age-zero");
+        touch_all(&root, &["a.toml"]);
+        let mtime = mtime_of(&root, "a.toml");
+        let cfg = BackupConfig {
+            max_age_days: 0,
+            max_files: 50,
+            ..BackupConfig::default()
+        };
+        // A file modified "now" has age zero, which is not at least one day old.
+        let report = prune_dir(&root, &cfg, mtime).expect("prune");
+        assert_eq!(report.removed_old, 0);
+        assert!(root.join("a.toml").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn excess_files_are_removed_oldest_first() {
         let root = temp_root("excess");
         let names = ["f01.toml", "f02.toml", "f03.toml", "f04.toml", "f05.toml"];

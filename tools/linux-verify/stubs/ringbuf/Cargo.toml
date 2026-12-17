@@ -1,0 +1,4 @@
+[package]
+name = "ringbuf"
+version = "0.6.0"
+edition = "2021"

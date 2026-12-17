@@ -1,0 +1,493 @@
+//! Minimal offline stand-in for `slint` 1.19.
+//!
+//! The real crate needs network downloads and a GUI backend, so the Linux
+//! verification harness type-checks `rm-ui/src/main.rs` and `app.rs` against
+//! this stub. It mirrors the API surface generated from `ui/*.slint`:
+//! properties, callbacks, `Weak`/`upgrade`, models and timers.
+#![allow(clippy::all)]
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak as RcWeak};
+use std::time::Duration;
+
+// ---------------------------------------------------------------------------
+// Strings and models
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SharedString(pub String);
+
+impl From<&str> for SharedString {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+impl From<String> for SharedString {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+impl std::fmt::Display for SharedString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl SharedString {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug)]
+pub struct VecModel<T> {
+    items: Vec<T>,
+}
+
+impl<T> VecModel<T> {
+    #[must_use]
+    pub fn from(items: Vec<T>) -> Self {
+        Self { items }
+    }
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+pub trait Model<T> {
+    fn items(&self) -> Vec<T>;
+}
+
+impl<T: Clone> Model<T> for VecModel<T> {
+    fn items(&self) -> Vec<T> {
+        self.items.clone()
+    }
+}
+
+pub struct ModelRc<T> {
+    inner: Rc<dyn Model<T>>,
+}
+
+impl<T: Clone + 'static> ModelRc<T> {
+    pub fn new(model: impl Model<T> + 'static) -> Self {
+        Self {
+            inner: Rc::new(model),
+        }
+    }
+    #[must_use]
+    pub fn row_count(&self) -> usize {
+        self.inner.items().len()
+    }
+    #[must_use]
+    pub fn iter(&self) -> Vec<T> {
+        self.inner.items()
+    }
+}
+
+impl<T> Clone for ModelRc<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Rc::clone(&self.inner),
+        }
+    }
+}
+impl<T> std::fmt::Debug for ModelRc<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ModelRc")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Platform error
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct PlatformError;
+
+impl std::fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Slint platform error (stub)")
+    }
+}
+impl std::error::Error for PlatformError {}
+
+// ---------------------------------------------------------------------------
+// Timers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerMode {
+    SingleShot,
+    Repeated,
+}
+
+#[derive(Default)]
+pub struct Timer {
+    callback: Rc<RefCell<Option<Box<dyn FnMut()>>>>,
+}
+impl Timer {
+    pub fn default_stub() -> Self {
+        Self::default()
+    }
+    pub fn start(&self, _mode: TimerMode, _interval: Duration, callback: impl FnMut() + 'static) {
+        *self.callback.borrow_mut() = Some(Box::new(callback));
+    }
+    pub fn stop(&self) {
+        *self.callback.borrow_mut() = None;
+    }
+    /// Test-only helper: runs the registered callback once.
+    pub fn fire(&self) {
+        if let Some(callback) = self.callback.borrow_mut().as_mut() {
+            callback();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generated UI bindings (mirror of `ui/main.slint` + `ui/tray.slint`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChannelModel {
+    pub name: SharedString,
+    pub volume: f32,
+    pub peak_l: f32,
+    pub peak_r: f32,
+    pub muted: bool,
+    pub clipped: bool,
+    pub pending: bool,
+    pub loop_warning: bool,
+    pub has_error: bool,
+    pub bus: SharedString,
+}
+
+#[derive(Default)]
+struct MainWindowProps {
+    channels: Option<ModelRc<ChannelModel>>,
+    monitor_device: SharedString,
+    stream_device: SharedString,
+    stream_bus_enabled: bool,
+    status_text: SharedString,
+    master_monitor_volume: f32,
+    master_monitor_muted: bool,
+    master_stream_volume: f32,
+    master_stream_muted: bool,
+    master_monitor_volume_text: SharedString,
+    master_stream_volume_text: SharedString,
+    master_monitor_peak_l: f32,
+    master_monitor_peak_r: f32,
+    master_stream_peak_l: f32,
+    master_stream_peak_r: f32,
+    hidden: bool,
+}
+
+#[allow(clippy::type_complexity)]
+#[derive(Default)]
+struct MainWindowCallbacks {
+    channel_volume_changed: Option<Box<dyn FnMut(i32, f32)>>,
+    channel_mute_toggled: Option<Box<dyn FnMut(i32)>>,
+    master_volume_changed: Option<Box<dyn FnMut(SharedString, f32)>>,
+    channel_bus_toggled: Option<Box<dyn FnMut(i32)>>,
+    channel_moved: Option<Box<dyn FnMut(i32, i32)>>,
+    master_mute_toggled: Option<Box<dyn FnMut(SharedString)>>,
+    quit_requested: Option<Box<dyn FnMut()>>,
+}
+
+struct WindowData {
+    props: RefCell<MainWindowProps>,
+    callbacks: RefCell<MainWindowCallbacks>,
+}
+
+pub struct MainWindow {
+    data: Rc<WindowData>,
+}
+
+impl Clone for MainWindow {
+    fn clone(&self) -> Self {
+        Self {
+            data: Rc::clone(&self.data),
+        }
+    }
+}
+
+/// Mirror of `slint::Weak<MainWindow>`.
+pub struct Weak {
+    data: RcWeak<WindowData>,
+}
+
+impl Clone for Weak {
+    fn clone(&self) -> Self {
+        Self {
+            data: self.data.clone(),
+        }
+    }
+}
+
+impl Weak {
+    #[must_use]
+    pub fn upgrade(&self) -> Option<MainWindow> {
+        self.data.upgrade().map(|data| MainWindow { data })
+    }
+}
+
+impl MainWindow {
+    /// Creates the window instance.
+    ///
+    /// # Errors
+    ///
+    /// Never fails in the stub; the signature matches Slint.
+    pub fn new() -> Result<Self, PlatformError> {
+        Ok(Self {
+            data: Rc::new(WindowData {
+                props: RefCell::new(MainWindowProps {
+                    channels: None,
+                    master_monitor_volume: 1.0,
+                    master_stream_volume: 1.0,
+                    ..MainWindowProps::default()
+                }),
+                callbacks: RefCell::new(MainWindowCallbacks::default()),
+            }),
+        })
+    }
+
+    #[must_use]
+    pub fn as_weak(&self) -> Weak {
+        Weak {
+            data: Rc::downgrade(&self.data),
+        }
+    }
+    pub fn run(&self) -> Result<(), PlatformError> {
+        Ok(())
+    }
+    pub fn show(&self) -> Result<(), PlatformError> {
+        self.data.props.borrow_mut().hidden = false;
+        Ok(())
+    }
+    pub fn hide(&self) -> Result<(), PlatformError> {
+        self.data.props.borrow_mut().hidden = true;
+        Ok(())
+    }
+
+    // -- setters ---------------------------------------------------------
+    pub fn set_channels(&self, value: ModelRc<ChannelModel>) {
+        self.data.props.borrow_mut().channels = Some(value);
+    }
+    pub fn set_monitor_device(&self, value: SharedString) {
+        self.data.props.borrow_mut().monitor_device = value;
+    }
+    pub fn set_stream_device(&self, value: SharedString) {
+        self.data.props.borrow_mut().stream_device = value;
+    }
+    pub fn set_stream_bus_enabled(&self, value: bool) {
+        self.data.props.borrow_mut().stream_bus_enabled = value;
+    }
+    pub fn set_status_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().status_text = value;
+    }
+    pub fn set_master_monitor_volume(&self, value: f32) {
+        self.data.props.borrow_mut().master_monitor_volume = value;
+    }
+    pub fn set_master_monitor_muted(&self, value: bool) {
+        self.data.props.borrow_mut().master_monitor_muted = value;
+    }
+    pub fn set_master_stream_volume(&self, value: f32) {
+        self.data.props.borrow_mut().master_stream_volume = value;
+    }
+    pub fn set_master_stream_muted(&self, value: bool) {
+        self.data.props.borrow_mut().master_stream_muted = value;
+    }
+    pub fn set_master_monitor_volume_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().master_monitor_volume_text = value;
+    }
+    pub fn set_master_stream_volume_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().master_stream_volume_text = value;
+    }
+    pub fn set_master_monitor_peak_l(&self, value: f32) {
+        self.data.props.borrow_mut().master_monitor_peak_l = value;
+    }
+    pub fn set_master_monitor_peak_r(&self, value: f32) {
+        self.data.props.borrow_mut().master_monitor_peak_r = value;
+    }
+    pub fn set_master_stream_peak_l(&self, value: f32) {
+        self.data.props.borrow_mut().master_stream_peak_l = value;
+    }
+    pub fn set_master_stream_peak_r(&self, value: f32) {
+        self.data.props.borrow_mut().master_stream_peak_r = value;
+    }
+
+    // -- getters (tests) -------------------------------------------------
+    #[must_use]
+    pub fn get_channels(&self) -> Vec<ChannelModel> {
+        self.data
+            .props
+            .borrow()
+            .channels
+            .as_ref()
+            .map(ModelRc::iter)
+            .unwrap_or_default()
+    }
+    #[must_use]
+    pub fn get_status_text(&self) -> SharedString {
+        self.data.props.borrow().status_text.clone()
+    }
+    #[must_use]
+    pub fn get_master_monitor_volume(&self) -> f32 {
+        self.data.props.borrow().master_monitor_volume
+    }
+    #[must_use]
+    pub fn get_master_monitor_muted(&self) -> bool {
+        self.data.props.borrow().master_monitor_muted
+    }
+    #[must_use]
+    pub fn get_master_stream_muted(&self) -> bool {
+        self.data.props.borrow().master_stream_muted
+    }
+    #[must_use]
+    pub fn get_master_monitor_volume_text(&self) -> SharedString {
+        self.data.props.borrow().master_monitor_volume_text.clone()
+    }
+    #[must_use]
+    pub fn get_stream_bus_enabled(&self) -> bool {
+        self.data.props.borrow().stream_bus_enabled
+    }
+    #[must_use]
+    pub fn is_hidden(&self) -> bool {
+        self.data.props.borrow().hidden
+    }
+
+    // -- callbacks -------------------------------------------------------
+    pub fn on_channel_volume_changed(&self, callback: impl FnMut(i32, f32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_volume_changed = Some(Box::new(callback));
+    }
+    pub fn on_channel_mute_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_mute_toggled = Some(Box::new(callback));
+    }
+    pub fn on_master_volume_changed(&self, callback: impl FnMut(SharedString, f32) + 'static) {
+        self.data.callbacks.borrow_mut().master_volume_changed = Some(Box::new(callback));
+    }
+    pub fn on_channel_bus_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_bus_toggled = Some(Box::new(callback));
+    }
+    pub fn on_channel_moved(&self, callback: impl FnMut(i32, i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_moved = Some(Box::new(callback));
+    }
+    pub fn on_master_mute_toggled(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().master_mute_toggled = Some(Box::new(callback));
+    }
+    pub fn on_quit_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().quit_requested = Some(Box::new(callback));
+    }
+
+    // -- test invokers ---------------------------------------------------
+    pub fn invoke_channel_volume_changed(&self, index: i32, volume: f32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_volume_changed.as_mut() {
+            cb(index, volume);
+        }
+    }
+    pub fn invoke_channel_mute_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_mute_toggled.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_master_volume_changed(&self, bus: &str, volume: f32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().master_volume_changed.as_mut() {
+            cb(SharedString::from(bus), volume);
+        }
+    }
+    pub fn invoke_channel_bus_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_bus_toggled.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_channel_moved(&self, from: i32, to: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_moved.as_mut() {
+            cb(from, to);
+        }
+    }
+    pub fn invoke_master_mute_toggled(&self, bus: &str) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().master_mute_toggled.as_mut() {
+            cb(SharedString::from(bus));
+        }
+    }
+    pub fn invoke_quit_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().quit_requested.as_mut() {
+            cb();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tray icon
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct TrayCallbacks {
+    show_window: Option<Box<dyn FnMut()>>,
+    quit_requested: Option<Box<dyn FnMut()>>,
+    toggle_monitor_mute: Option<Box<dyn FnMut()>>,
+}
+
+pub struct TrayIcon {
+    callbacks: Rc<RefCell<TrayCallbacks>>,
+}
+impl Clone for TrayIcon {
+    fn clone(&self) -> Self {
+        Self {
+            callbacks: Rc::clone(&self.callbacks),
+        }
+    }
+}
+
+impl TrayIcon {
+    /// Creates the tray icon.
+    ///
+    /// # Errors
+    ///
+    /// Never fails in the stub; the signature matches Slint.
+    pub fn new() -> Result<Self, PlatformError> {
+        Ok(Self {
+            callbacks: Rc::new(RefCell::new(TrayCallbacks::default())),
+        })
+    }
+    pub fn on_show_window(&self, callback: impl FnMut() + 'static) {
+        self.callbacks.borrow_mut().show_window = Some(Box::new(callback));
+    }
+    pub fn on_quit_requested(&self, callback: impl FnMut() + 'static) {
+        self.callbacks.borrow_mut().quit_requested = Some(Box::new(callback));
+    }
+    pub fn on_toggle_monitor_mute(&self, callback: impl FnMut() + 'static) {
+        self.callbacks.borrow_mut().toggle_monitor_mute = Some(Box::new(callback));
+    }
+    pub fn invoke_show_window(&self) {
+        if let Some(cb) = self.callbacks.borrow_mut().show_window.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_quit_requested(&self) {
+        if let Some(cb) = self.callbacks.borrow_mut().quit_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_toggle_monitor_mute(&self) {
+        if let Some(cb) = self.callbacks.borrow_mut().toggle_monitor_mute.as_mut() {
+            cb();
+        }
+    }
+}
+
+pub mod stub_generated {
+    pub use super::{ChannelModel, MainWindow, TrayIcon};
+}
+
+/// Mirror of Slint's `include_modules!()` build-script macro.
+#[macro_export]
+macro_rules! include_modules {
+    () => {
+        pub use $crate::stub_generated::*;
+    };
+}

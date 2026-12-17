@@ -507,6 +507,51 @@ mod tests {
     }
 
     #[test]
+    fn profile_path_rejects_invalid_names() {
+        let root = temp_root("bad-path");
+        let paths = RustMixerPaths::under(&root);
+        for name in ["", "..", "a/b", "a\\b", "C:name"] {
+            assert!(
+                matches!(profile_path(&paths, name), Err(ConfigError::InvalidProfileName { .. })),
+                "{name:?} must not produce a path"
+            );
+        }
+        let ok = profile_path(&paths, "Streaming").expect("valid name");
+        assert_eq!(ok, paths.profiles.join("Streaming.toml"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn serialize_profile_rejects_a_future_format_version() {
+        let mut profile = AppProfile::default();
+        profile.format_version = CURRENT_FORMAT_VERSION + 1;
+        assert!(matches!(
+            serialize_profile(&profile),
+            Err(ConfigError::UnsupportedVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn parse_profile_rejects_a_future_format_version() {
+        let path = PathBuf::from("future.toml");
+        let base = serialize_profile(&AppProfile::default()).expect("serialize default");
+        for version in [CURRENT_FORMAT_VERSION + 1, u32::MAX] {
+            let text = base.replace(
+                &format!("format_version = {CURRENT_FORMAT_VERSION}"),
+                &format!("format_version = {version}"),
+            );
+            assert_ne!(text, base, "the default profile must state its format version");
+            assert!(
+                matches!(
+                    parse_profile(&path, &text),
+                    Err(ConfigError::UnsupportedVersion { .. })
+                ),
+                "format_version {version} must be rejected"
+            );
+        }
+    }
+
+    #[test]
     fn save_then_load_round_trips_through_disk() {
         let root = temp_root("roundtrip");
         let paths = RustMixerPaths::under(&root);

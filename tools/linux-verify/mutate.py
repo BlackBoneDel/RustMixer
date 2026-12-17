@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Mutation runner for the RustMixer Linux verification harness.
+
+Each mutant applies one source edit, runs the tests of the crate that owns the
+code, and reverts the file. KILLED = the suite failed; SURVIVED = the suite
+still passed (a coverage gap).
+
+Usage:
+    python3 tools/linux-verify/mutate.py [--only substring] [--report path]
+"""
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+TOOLCHAIN = pathlib.Path(os.environ.get("RM_TOOLCHAIN", "/tmp/rustenv2"))
+CARGO = str(TOOLCHAIN / "rust" / "bin" / "cargo")
+ENV = dict(
+    os.environ,
+    PATH=f"{TOOLCHAIN}/rust/bin:" + os.environ.get("PATH", ""),
+    LD_LIBRARY_PATH=f"{TOOLCHAIN}/rust/lib",
+    RUSTFLAGS=os.environ.get(
+        "RUSTFLAGS", "-C link-self-contained=no -C link-arg=-fuse-ld=bfd"
+    ),
+)
+
+# (id, path, old, new, package, kind, description)
+# kind: "lib" | "ui" | "ui-ipc" | "watchdog"
+MUTANTS = [
+    ("m01-percent-rounding", "rm-ui/src/app.rs",
+     'format!("{:.0}%", clamped * 100.0)',
+     'format!("{:.0}%", clamped * 100.0 + 1.0)',
+     "rm-ui", "ui", "round the master percentage up by one point"),
+    ("m02-fader-clamp", "rm-ui/src/app.rs",
+     'let clamped = volume.clamp(0.0, 1.0);\n        let Some(channel) = self.channels.get_mut(index) else {',
+     'let clamped = volume;\n        let Some(channel) = self.channels.get_mut(index) else {',
+     "rm-ui", "ui", "channel fader setter stops clamping"),
+    ("m03-obs-stream-block", "rm-ui/src/app.rs",
+     'if channel.loop_warning && channel.bus == BusKind::Monitor {',
+     'if false {',
+     "rm-ui", "ui", "allow OBS on the Stream Bus"),
+    ("m04-order-sync", "rm-ui/src/app.rs",
+     'profile.order = u32::try_from(index).unwrap_or(u32::MAX);',
+     'profile.order = u32::try_from(index).unwrap_or(0).saturating_add(1);',
+     "rm-ui", "ui", "display order written one slot too high"),
+    ("m05-master-bus-name", "rm-ui/src/app.rs",
+     'BusKind::Stream => "Stream"',
+     'BusKind::Stream => "Monitor"',
+     "rm-ui", "ui", "bus label collision"),
+    ("m06-hotkey-super", "rm-ui/src/hotkeys.rs",
+     '"super" | "win" | "meta" => modifiers |= Modifiers::SUPER,',
+     '"super" | "win" | "meta" => modifiers |= Modifiers::ALT,',
+     "rm-ui", "ui", "super/win maps to alt"),
+    ("m07-hotkey-step", "rm-ui/src/hotkeys.rs",
+     'pub const HOTKEY_VOLUME_STEP: f32 = 0.05;',
+     'pub const HOTKEY_VOLUME_STEP: f32 = 0.5;',
+     "rm-ui", "ui", "hotkey volume step is 50%"),
+    ("m08-fader-clamp-mixer", "crates/rm-audio/src/mixer.rs",
+     'let fader = state.fader_volume.load(Ordering::Acquire).clamp(0.0, 1.0);',
+     'let fader = state.fader_volume.load(Ordering::Acquire).clamp(0.0, 2.0);',
+     "rm-audio", "lib", "fader read allows 2x gain"),
+    ("m09-clip-hold", "crates/rm-audio/src/mixer.rs",
+     'pub const CLIP_HOLD_MS: u32 = 500;',
+     'pub const CLIP_HOLD_MS: u32 = 0;',
+     "rm-audio", "lib", "clip hold removed"),
+    ("m10-stream-queue-depth", "crates/rm-audio/src/mixer.rs",
+     'pub const STREAM_BLOCK_QUEUE_DEPTH: usize = 8;',
+     'pub const STREAM_BLOCK_QUEUE_DEPTH: usize = 1;',
+     "rm-audio", "lib", "block queue depth drops to 1"),
+    ("m11-stream-idle-wait", "crates/rm-audio/src/stream.rs",
+     'pub const STREAM_IDLE_WAIT_MS: u64 = 5;',
+     'pub const STREAM_IDLE_WAIT_MS: u64 = 500;',
+     "rm-audio", "lib", "stream idle wait 500 ms"),
+    ("m12-loopback-gate", "crates/rm-audio/src/wasapi/capture.rs",
+     'build_number >= MIN_BUILD_PROCESS_LOOPBACK',
+     'build_number > MIN_BUILD_PROCESS_LOOPBACK + 1',
+     "rm-audio", "lib", "process loopback gate off by one"),
+    ("m13-gain-max-db", "crates/rm-dsp/src/gain.rs",
+     'pub const MAX_GAIN_DB: f32 = 12.0;',
+     'pub const MAX_GAIN_DB: f32 = 24.0;',
+     "rm-dsp", "lib", "gain ceiling 24 dB"),
+    ("m14-gate-threshold", "crates/rm-dsp/src/gate.rs",
+     'pub const MIN_THRESHOLD_DB: f32 = -96.0;',
+     'pub const MIN_THRESHOLD_DB: f32 = -48.0;',
+     "rm-dsp", "lib", "gate threshold floor -48 dB"),
+    ("m15-comp-ratio", "crates/rm-dsp/src/compressor.rs",
+     'pub const MAX_RATIO: f32 = 100.0;',
+     'pub const MAX_RATIO: f32 = 4.0;',
+     "rm-dsp", "lib", "compressor ratio ceiling 4:1"),
+    ("m16-eq-band-freq", "crates/rm-dsp/src/eq.rs",
+     'pub const MIN_FREQ_HZ: f32 = 10.0;',
+     'pub const MIN_FREQ_HZ: f32 = 200.0;',
+     "rm-dsp", "lib", "EQ frequency floor 200 Hz"),
+    ("m17-dsp-config-default", "crates/rm-dsp/src/types.rs",
+     'ducking_reduction_db: -12.0,',
+     'ducking_reduction_db: 12.0,',
+     "rm-dsp", "lib", "ducking reduction sign flipped (spec §11.5)"),
+    ("m18-profile-format", "crates/rm-config/src/profile.rs",
+     'pub const CURRENT_FORMAT_VERSION: u32 = 1;',
+     'pub const CURRENT_FORMAT_VERSION: u32 = 2;',
+     "rm-config", "lib", "format version bumped"),
+    ("m19-ipc-message-cap", "crates/rm-ipc/src/server.rs",
+     'pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;',
+     'pub const MAX_MESSAGE_BYTES: usize = 1024;',
+     "rm-ipc", "lib", "IPC message cap 1 KiB"),
+    ("m20-ipc-reply-timeout", "crates/rm-ipc/src/server.rs",
+     'pub const REPLY_TIMEOUT_MS: u64 = 2_000;',
+     'pub const REPLY_TIMEOUT_MS: u64 = 20;',
+     "rm-ipc", "lib", "IPC reply timeout 20 ms"),
+    ("m21-watchdog-budget", "crates/rm-watchdog/src/main.rs",
+     'const RESTORE_BUDGET_MS: u64 = 2_000;',
+     'const RESTORE_BUDGET_MS: u64 = 200;',
+     "rm-watchdog", "watchdog", "watchdog restore budget 200 ms"),
+    ("m22-chat-default", "crates/rm-chat/src/lib.rs",
+     'pub const fn is_enabled() -> bool {\n    cfg!(feature = "chat")\n}',
+     'pub const fn is_enabled() -> bool {\n    true\n}',
+     "rm-chat", "lib", "chat reports enabled without the feature"),
+    # ---- accuracy / boundary mutants for the numeric DSP stages -----------
+    ("m23-limiter-ceiling-range", "crates/rm-dsp/src/limiter.rs",
+     'pub const MAX_CEILING_DB: f32 = 0.0;',
+     'pub const MAX_CEILING_DB: f32 = 6.0;',
+     "rm-dsp", "lib", "limiter accepts a ceiling above full scale"),
+    ("m24-gain-smoothing-ms", "crates/rm-dsp/src/gain.rs",
+     'pub const DEFAULT_RAMP_MS: u32 = 10;',
+     'pub const DEFAULT_RAMP_MS: u32 = 0;',
+     "rm-dsp", "lib", "gain changes stop being smoothed"),
+    ("m25-compressor-knee-floor", "crates/rm-dsp/src/compressor.rs",
+     'pub const MIN_KNEE_DB: f32 = 0.0;',
+     'pub const MIN_KNEE_DB: f32 = 6.0;',
+     "rm-dsp", "lib", "compressor rejects a hard knee"),
+    ("m26-eq-q-range", "crates/rm-dsp/src/eq.rs",
+     'pub const MIN_Q: f32 = 0.1;',
+     'pub const MIN_Q: f32 = 1.0;',
+     "rm-dsp", "lib", "EQ rejects wide Q values"),
+    ("m27-config-format-version-parse", "crates/rm-config/src/profile.rs",
+     '    if profile.format_version > CURRENT_FORMAT_VERSION {\n        return Err(ConfigError::UnsupportedVersion {\n            actual: profile.format_version,\n            max: CURRENT_FORMAT_VERSION,\n        });\n    }\n\n    Ok(profile)',
+     '    if profile.format_version >= CURRENT_FORMAT_VERSION {\n        return Err(ConfigError::UnsupportedVersion {\n            actual: profile.format_version,\n            max: CURRENT_FORMAT_VERSION,\n        });\n    }\n\n    Ok(profile)',
+     "rm-config", "lib", "current format version is rejected on load"),
+    ("m28-backup-age-comparison", "crates/rm-config/src/backup.rs",
+     'if age > max_age {',
+     'if age >= max_age {',
+     "rm-config", "lib", "file exactly at max age is pruned"),
+    ("m29-profile-name-forbidden", "crates/rm-config/src/profile.rs",
+     "if name.chars().any(|c| FORBIDDEN_NAME_CHARS.contains(&c)) {",
+     "if false {",
+     "rm-config", "lib", "profile names accept path separators"),
+    ("m30-ipc-reply-drop", "crates/rm-ipc/src/server.rs",
+     'fn dispatch(',
+     'fn dispatch_disabled(',
+     "rm-ipc", "lib", "placeholder sanity check (must stay unique)"),
+]
+
+# m30 as written would not compile; drop it and keep a real behavioural mutant
+# on the IPC reply path instead.
+MUTANTS[-1] = (
+    "m30-ipc-size-cap-uses-trimmed-line", "crates/rm-ipc/src/server.rs",
+    'pub fn decode_command(line: &str) -> Result<IpcCommand, IpcError> {\n    if line.len() > MAX_MESSAGE_BYTES {',
+    'pub fn decode_command(line: &str) -> Result<IpcCommand, IpcError> {\n    if line.trim().len() > MAX_MESSAGE_BYTES {',
+    "rm-ipc", "lib", "message cap measured after trimming",
+)
+
+
+def run_tests(pkg, kind, timeout=900):
+    args = [CARGO, "test", "--offline", "-q", "-p", pkg]
+    if kind == "ui":
+        args += ["--bin", "rustmixer"]
+    elif kind == "ui-ipc":
+        args += ["--bin", "rustmixer", "--features", "ipc-api"]
+    elif kind == "watchdog":
+        args += ["--bin", "rm-watchdog"]
+    else:
+        args += ["--lib"]
+    r = subprocess.run(args, cwd=HERE, env=ENV, capture_output=True, text=True, timeout=timeout)
+    return r.returncode == 0, r.stdout + r.stderr
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--report", default=str(HERE / "mutants-report.json"))
+    ap.add_argument("--only", default="")
+    args = ap.parse_args()
+    results = []
+    for mid, rel, old, new, pkg, kind, desc in MUTANTS:
+        if args.only and args.only not in mid:
+            continue
+        path = REPO / rel
+        src = path.read_text()
+        count = src.count(old)
+        if count != 1:
+            print(f"MISS {mid}: pattern count {count} in {rel}", flush=True)
+            results.append(dict(id=mid, status="pattern-missing", count=count))
+            continue
+        path.write_text(src.replace(old, new, 1))
+        try:
+            ok, _ = run_tests(pkg, kind)
+        except subprocess.TimeoutExpired:
+            ok = False
+        finally:
+            path.write_text(src)
+        status = "SURVIVED" if ok else "KILLED"
+        print(f"{status:9} {mid:34} {desc}", flush=True)
+        results.append(dict(id=mid, status=status, desc=desc, file=rel, package=pkg, kind=kind))
+    pathlib.Path(args.report).write_text(json.dumps(results, indent=1))
+    killed = sum(1 for r in results if r["status"] == "KILLED")
+    total = sum(1 for r in results if r["status"] in ("KILLED", "SURVIVED"))
+    print(f"\n{killed}/{total} mutants killed")
+    return 0 if killed == total and total == len(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
