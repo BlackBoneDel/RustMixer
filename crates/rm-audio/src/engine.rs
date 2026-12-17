@@ -867,6 +867,23 @@ mod tests {
         hot[2] = 0.995;
         update_meters(&channel, &hot);
         assert_eq!(channel.clip_flag.load(Ordering::Acquire), 1);
+
+        // RMS, not peak: eight frames with a 0.6 left sample give
+        // sqrt(0.36/8) ~= 0.2121 on the left and 0 on the right.
+        let mut rms_block = vec![0.0_f32; 16];
+        rms_block[0] = 0.6;
+        update_meters(&channel, &rms_block);
+        let rms_l = channel.vu_rms_l.load(Ordering::Acquire);
+        assert!((rms_l - (0.36_f32 / 8.0).sqrt()).abs() < 1e-5, "rms {rms_l}");
+        assert_eq!(channel.vu_rms_r.load(Ordering::Acquire), 0.0);
+
+        // Both meters are clamped to the 0.0..=1.0 linear scale.
+        let over = vec![2.0_f32; 16];
+        update_meters(&channel, &over);
+        assert_eq!(channel.vu_peak_l.load(Ordering::Acquire), 1.0);
+        assert_eq!(channel.vu_peak_r.load(Ordering::Acquire), 1.0);
+        assert_eq!(channel.vu_rms_l.load(Ordering::Acquire), 1.0);
+        assert_eq!(channel.vu_rms_r.load(Ordering::Acquire), 1.0);
     }
 
     #[test]
@@ -1044,6 +1061,199 @@ mod tests {
         let meters = engine.master_meters();
         meters.update_monitor(&vec![0.3_f32; 8]);
         assert_eq!(engine.master_meters().monitor_peaks(), (0.3, 0.3));
+    }
+
+    /// Builds a mixer whose single channel is fed a constant signal from a
+    /// capture ring, returning the mixer and the handles the master pass reads.
+    #[allow(clippy::type_complexity)]
+    fn mixer_with_signal(
+        bus: BusKind,
+        amplitude: f32,
+    ) -> (
+        MonitorMixer,
+        Arc<SessionRegistry>,
+        Arc<atomic_float::AtomicF32>,
+        Arc<AtomicU32>,
+        Arc<atomic_float::AtomicF32>,
+        Arc<AtomicU32>,
+        Option<crate::mixer::CaptureConsumer>,
+    ) {
+        use crate::mixer::{CaptureHub, StreamBlockQueue};
+
+        let registry = Arc::new(SessionRegistry::new());
+        let descriptor = crate::session::SessionDescriptor::from_com("guid-mix", 9, "App", "");
+        let state = registry.insert(&descriptor, bus);
+        let hub = Arc::new(CaptureHub::new());
+        let producer = hub.register(state.session_id, 9, 4_096);
+        producer.push_interleaved(&vec![amplitude; 8 * BLOCK_SAMPLES]);
+
+        let master_volume = Arc::new(atomic_float::AtomicF32::new(1.0));
+        let master_muted = Arc::new(AtomicU32::new(0));
+        let stream_volume = Arc::new(atomic_float::AtomicF32::new(1.0));
+        let stream_muted = Arc::new(AtomicU32::new(0));
+        let (stream_producer, stream_consumer) = StreamBlockQueue::new().split();
+        let mixer = MonitorMixer::with_stream_state(
+            Arc::clone(&registry),
+            Arc::clone(&master_volume),
+            Arc::clone(&master_muted),
+            Arc::clone(&stream_volume),
+            Arc::clone(&stream_muted),
+            hub,
+            Some(stream_producer),
+            Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            Arc::new(super::MasterMeters::default()),
+        )
+        .expect("mixer");
+        (
+            mixer,
+            registry,
+            master_volume,
+            master_muted,
+            stream_volume,
+            stream_muted,
+            Some(stream_consumer),
+        )
+    }
+
+    /// Renders one block and returns the absolute tail sample.
+    fn render_tail(mixer: &mut MonitorMixer) -> f32 {
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        mixer.render_block(&mut out, 480);
+        out[BLOCK_SAMPLES - 1].abs()
+    }
+
+    #[test]
+    fn master_volume_mute_and_clamp_shape_the_monitor_bus() {
+        let (mut mixer, _registry, master_volume, master_muted, _sv, _sm, _sc) =
+            mixer_with_signal(BusKind::Monitor, 0.5);
+
+        // Unity: the 0.5 signal passes through once the 10 ms ramp settles.
+        let _ = render_tail(&mut mixer);
+        let unity = render_tail(&mut mixer);
+        assert!((unity - 0.5).abs() < 1e-3, "unity tail {unity}");
+
+        // Master volume 0.5 halves the output.
+        master_volume.store(0.5, Ordering::Release);
+        let _ = render_tail(&mut mixer);
+        let half = render_tail(&mut mixer);
+        assert!((half - 0.25).abs() < 1e-3, "half tail {half}");
+
+        // A bogus volume above unity is clamped to 1.0, not amplified.
+        master_volume.store(3.0, Ordering::Release);
+        let _ = render_tail(&mut mixer);
+        let clamped = render_tail(&mut mixer);
+        assert!((clamped - 0.5).abs() < 1e-3, "clamped tail {clamped}");
+
+        // Master mute ramps the bus to silence.
+        master_muted.store(1, Ordering::Release);
+        let _ = render_tail(&mut mixer);
+        let muted = render_tail(&mut mixer);
+        assert!(muted < 1e-3, "muted tail {muted}");
+    }
+
+    #[test]
+    fn stream_volume_mute_and_clamp_shape_the_stream_bus() {
+        use crate::mixer::STREAM_BLOCK_FRAMES;
+
+        let (mut mixer, _registry, _mv, _mm, stream_volume, stream_muted, consumer) =
+            mixer_with_signal(BusKind::Stream, 0.5);
+        let consumer = consumer.expect("stream consumer");
+
+        // Drain one block per render and return the tail sample of the queue.
+        let mut render_and_pop = |mixer: &mut MonitorMixer| -> f32 {
+            let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+            mixer.render_block(&mut out, 480);
+            let mut block = vec![0.0_f32; STREAM_BLOCK_FRAMES * 2];
+            assert_eq!(consumer.pop_interleaved(&mut block), STREAM_BLOCK_FRAMES);
+            block[STREAM_BLOCK_FRAMES * 2 - 1].abs()
+        };
+
+        let _ = render_and_pop(&mut mixer);
+        let unity = render_and_pop(&mut mixer);
+        assert!((unity - 0.5).abs() < 1e-3, "stream unity tail {unity}");
+
+        stream_volume.store(0.5, Ordering::Release);
+        let _ = render_and_pop(&mut mixer);
+        let half = render_and_pop(&mut mixer);
+        assert!((half - 0.25).abs() < 1e-3, "stream half tail {half}");
+
+        stream_volume.store(3.0, Ordering::Release);
+        let _ = render_and_pop(&mut mixer);
+        let clamped = render_and_pop(&mut mixer);
+        assert!((clamped - 0.5).abs() < 1e-3, "stream clamped tail {clamped}");
+
+        stream_muted.store(1, Ordering::Release);
+        let _ = render_and_pop(&mut mixer);
+        let muted = render_and_pop(&mut mixer);
+        assert!(muted < 1e-3, "stream muted tail {muted}");
+    }
+
+    #[test]
+    fn a_hot_block_is_clamped_to_full_scale() {
+        use rm_dsp::types::DspConfig;
+
+        // +12 dB of channel gain on a 0.5 signal gives ~2.0 linear at the
+        // master pass; the final clamp must hold the output at 1.0. The config
+        // map is passed to the mixer directly so the gain is applied.
+        let mut cfg = DspConfig::default();
+        cfg.gain_db = 12.0;
+
+        let registry = Arc::new(SessionRegistry::new());
+        let descriptor = crate::session::SessionDescriptor::from_com("guid-hot", 11, "Hot", "");
+        let state = registry.insert(&descriptor, BusKind::Monitor);
+        let hub = Arc::new(crate::mixer::CaptureHub::new());
+        let producer = hub.register(state.session_id, 11, 4_096);
+        producer.push_interleaved(&vec![0.5_f32; 8 * BLOCK_SAMPLES]);
+        let dsp_configs = Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
+        dsp_configs.lock().insert(state.session_id, cfg);
+        let mut mixer = MonitorMixer::with_stream_state(
+            Arc::clone(&registry),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            hub,
+            None,
+            dsp_configs,
+            Arc::new(super::MasterMeters::default()),
+        )
+        .expect("mixer");
+
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        for _ in 0..3 {
+            mixer.render_block(&mut out, 480);
+        }
+        let tail = out[BLOCK_SAMPLES - 1].abs();
+        assert!((tail - 1.0).abs() < 1e-4, "hot block was not clamped: {tail}");
+        assert!(out.iter().all(|s| s.abs() <= 1.0 + 1e-6));
+    }
+
+    #[test]
+    fn a_stream_block_does_not_reuse_the_previous_block() {
+        use crate::mixer::STREAM_BLOCK_FRAMES;
+
+        let (mut mixer, registry, _mv, _mm, _sv, _sm, consumer) =
+            mixer_with_signal(BusKind::Stream, 0.5);
+        let consumer = consumer.expect("stream consumer");
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        mixer.render_block(&mut out, 480);
+        let mut block = vec![0.0_f32; STREAM_BLOCK_FRAMES * 2];
+        assert_eq!(consumer.pop_interleaved(&mut block), STREAM_BLOCK_FRAMES);
+        assert!(block[STREAM_BLOCK_FRAMES * 2 - 1].abs() > 0.4);
+
+        // Remove every session: the next Stream block must be fresh silence,
+        // not the leftover contents of the previous block.
+        for state in registry.snapshot() {
+            registry.remove(state.session_id);
+        }
+        mixer.render_block(&mut out, 480);
+        let mut silent = vec![1.0_f32; STREAM_BLOCK_FRAMES * 2];
+        assert_eq!(consumer.pop_interleaved(&mut silent), STREAM_BLOCK_FRAMES);
+        assert!(
+            silent.iter().all(|s| *s == 0.0),
+            "stale samples leaked into the next Stream block: {:?}",
+            &silent[..4]
+        );
     }
 
     #[test]

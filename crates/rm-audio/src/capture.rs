@@ -404,14 +404,42 @@ mod tests {
     fn capture_controller_sync_stops_sessions_that_disappeared() {
         use super::CaptureController;
         let hub = std::sync::Arc::new(crate::mixer::CaptureHub::new());
-        let mut controller = CaptureController::new(hub, 64);
+        let mut controller = CaptureController::new(std::sync::Arc::clone(&hub), 64);
         // With no workers running, syncing an empty list is a no-op.
         assert_eq!(controller.sync(&[]), 0);
         assert_eq!(controller.active_captures(), 0);
         let id = SessionId::from_guid_str("sync-test");
-        // A zero pid is never captured (system session).
+        // A zero pid is never captured (system session): no worker, no ring.
         assert_eq!(controller.sync(&[(id, 0)]), 0);
         assert_eq!(controller.active_captures(), 0);
+        assert!(hub.active_captures().is_empty());
+        controller.stop_all();
+    }
+
+    #[test]
+    fn sync_skips_zero_pid_even_when_other_sessions_start() {
+        use super::CaptureController;
+        let hub = std::sync::Arc::new(crate::mixer::CaptureHub::new());
+        let mut controller = CaptureController::new(std::sync::Arc::clone(&hub), 64);
+        let live = SessionId::from_guid_str("live");
+        let system = SessionId::from_guid_str("system");
+        if crate::system::detect_windows_capabilities().supports_process_loopback() {
+            return; // covered on Windows hosts
+        }
+        // Unsupported host: no worker starts either way, but the zero-pid
+        // session must not even register a capture ring.
+        assert_eq!(controller.sync(&[(system, 0)]), 0);
+        assert_eq!(controller.active_captures(), 0);
+        // The zero-pid session must be skipped before any start attempt, so it
+        // registers no ring and records no failure.
+        assert!(controller.last_error().is_none(), "zero-pid session reached start()");
+        assert!(hub.active_captures().is_empty());
+
+        // A real pid does reach start(), which fails on this host and records
+        // the reason (the degraded path of §4.5).
+        assert_eq!(controller.sync(&[(live, 4242)]), 0);
+        assert!(controller.last_error().is_some());
+        assert!(hub.active_captures().is_empty());
         controller.stop_all();
     }
 
