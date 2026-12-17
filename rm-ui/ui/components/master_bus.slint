@@ -1,5 +1,5 @@
-// master_bus.slint — master volume and meters for one output bus
-// (Monitor or Stream).
+// master_bus.slint — master volume, numeric percentage and meters for one
+// output bus (Monitor or Stream).
 
 import { Fader } from "fader.slint";
 import { VuMeter } from "vu_meter.slint";
@@ -10,10 +10,15 @@ export component MasterBus inherits Rectangle {
     in property <float> peak-l: 0.0;
     in property <float> peak-r: 0.0;
     in property <bool> muted: false;
+    // Percentage text formatted by Rust: Slint cannot concatenate a float and
+    // a string with `+` (see docs/implementation-notes.md item 10).
+    in property <string> volume-text: "100%";
+    in property <bool> bus-enabled: true;
     in property <color> surface: #2a2a3c;
     in property <color> text: #cdd6f4;
     in property <color> accent: #61afef;
     in property <color> border: #45475a;
+    in property <color> muted-text: #a6adc8;
 
     callback volume-changed(float);
     callback mute-toggled();
@@ -24,6 +29,7 @@ export component MasterBus inherits Rectangle {
     border-radius: 6px;
     border-width: 1px;
     border-color: root.border;
+    opacity: root.bus-enabled ? 1.0 : 0.55;
 
     Text {
         x: 10px;
@@ -51,24 +57,58 @@ export component MasterBus inherits Rectangle {
         height: 76px;
         value: root.volume;
         accent: root.accent;
-        changed(v) => { root.volume-changed(v); }
+        changed(v) => {
+            if (root.bus-enabled) {
+                root.volume-changed(v);
+            }
+        }
     }
 
     Text {
         x: 78px;
-        y: 32px;
+        y: 30px;
         width: 90px;
         height: 20px;
-        text: root.muted ? "Muted" : "M";
-        color: root.muted ? root.accent : root.text;
-        font-size: 12px;
+        text: root.volume-text;
+        color: root.text;
+        font-size: 13px;
     }
 
-    TouchArea {
+    Rectangle {
         x: 78px;
-        y: 60px;
+        y: 58px;
         width: 90px;
-        height: 48px;
-        clicked => { root.mute-toggled(); }
+        height: 28px;
+        background: root.muted ? root.accent : root.border;
+        border-radius: 4px;
+        opacity: root.bus-enabled ? 1.0 : 0.5;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.muted ? "Muted" : "Mute";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => {
+                if (root.bus-enabled) {
+                    root.mute-toggled();
+                }
+            }
+        }
+    }
+
+    if !root.bus-enabled : Text {
+        x: 78px;
+        y: 92px;
+        width: 94px;
+        height: 16px;
+        text: "unavailable";
+        color: root.muted-text;
+        font-size: 11px;
     }
 }

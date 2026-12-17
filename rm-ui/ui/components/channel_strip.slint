@@ -1,5 +1,5 @@
-// channel_strip.slint — one audio session column: name, VU meter, fader and
-// mute button, plus the pending / loop / error badges of Product 1.
+// channel_strip.slint — one audio session column: name, bus badge, VU meter,
+// fader, mute button and the pending / loop / error badges.
 
 import { Fader } from "fader.slint";
 import { VuMeter } from "vu_meter.slint";
@@ -14,6 +14,7 @@ export component ChannelStrip inherits Rectangle {
     in property <bool> pending: false;
     in property <bool> loop-warning: false;
     in property <bool> has-error: false;
+    in property <string> bus: "Monitor";
 
     in property <color> surface: #2a2a3c;
     in property <color> text: #cdd6f4;
@@ -24,6 +25,9 @@ export component ChannelStrip inherits Rectangle {
 
     callback volume-changed(float);
     callback mute-toggled();
+    callback bus-toggled();
+    callback move-left();
+    callback move-right();
 
     width: 96px;
     height: 260px;
@@ -35,9 +39,9 @@ export component ChannelStrip inherits Rectangle {
     // Session name.
     Text {
         x: 8px;
-        y: 6px;
+        y: 4px;
         width: parent.width - 16px;
-        height: 20px;
+        height: 18px;
         text: root.name;
         color: root.muted ? root.muted-text : root.text;
         font-size: 12px;
@@ -45,12 +49,36 @@ export component ChannelStrip inherits Rectangle {
         overflow: elide;
     }
 
+    // Bus badge: click toggles Monitor <-> Stream.
+    Rectangle {
+        x: 10px;
+        y: 22px;
+        width: parent.width - 20px;
+        height: 16px;
+        background: root.bus == "Stream" ? root.accent : root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.bus;
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.bus-toggled(); }
+        }
+    }
+
     // VU meter (left of the fader).
     VuMeter {
-        x: 14px;
-        y: 34px;
+        x: 12px;
+        y: 42px;
         width: 14px;
-        height: 150px;
+        height: 142px;
         peak-l: root.peak-l;
         peak-r: root.peak-r;
         clipped: root.clipped;
@@ -58,19 +86,66 @@ export component ChannelStrip inherits Rectangle {
 
     // Fader (right of the meter).
     Fader {
-        x: 42px;
-        y: 34px;
+        x: 40px;
+        y: 42px;
         width: 24px;
-        height: 150px;
+        height: 142px;
         value: root.volume;
         accent: root.accent;
         changed(v) => { root.volume-changed(v); }
     }
 
+    // Move-left / move-right buttons (channel order, §3.3 profile.order).
+    Rectangle {
+        x: 64px;
+        y: 42px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "<";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.move-left(); }
+        }
+    }
+
+    Rectangle {
+        x: 64px;
+        y: 68px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: ">";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.move-right(); }
+        }
+    }
+
     // Mute button.
     Rectangle {
         x: 12px;
-        y: 196px;
+        y: 192px;
         width: parent.width - 24px;
         height: 26px;
         background: root.muted ? root.error : root.accent;
@@ -94,8 +169,9 @@ export component ChannelStrip inherits Rectangle {
     // Badges (pending / loop / error) in a single row.
     if root.loop-warning : Text {
         x: 8px;
-        y: 230px;
+        y: 226px;
         width: parent.width - 16px;
+        height: 16px;
         text: "! LOOP";
         color: root.error;
         font-size: 11px;
@@ -104,10 +180,22 @@ export component ChannelStrip inherits Rectangle {
 
     if root.pending && !root.loop-warning : Text {
         x: 8px;
-        y: 230px;
+        y: 226px;
         width: parent.width - 16px;
+        height: 16px;
         text: "pending";
         color: root.muted-text;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+
+    if root.has-error : Text {
+        x: 8px;
+        y: 242px;
+        width: parent.width - 16px;
+        height: 16px;
+        text: "error";
+        color: root.error;
         font-size: 11px;
         horizontal-alignment: center;
     }

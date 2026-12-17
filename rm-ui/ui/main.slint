@@ -22,11 +22,13 @@ export component MainWindow inherits Window {
     in property <bool> stream-bus-enabled: false;
 
     in-out property <float> master-monitor-volume: 1.0;
+    in property <string> master-monitor-volume-text: "100%";
     in property <float> master-monitor-peak-l: 0.0;
     in property <float> master-monitor-peak-r: 0.0;
     in property <bool> master-monitor-muted: false;
 
     in-out property <float> master-stream-volume: 1.0;
+    in property <string> master-stream-volume-text: "100%";
     in property <float> master-stream-peak-l: 0.0;
     in property <float> master-stream-peak-r: 0.0;
     in property <bool> master-stream-muted: false;
@@ -37,6 +39,8 @@ export component MainWindow inherits Window {
     // --- Callbacks to Rust ------------------------------------------------
     callback channel-volume-changed(int, float);
     callback channel-mute-toggled(int);
+    callback channel-bus-toggled(int);
+    callback channel-moved(int, int);
     callback master-volume-changed(string, float);
     callback master-mute-toggled(string);
     callback quit-requested();
@@ -91,6 +95,7 @@ export component MainWindow inherits Window {
                 pending: channel.pending;
                 loop-warning: channel.loop-warning;
                 has-error: channel.has-error;
+                bus: channel.bus;
                 surface: ThemeDark.surface;
                 text: ThemeDark.text;
                 muted-text: ThemeDark.text-muted;
@@ -99,6 +104,9 @@ export component MainWindow inherits Window {
                 error: ThemeDark.error;
                 volume-changed(v) => { root.channel-volume-changed(idx, v); }
                 mute-toggled => { root.channel-mute-toggled(idx); }
+                bus-toggled => { root.channel-bus-toggled(idx); }
+                move-left => { root.channel-moved(idx, idx - 1); }
+                move-right => { root.channel-moved(idx, idx + 1); }
             }
         }
 
@@ -109,6 +117,8 @@ export component MainWindow inherits Window {
 
             MasterBus {
                 title: "Monitor Bus";
+                volume-text: root.master-monitor-volume-text;
+                bus-enabled: true;
                 volume: root.master-monitor-volume;
                 peak-l: root.master-monitor-peak-l;
                 peak-r: root.master-monitor-peak-r;
@@ -123,6 +133,8 @@ export component MainWindow inherits Window {
 
             MasterBus {
                 title: "Stream Bus";
+                volume-text: root.master-stream-volume-text;
+                bus-enabled: root.stream-bus-enabled;
                 volume: root.master-stream-volume;
                 peak-l: root.master-stream-peak-l;
                 peak-r: root.master-stream-peak-r;
@@ -162,4 +174,5 @@ export struct ChannelModel {
     pending: bool,
     loop-warning: bool,
     has-error: bool,
+    bus: string,
 }

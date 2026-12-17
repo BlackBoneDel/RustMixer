@@ -25,12 +25,14 @@ pub fn pending_channel_from_event(event: &SessionEvent) -> Option<(SessionId, Ch
     match event {
         SessionEvent::Appeared {
             id,
+            guid,
             display_name,
             ..
         } => Some((
             *id,
             ChannelViewModel {
                 session_id: Some(*id),
+                session_guid: Some(guid.0.clone()),
                 name: display_name.clone(),
                 volume: 1.0,
                 peak_l: 0.0,

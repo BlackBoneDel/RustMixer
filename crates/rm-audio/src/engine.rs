@@ -22,6 +22,7 @@
 //! #2; the render client reference is handed to thread #3 before `Start`).
 
 use crate::error::AudioError;
+use crate::mixer::{CaptureHub, ChannelProcessor};
 use crate::session::SessionRegistry;
 use crate::types::{AudioEngineConfig, ChannelState, CHANNELS};
 
@@ -110,25 +111,51 @@ pub fn update_meters(channel: &ChannelState, block: &[f32]) {
     );
 }
 
-/// Real-time Monitor Bus mixer: the [`RenderSource`] implementation.
+/// Real-time Monitor Bus + Stream Bus mixer: the [`RenderSource`] implementation.
 ///
 /// Runs on thread #3 only. Every field is read lock-free: the registry is
 /// snapshotted per block through a short `parking_lot::Mutex`, which the UI
 /// thread only holds to insert/remove sessions (session lifecycle events, not
 /// per-frame work).
+///
+/// Product 2 adds per-channel processing ([`ChannelProcessor`]): each channel
+/// reads its capture ring, runs its DSP chain and is summed into the Monitor
+/// Bus and — when routed there and not OBS — the Stream Bus. The Stream Bus
+/// block is pushed into a [`StreamBlockQueue`] for the Stream Bus render loop
+/// (thread #4).
 pub struct MonitorMixer {
     /// Shared session registry written by the COM/MTA thread and the UI.
     registry: Arc<SessionRegistry>,
+    /// Per-channel processors keyed by session id, built on demand.
+    processors: Vec<ChannelProcessor>,
+    /// Per-channel capture rings shared with the capture threads.
+    captures: Arc<CaptureHub>,
     /// Master Monitor Bus gain ramp (click-free).
     master_gain: Gain,
+    /// Master Stream Bus gain ramp (click-free).
+    stream_gain: Gain,
     /// Live Monitor Bus master volume (written by the UI, read here).
     master_volume: Arc<atomic_float::AtomicF32>,
     /// Master mute flag (0 = unmuted, 1 = muted).
     master_muted: Arc<AtomicU32>,
+    /// Live Stream Bus master volume (written by the UI, read here).
+    stream_volume: Arc<atomic_float::AtomicF32>,
+    /// Stream Bus master mute flag (0 = unmuted, 1 = muted).
+    stream_muted: Arc<AtomicU32>,
+    /// Stream Bus mixdown scratch buffer (pre-allocated).
+    stream_scratch: Vec<f32>,
+    /// Producer half of the Stream Bus block queue (thread #4 consumes it).
+    stream_producer: Option<crate::mixer::CaptureProducer>,
+    /// Per-channel DSP configurations written by the UI/config layer. The
+    /// mixer rebuilds a channel's chain when its configuration changes.
+    dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
 }
 
 impl MonitorMixer {
     /// Builds a mixer reading from `registry` with `master_volume`/`master_muted`.
+    ///
+    /// The Stream Bus handles default to unity/unmuted and no Stream Bus queue
+    /// is attached; use [`MonitorMixer::with_stream_state`] to connect them.
     ///
     /// # Errors
     ///
@@ -139,14 +166,99 @@ impl MonitorMixer {
         master_volume: Arc<atomic_float::AtomicF32>,
         master_muted: Arc<AtomicU32>,
     ) -> Result<Self, AudioError> {
-        let master_gain = Gain::new(crate::types::SAMPLE_RATE_HZ)
-            .map_err(|error| AudioError::Unexpected(format!("master gain ramp: {error}")))?;
-        Ok(Self {
+        Self::with_stream_state(
             registry,
-            master_gain,
             master_volume,
             master_muted,
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(CaptureHub::new()),
+            None,
+            Arc::new(Mutex::new(std::collections::HashMap::new())),
+        )
+    }
+
+    /// Builds a mixer with explicit Stream Bus state, capture hub and Stream
+    /// Bus queue producer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::Unexpected`] only if the internal DSP ramp cannot
+    /// be constructed for the canonical sample rate.
+    pub fn with_stream_state(
+        registry: Arc<SessionRegistry>,
+        master_volume: Arc<atomic_float::AtomicF32>,
+        master_muted: Arc<AtomicU32>,
+        stream_volume: Arc<atomic_float::AtomicF32>,
+        stream_muted: Arc<AtomicU32>,
+        captures: Arc<CaptureHub>,
+        stream_producer: Option<crate::mixer::CaptureProducer>,
+        dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
+    ) -> Result<Self, AudioError> {
+        let master_gain = Gain::new(crate::types::SAMPLE_RATE_HZ)
+            .map_err(|error| AudioError::Unexpected(format!("master gain ramp: {error}")))?;
+        let stream_gain = Gain::new(crate::types::SAMPLE_RATE_HZ)
+            .map_err(|error| AudioError::Unexpected(format!("stream gain ramp: {error}")))?;
+        Ok(Self {
+            registry,
+            processors: Vec::new(),
+            captures,
+            master_gain,
+            stream_gain,
+            master_volume,
+            master_muted,
+            stream_volume,
+            stream_muted,
+            stream_scratch: vec![0.0_f32; BLOCK_SAMPLES],
+            stream_producer,
+            dsp_configs,
         })
+    }
+
+    /// Ensures every active session has a [`ChannelProcessor`] and drops the
+    /// processors of sessions that no longer exist.
+    fn sync_processors(&mut self, channels: &[Arc<ChannelState>]) {
+        // Drop processors whose session disappeared.
+        self.processors
+            .retain(|proc| channels.iter().any(|c| c.session_id == proc.session_id));
+
+        for state in channels {
+            let existing = self
+                .processors
+                .iter()
+                .position(|p| p.session_id == state.session_id);
+            match existing {
+                Some(position) => {
+                    // Re-apply the configured DSP chain when the config layer
+                    // published a new one for this session.
+                    if let Some(cfg) = self.dsp_configs.lock().remove(&state.session_id) {
+                        if let Err(error) = self.processors[position].rebuild_chain(&cfg) {
+                            tracing::warn!(%error, session = ?state.session_id, "DSP config rejected");
+                        }
+                    }
+                }
+                None => {
+                    let consumer = self.captures.take_consumer(state.session_id);
+                    match ChannelProcessor::new(state, consumer, BLOCK_SAMPLES / CHANNEL_COUNT) {
+                        Ok(mut processor) => {
+                            if let Some(cfg) = self.dsp_configs.lock().remove(&state.session_id) {
+                                if let Err(error) = processor.rebuild_chain(&cfg) {
+                                    tracing::warn!(%error, session = ?state.session_id, "DSP config rejected");
+                                }
+                            }
+                            self.processors.push(processor);
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                session = ?state.session_id,
+                                "cannot create the channel DSP processor"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -154,29 +266,71 @@ impl RenderSource for MonitorMixer {
     fn render_block(&mut self, out: &mut [f32], frames: usize) {
         let sample_count = frames.saturating_mul(CHANNEL_COUNT).min(out.len());
         let block = &mut out[..sample_count];
-        // The Monitor Bus starts from silence; Product 1 has no per-process
-        // capture yet, so each channel contributes its `HeapRb` consumer in
-        // Product 2 right where the meter update loop is.
-        block.fill(0.0);
+        let channels = self.registry.snapshot();
+        self.sync_processors(&channels);
 
-        // Per-channel pass: refresh the VU meters from the channel's
-        // contribution (silence in Product 1) so the UI always shows live data.
-        for channel in self.registry.snapshot() {
-            update_meters(&channel, block);
+        block.fill(0.0);
+        if self.stream_scratch.len() < sample_count {
+            self.stream_scratch.resize(sample_count, 0.0);
+        }
+        let stream_block = &mut self.stream_scratch[..sample_count];
+        stream_block.fill(0.0);
+
+        // Pass 1: pull every channel's capture input and collect the OR of
+        // their ducking triggers, so every target sees the global state.
+        let mut ducking_active = false;
+        for state in &channels {
+            let Some(processor) = self
+                .processors
+                .iter_mut()
+                .find(|p| p.session_id == state.session_id)
+            else {
+                continue;
+            };
+            if processor.pull_input(frames) {
+                ducking_active = true;
+            }
         }
 
-        // Master pass: one click-free ramp shared by both channels.
+        // Pass 2: DSP chain + fader + ducking, then mix into the buses.
+        for state in &channels {
+            let Some(position) = self
+                .processors
+                .iter()
+                .position(|p| p.session_id == state.session_id)
+            else {
+                continue;
+            };
+            if self.processors[position].bus() != state.bus {
+                self.processors[position].set_bus(state.bus);
+            }
+            let processor = &mut self.processors[position];
+            processor.process(state, frames, ducking_active);
+            let _ = processor.mix_into(state, frames, block, stream_block);
+            processor.update_meters(state, frames);
+        }
+
+        // Master pass (Monitor Bus): one click-free ramp shared by both channels.
         let master_volume = self.master_volume.load(Ordering::Acquire).clamp(0.0, 1.0);
         let master_muted = self.master_muted.load(Ordering::Acquire) != 0;
         let target = if master_muted { 0.0 } else { master_volume };
-        // A rejected target (never: `target` is finite and within range) leaves
-        // the previous ramp in place instead of clicking.
         let _ = self.master_gain.set_target_linear(target);
         self.master_gain.process_interleaved(block);
-
-        // Keep samples inside [-1, 1]: WASAPI shared mode expects normalised f32.
         for sample in block.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
+        }
+
+        // Stream Bus: apply its master gain and hand the block to thread #4.
+        let stream_volume = self.stream_volume.load(Ordering::Acquire).clamp(0.0, 1.0);
+        let stream_muted = self.stream_muted.load(Ordering::Acquire) != 0;
+        let stream_target = if stream_muted { 0.0 } else { stream_volume };
+        let _ = self.stream_gain.set_target_linear(stream_target);
+        self.stream_gain.process_interleaved(stream_block);
+        for sample in stream_block.iter_mut() {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+        if let Some(producer) = &self.stream_producer {
+            let _ = producer.push_interleaved(stream_block);
         }
     }
 }
@@ -200,6 +354,13 @@ pub struct AudioEngine {
     stream_volume: Arc<atomic_float::AtomicF32>,
     /// Master Stream Bus mute, shared with the UI.
     stream_muted: Arc<AtomicU32>,
+    /// Per-channel capture rings shared between capture threads and the mixer.
+    captures: Arc<CaptureHub>,
+    /// Pending per-channel DSP configurations (session id -> config). The mixer
+    /// consumes an entry on its next block and rebuilds that channel's chain.
+    dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
+    /// Consumer half of the Stream Bus block queue (thread #4 reads it).
+    stream_consumer: Mutex<Option<crate::mixer::CaptureConsumer>>,
     /// Sender of the `SessionEvent` channel (`bounded(64)`), installed by the
     /// owner so the COM/MTA thread can emit events to the UI.
     session_events: Mutex<Option<crossbeam_channel::Sender<crate::types::SessionEvent>>>,
@@ -264,6 +425,9 @@ impl AudioEngine {
             master_muted: Arc::new(AtomicU32::new(0)),
             stream_volume: Arc::new(atomic_float::AtomicF32::new(1.0)),
             stream_muted: Arc::new(AtomicU32::new(0)),
+            captures: Arc::new(CaptureHub::new()),
+            dsp_configs: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            stream_consumer: Mutex::new(None),
             session_events: Mutex::new(None),
             stop_flag: Arc::new(AtomicU32::new(1)),
             render_thread: Mutex::new(None),
@@ -306,6 +470,62 @@ impl AudioEngine {
         Arc::clone(&self.stream_muted)
     }
 
+    /// Returns the capture hub shared by the capture threads and the engine.
+    ///
+    /// The capture layer registers a ring with
+    /// [`CaptureHub::register`](crate::mixer::CaptureHub::register); the mixer
+    /// picks up the consumer half on the next render block.
+    #[must_use]
+    pub fn capture_hub(&self) -> Arc<CaptureHub> {
+        Arc::clone(&self.captures)
+    }
+
+    /// Takes the consumer half of the Stream Bus block queue (thread #4).
+    ///
+    /// Returns `None` when the engine has already handed it out or has not
+    /// started yet.
+    #[must_use]
+    pub fn take_stream_consumer(&self) -> Option<crate::mixer::CaptureConsumer> {
+        self.stream_consumer.lock().take()
+    }
+
+    /// Registers a capture ring for a live session and returns its producer.
+    ///
+    /// Convenience wrapper over [`CaptureHub::register`] using the configured
+    /// `capture_ring_frames`.
+    pub fn register_capture(
+        &self,
+        session_id: crate::types::SessionId,
+        pid: u32,
+    ) -> crate::mixer::CaptureProducer {
+        self.captures
+            .register(session_id, pid, self.config.capture_ring_frames)
+    }
+
+    /// Removes the capture ring of `session_id`.
+    pub fn unregister_capture(&self, session_id: crate::types::SessionId) -> bool {
+        self.captures.unregister(session_id)
+    }
+
+    /// Publishes a new [`rm_dsp::types::DspConfig`] for a live session.
+    ///
+    /// The mixer picks the configuration up on its next render block (a short
+    /// mutex, never held across audio processing) and rebuilds that channel's
+    /// DSP chain. A configuration rejected by a stage is logged and ignored.
+    pub fn set_channel_dsp_config(
+        &self,
+        session_id: crate::types::SessionId,
+        cfg: rm_dsp::types::DspConfig,
+    ) {
+        self.dsp_configs.lock().insert(session_id, cfg);
+    }
+
+    /// Returns the number of DSP configurations waiting for the mixer.
+    #[must_use]
+    pub fn pending_dsp_configs(&self) -> usize {
+        self.dsp_configs.lock().len()
+    }
+
     /// Installs the sender of the `bounded(64)` `SessionEvent` channel that the
     /// COM/MTA thread uses to notify the UI (§0.5).
     pub fn set_session_event_sender(&self, sender: crossbeam_channel::Sender<crate::types::SessionEvent>) {
@@ -341,12 +561,23 @@ impl AudioEngine {
             return Ok(());
         }
 
+        // Stream Bus block queue: the mixer owns the producer, thread #4 gets
+        // the consumer through `take_stream_consumer`.
+        let stream_queue = crate::mixer::StreamBlockQueue::new();
+        let (stream_producer, stream_consumer) = stream_queue.split();
+        *self.stream_consumer.lock() = Some(stream_consumer);
+
         // Build the mixer on the caller side so a construction failure is
         // reported synchronously.
-        let mixer = MonitorMixer::new(
+        let mixer = MonitorMixer::with_stream_state(
             Arc::clone(&self.registry),
             Arc::clone(&self.master_volume),
             Arc::clone(&self.master_muted),
+            Arc::clone(&self.stream_volume),
+            Arc::clone(&self.stream_muted),
+            Arc::clone(&self.captures),
+            Some(stream_producer),
+            Arc::clone(&self.dsp_configs),
         )?;
         let stop_flag = Arc::clone(&self.stop_flag);
         stop_flag.store(0, Ordering::Release);
@@ -569,6 +800,89 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::bounded(4);
         engine.set_session_event_sender(tx);
         assert!(engine.session_event_sender().is_some());
+    }
+
+    #[test]
+    fn engine_publishes_dsp_configs_for_the_mixer() {
+        use rm_dsp::types::DspConfig;
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        assert_eq!(engine.pending_dsp_configs(), 0);
+        let id = crate::types::SessionId::from_guid_str("dsp-test");
+        let mut cfg = DspConfig::default();
+        cfg.gain_db = 3.0;
+        engine.set_channel_dsp_config(id, cfg);
+        assert_eq!(engine.pending_dsp_configs(), 1);
+    }
+
+    #[test]
+    fn mixer_applies_published_dsp_config_to_the_channel() {
+        use rm_dsp::types::DspConfig;
+
+        let registry = Arc::new(SessionRegistry::new());
+        let descriptor =
+            crate::session::SessionDescriptor::from_com("guid-dsp", 77, "Boosted", "");
+        let state = registry.insert(&descriptor, BusKind::Monitor);
+
+        let dsp_configs = Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
+        let mut cfg = DspConfig::default();
+        cfg.gain_db = 6.0206; // +6 dB => x2
+        dsp_configs.lock().insert(state.session_id, cfg);
+
+        let hub = Arc::new(crate::mixer::CaptureHub::new());
+        let producer = hub.register(state.session_id, 77, 4_096);
+        let mut mixer = MonitorMixer::with_stream_state(
+            Arc::clone(&registry),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            hub,
+            None,
+            dsp_configs,
+        )
+        .expect("mixer");
+
+        // Feed a quiet tone through the capture ring and render one block.
+        for _ in 0..4 {
+            producer.push_interleaved(&vec![0.25_f32; BLOCK_SAMPLES]);
+        }
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        mixer.render_block(&mut out, 480);
+        // The gain stage ramps from unity to +6 dB over 10 ms, so the tail of
+        // the block must sit near 0.5.
+        let last = out[BLOCK_SAMPLES - 1].abs();
+        assert!(last > 0.45 && last <= 0.52, "tail {last}");
+    }
+
+    #[test]
+    fn mixer_pushes_stream_blocks_to_the_queue() {
+        use crate::mixer::{CaptureHub, StreamBlockQueue, STREAM_BLOCK_FRAMES};
+
+        let registry = Arc::new(SessionRegistry::new());
+        let descriptor = crate::session::SessionDescriptor::from_com("guid-s", 5, "Music", "");
+        registry.insert(&descriptor, BusKind::Stream);
+
+        let hub = Arc::new(CaptureHub::new());
+        let (producer, consumer) = StreamBlockQueue::new().split();
+        let mut mixer = MonitorMixer::with_stream_state(
+            Arc::clone(&registry),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            hub,
+            Some(producer),
+            Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+        )
+        .expect("mixer");
+
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        mixer.render_block(&mut out, 480);
+        // The mixer pushes one Stream block per render block, even when silent.
+        assert_eq!(consumer.available_frames(), STREAM_BLOCK_FRAMES);
+        let mut stream_out = vec![0.5_f32; BLOCK_SAMPLES];
+        assert_eq!(consumer.pop_interleaved(&mut stream_out), STREAM_BLOCK_FRAMES);
+        assert!(stream_out.iter().all(|sample| *sample == 0.0));
     }
 
     #[test]

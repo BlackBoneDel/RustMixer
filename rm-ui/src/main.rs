@@ -114,7 +114,9 @@ fn main() -> anyhow::Result<()> {
     // for the whole run. Its master fader/mute handles are attached to the UI
     // state so user writes reach the audio thread through `Release`/`Acquire`
     // atomics (§0.5, §3.1).
-    let engine = AudioEngine::new(AudioEngineConfig::default()).context("creating the audio engine")?;
+    let engine = Arc::new(
+        AudioEngine::new(AudioEngineConfig::default()).context("creating the audio engine")?,
+    );
     tracing::debug!(config = ?engine.config(), "audio engine handle created");
 
     // Session event channel: `bounded(64)` + `try_send` (§3.1, §0.5). The COM
@@ -145,6 +147,7 @@ fn main() -> anyhow::Result<()> {
             engine.stream_volume(),
             engine.stream_muted(),
         );
+        state_guard.attach_registry(engine.registry());
     }
 
     // Starting the render loop is degradable (§9.2): a missing endpoint is
@@ -160,15 +163,45 @@ fn main() -> anyhow::Result<()> {
     }
     app::wire_callbacks(&ui, Arc::clone(&state));
 
+    // Product 2 capture controller (thread #5 supervisor): keeps one process
+    // loopback worker per live session, gated on the Windows build (§11.11).
+    let capture_controller = Arc::new(Mutex::new(rm_audio::CaptureController::new(
+        engine.capture_hub(),
+        rm_audio::mixer::DEFAULT_CAPTURE_RING_FRAMES,
+    )));
+
+    // Product 3 IPC surface: the named pipe server is optional and degradable
+    // (§4.5). It is compiled only with the `ipc-api` feature, but the drain
+    // hook is always compiled so the timer code stays uniform.
+    #[cfg(feature = "ipc-api")]
+    let ipc_server = match rm_ipc::server::IpcServer::start() {
+        Ok(server) => {
+            tracing::info!("IPC named pipe server started");
+            Some(Arc::new(server))
+        }
+        Err(error) => {
+            tracing::warn!(%error, "IPC named pipe unavailable; continuing without it");
+            None
+        }
+    };
+
     // Periodic UI refresh (meters and level read-outs from the shared atomics).
     // `channels_dirty` lets the audio bridge request a channel-model rebuild
     // without the timer having to diff the whole list on every tick.
     let channels_dirty = Arc::new(Mutex::new(ChannelsRefresh::idle()));
+    // Sessions whose DSP config has already been published to the engine.
+    let synced_dsp = Arc::new(Mutex::new(std::collections::HashSet::<rm_audio::types::SessionId>::new()));
     let refresh_timer = slint::Timer::default();
     {
         let state = Arc::clone(&state);
         let ui_weak = ui.as_weak();
         let channels_dirty = Arc::clone(&channels_dirty);
+        let capture_controller = Arc::clone(&capture_controller);
+        let engine_registry = engine.registry();
+        let engine_for_timer = Arc::clone(&engine);
+        let synced_dsp = Arc::clone(&synced_dsp);
+        #[cfg(feature = "ipc-api")]
+        let ipc_server = ipc_server.clone();
         refresh_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(UI_REFRESH_MS),
@@ -184,14 +217,52 @@ fn main() -> anyhow::Result<()> {
                     let Ok(event) = session_rx.try_recv() else {
                         break;
                     };
+                    // A session auto-configured from a saved profile publishes
+                    // that profile's DSP chain to the mixer.
+                    if let rm_audio::types::SessionEvent::AutoConfigured { id, profile } = &event {
+                        engine_for_timer.set_channel_dsp_config(*id, profile.dsp);
+                        synced_dsp.lock().insert(*id);
+                    }
                     if state.apply_session_event(&event) {
                         refresh_channels = true;
                         channels_dirty.lock().mark_dirty();
+                        ui.set_status_text(state.status_text.as_str().into());
                     }
                 }
+                // Reconcile process-loopback capture workers with the live
+                // sessions (starts/stops threads on session appear/disappear).
+                let sessions: Vec<(rm_audio::types::SessionId, u32)> = engine_registry
+                    .snapshot()
+                    .iter()
+                    .map(|channel| (channel.session_id, channel.pid))
+                    .collect();
+                let started = capture_controller.lock().sync(&sessions);
+                if started > 0 {
+                    tracing::info!(started, "process-loopback capture workers started");
+                }
+                // Publish each newly seen session's DSP configuration once so
+                // the mixer builds its chain from the profile (default now;
+                // the DSP editor will publish edited configs on change).
+                let fresh_ids: Vec<rm_audio::types::SessionId> = state
+                    .channels
+                    .iter()
+                    .filter_map(|channel| channel.session_id)
+                    .filter(|id| !synced_dsp.lock().contains(id))
+                    .collect();
+                for id in fresh_ids {
+                    engine_for_timer
+                        .set_channel_dsp_config(id, rm_dsp::types::DspConfig::default());
+                    synced_dsp.lock().insert(id);
+                }
+                #[cfg(feature = "ipc-api")]
+                if let Some(server) = &ipc_server {
+                    while let Some(request) = server.try_recv() {
+                        let response = handle_ipc_request(&mut state, request.command);
+                        let _ = request.reply.send(response);
+                    }
+                }
+                state.refresh_engine_meters();
                 state.refresh_meters(&ui, refresh_channels);
-                // One extra tick is scheduled when events changed the model.
-                let _ = &mut refresh_channels;
             },
         );
     }
@@ -281,12 +352,14 @@ fn main() -> anyhow::Result<()> {
                         let next = (state.master_monitor_vol + hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
                         if state.set_master_volume("Monitor", next) {
                             ui.set_master_monitor_volume(state.master_monitor_vol);
+                            ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
                         }
                     }
                     hotkeys::HotkeyAction::VolumeDownMonitor => {
                         let next = (state.master_monitor_vol - hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
                         if state.set_master_volume("Monitor", next) {
                             ui.set_master_monitor_volume(state.master_monitor_vol);
+                            ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
                         }
                     }
                     hotkeys::HotkeyAction::ToggleMiniMode => {
@@ -306,11 +379,112 @@ fn main() -> anyhow::Result<()> {
     drop(hotkey_timer);
     drop(refresh_timer);
     drop(tray);
+    #[cfg(feature = "ipc-api")]
+    if let Some(server) = &ipc_server {
+        server.request_stop();
+    }
+    capture_controller.lock().stop_all();
     if let Some(thread) = session_thread {
         thread.stop();
     }
     engine.stop();
     Ok(())
+}
+
+/// Applies one IPC command to the UI state and builds the response.
+///
+/// Compiled only with the `ipc-api` feature (Product 3 surface). The handler
+/// never panics and never blocks: unknown session GUIDs and out-of-range
+/// volumes become an `IpcResponse::Error`.
+#[cfg(feature = "ipc-api")]
+fn handle_ipc_request(
+    state: &mut app::AppState,
+    command: rm_ipc::types::IpcCommand,
+) -> rm_ipc::types::IpcResponse {
+    use rm_ipc::types::{IpcCommand, IpcResponse};
+    match command {
+        IpcCommand::Ping => IpcResponse::Pong,
+        IpcCommand::GetState => IpcResponse::StateSnapshot {
+            json: serde_json::json!({
+                "master_monitor_vol": state.master_monitor_vol,
+                "master_stream_vol": state.master_stream_vol,
+                "channels": state.channels.iter().map(|c| serde_json::json!({
+                    "session": c.session_guid,
+                    "name": c.name,
+                    "volume": c.volume,
+                    "muted": c.muted,
+                    "bus": app::bus_label(c.bus),
+                })).collect::<Vec<_>>(),
+            })
+            .to_string(),
+        },
+        IpcCommand::SetMasterVol { bus, volume } => {
+            let Some(volume) = rm_ipc::server::clamp_volume(volume) else {
+                return IpcResponse::Error {
+                    message: "volume must be finite".to_owned(),
+                };
+            };
+            if state.set_master_volume(bus.as_str(), volume) {
+                IpcResponse::Ok
+            } else {
+                IpcResponse::Error {
+                    message: format!("unknown bus '{bus}'"),
+                }
+            }
+        }
+        IpcCommand::SetVolume {
+            session_guid,
+            volume,
+        } => {
+            let Some(volume) = rm_ipc::server::clamp_volume(volume) else {
+                return IpcResponse::Error {
+                    message: "volume must be finite".to_owned(),
+                };
+            };
+            let Some(index) = state
+                .channels
+                .iter()
+                .position(|c| c.session_guid.as_deref() == Some(session_guid.as_str()))
+            else {
+                return IpcResponse::Error {
+                    message: format!("unknown session '{session_guid}'"),
+                };
+            };
+            if state.set_channel_volume(index, volume) {
+                IpcResponse::Ok
+            } else {
+                IpcResponse::Error {
+                    message: "channel index rejected".to_owned(),
+                }
+            }
+        }
+        IpcCommand::MuteSession {
+            session_guid,
+            muted,
+        } => {
+            let Some(index) = state
+                .channels
+                .iter()
+                .position(|c| c.session_guid.as_deref() == Some(session_guid.as_str()))
+            else {
+                return IpcResponse::Error {
+                    message: format!("unknown session '{session_guid}'"),
+                };
+            };
+            let Some(channel) = state.channels.get_mut(index) else {
+                return IpcResponse::Error {
+                    message: "channel index rejected".to_owned(),
+                };
+            };
+            // Drive the same transition as the UI so the profile and the
+            // engine atomics are updated together.
+            let changed = channel.muted != muted;
+            if changed {
+                state.toggle_channel_mute(index);
+            }
+            IpcResponse::Ok
+        }
+    }
 }
 
 /// Initializes the global tracing subscriber.

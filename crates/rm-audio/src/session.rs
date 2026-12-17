@@ -190,6 +190,9 @@ pub fn is_obs_executable(exe_path: &str) -> bool {
 /// How often the session thread wakes to check its stop flag, in milliseconds.
 pub const SESSION_THREAD_TICK_MS: u64 = 100;
 
+/// Number of session-thread ticks between full reconciliations (1 s).
+pub const SESSION_RECONCILE_EVERY_TICKS: u32 = 10;
+
 /// Handle to the COM/MTA session thread.
 ///
 /// Dropping the handle asks the thread to stop and joins it, which drops the
@@ -291,8 +294,18 @@ fn session_thread_main(
             }
         };
 
+        let mut ticks: u32 = 0;
         while stop.load(Ordering::Acquire) == 0 {
             std::thread::sleep(std::time::Duration::from_millis(SESSION_THREAD_TICK_MS));
+            ticks = ticks.wrapping_add(1);
+            // Every 10 ticks (1 s) reconcile against the live session list so
+            // sessions that ended without a notification are removed and the
+            // UI receives `Disappeared`.
+            if ticks % SESSION_RECONCILE_EVERY_TICKS == 0 {
+                if let Some(manager) = &manager {
+                    manager.reconcile();
+                }
+            }
         }
 
         // Drop the manager before the apartment guard: unregistration must
@@ -526,6 +539,55 @@ mod windows_impl {
                 if !already_known {
                     self.registry.insert(&descriptor, BusKind::Monitor);
                     let _ = try_send_event(&self.events, appeared_event(&descriptor));
+                }
+            }
+        }
+
+        /// Reconciles the registry with the sessions that exist right now.
+        ///
+        /// Adds sessions that appeared without a notification (e.g. during a
+        /// device change) and removes sessions that no longer exist, emitting
+        /// [`SessionEvent::Appeared`] / [`SessionEvent::Disappeared`] for each
+        /// change. Safe to call periodically from the COM/MTA thread.
+        pub fn reconcile(&self) {
+            let Ok(enumerator) = (unsafe { self.manager.GetSessionEnumerator() }) else {
+                return;
+            };
+            let Ok(count) = (unsafe { enumerator.GetCount() }) else {
+                return;
+            };
+
+            let mut live: Vec<SessionDescriptor> = Vec::new();
+            for index in 0..count {
+                // SAFETY: `index` is within `0..count` as reported by `GetCount`.
+                if let Ok(control) = unsafe { enumerator.GetSession(index) } {
+                    if let Some(descriptor) = describe_session(&control) {
+                        if !live.iter().any(|d| d.id == descriptor.id) {
+                            live.push(descriptor);
+                        }
+                    }
+                }
+            }
+
+            // New sessions first (appear).
+            for descriptor in &live {
+                if self.registry.get(descriptor.id).is_none() {
+                    self.registry.insert(descriptor, BusKind::Monitor);
+                    let _ = try_send_event(&self.events, appeared_event(descriptor));
+                }
+            }
+
+            // Then remove sessions that vanished since the last reconcile.
+            let vanished: Vec<SessionId> = self
+                .registry
+                .snapshot()
+                .iter()
+                .map(|channel| channel.session_id)
+                .filter(|id| !live.iter().any(|descriptor| descriptor.id == *id))
+                .collect();
+            for id in vanished {
+                if self.registry.remove(id) {
+                    let _ = try_send_event(&self.events, SessionEvent::Disappeared { id });
                 }
             }
         }

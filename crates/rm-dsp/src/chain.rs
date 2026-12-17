@@ -105,7 +105,7 @@ impl DspChain {
     /// `+12 dB`.
     pub fn set_gain_db(&mut self, gain_db: f32) -> Result<(), DspError> {
         let linear = Gain::linear_from_db(gain_db)?;
-        self.gain.set_target_linear(linear);
+        let _ = self.gain.set_target_linear(linear);
         Ok(())
     }
 
@@ -122,7 +122,7 @@ impl DspChain {
             "deesser" => self.deesser.set_enabled(enabled),
             "gain" => {
                 if !enabled {
-                    self.gain.set_target_linear(1.0);
+                    let _ = self.gain.set_target_linear(1.0);
                 }
             }
             _ => {}

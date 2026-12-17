@@ -30,6 +30,9 @@ pub struct ChannelViewModel {
     /// Engine-side session identifier when the channel comes from a live
     /// session (`None` for profile-only entries loaded at startup).
     pub session_id: Option<rm_audio::types::SessionId>,
+    /// Original `SessionInstanceIdentifier` GUID string, the profile key
+    /// (`None` for channels that were never persisted).
+    pub session_guid: Option<String>,
     /// Name shown on the strip (custom name or process display name).
     pub name: String,
     /// Fader volume, linear 0.0..=1.0.
@@ -62,6 +65,7 @@ impl ChannelViewModel {
             .unwrap_or_else(|| fallback_name.to_owned());
         Self {
             session_id: None,
+            session_guid: Some(profile.session_guid.0.clone()),
             name,
             volume: profile.fader_volume,
             peak_l: 0.0,
@@ -146,6 +150,9 @@ pub struct AppState {
     shared_master_stream_vol: Option<Arc<atomic_float::AtomicF32>>,
     /// Engine's shared master Stream Bus mute flag (`Some` once attached).
     shared_master_stream_muted: Option<Arc<AtomicU32>>,
+    /// Engine's live session registry (`Some` once the engine is attached):
+    /// used to mirror fader/mute writes and read the VU meters.
+    live_registry: Option<Arc<rm_audio::session::SessionRegistry>>,
 }
 
 impl AppState {
@@ -168,12 +175,19 @@ impl AppState {
         let profile = load_or_default(&paths, profile_name)?;
         prune_on_startup(&paths, &profile.backup);
 
-        let mut channels: Vec<ChannelViewModel> = profile
-            .channels
-            .values()
+        let mut ordered: Vec<&ChannelProfile> = profile.channels.values().collect();
+        // Display order follows `ChannelProfile::order` (§3.3), then name, so
+        // the drag order survives a restart.
+        ordered.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| {
+            a.custom_name
+                .as_deref()
+                .unwrap_or("")
+                .cmp(b.custom_name.as_deref().unwrap_or(""))
+        }));
+        let channels: Vec<ChannelViewModel> = ordered
+            .into_iter()
             .map(|channel| ChannelViewModel::from_profile(channel, "Unknown"))
             .collect();
-        channels.sort_by(|a, b| a.name.cmp(&b.name));
 
         Ok(Self {
             paths,
@@ -193,7 +207,14 @@ impl AppState {
             shared_master_monitor_muted: None,
             shared_master_stream_vol: None,
             shared_master_stream_muted: None,
+            live_registry: None,
         })
+    }
+
+    /// Attaches the engine's live session registry so the UI can mirror fader
+    /// and mute writes and read the VU meters from the real channel state.
+    pub fn attach_registry(&mut self, registry: Arc<rm_audio::session::SessionRegistry>) {
+        self.live_registry = Some(registry);
     }
 
     /// Attaches the engine's shared master atomics so UI fader and mute writes
@@ -213,6 +234,11 @@ impl AppState {
 
     /// Sets the fader of the channel at `index`, clamping to 0.0..=1.0.
     ///
+    /// The value is also written into the matching profile entry (so a clean
+    /// close persists the fader) and mirrored into the engine's shared channel
+    /// state when the live engine registry is attached and the channel has a
+    /// `session_id`.
+    ///
     /// Returns `false` when `index` is out of range (nothing is changed).
     pub fn set_channel_volume(&mut self, index: usize, volume: f32) -> bool {
         let clamped = volume.clamp(0.0, 1.0);
@@ -220,6 +246,18 @@ impl AppState {
             return false;
         };
         channel.volume = clamped;
+        let guid = channel.session_guid.clone();
+        let session_id = channel.session_id;
+        if let Some(guid) = guid {
+            if let Some(profile) = self.profile.channels.get_mut(&guid) {
+                profile.fader_volume = clamped;
+            }
+        }
+        if let (Some(id), Some(registry)) = (session_id, &self.live_registry) {
+            if let Some(state) = registry.get(id) {
+                crate::audio_bridge::mirror_fader(&state, clamped);
+            }
+        }
         true
     }
 
@@ -231,7 +269,41 @@ impl AppState {
             return false;
         };
         channel.muted = !channel.muted;
+        let muted = channel.muted;
+        let guid = channel.session_guid.clone();
+        let session_id = channel.session_id;
+        if let Some(guid) = guid {
+            if let Some(profile) = self.profile.channels.get_mut(&guid) {
+                profile.muted = muted;
+            }
+        }
+        if let (Some(id), Some(registry)) = (session_id, &self.live_registry) {
+            if let Some(state) = registry.get(id) {
+                crate::audio_bridge::mirror_mute(&state, muted);
+            }
+        }
         true
+    }
+
+    /// Pulls the live meters from the engine registry into the view models.
+    ///
+    /// Called on every 20 Hz UI tick. Channels without a `session_id` (profile
+    /// entries loaded at startup) keep zeroed meters.
+    pub fn refresh_engine_meters(&mut self) {
+        let Some(registry) = &self.live_registry else {
+            return;
+        };
+        for channel in &mut self.channels {
+            let Some(id) = channel.session_id else {
+                continue;
+            };
+            let Some(state) = registry.get(id) else {
+                continue;
+            };
+            channel.peak_l = state.vu_peak_l.load(Ordering::Acquire);
+            channel.peak_r = state.vu_peak_r.load(Ordering::Acquire);
+            channel.clipped = state.clip_flag.load(Ordering::Acquire) != 0;
+        }
     }
 
     /// Sets the master volume of `bus` (`"Monitor"` or `"Stream"`), clamped.
@@ -314,8 +386,92 @@ impl AppState {
                 pending: channel.pending,
                 loop_warning: channel.loop_warning,
                 has_error: channel.has_error,
+                bus: bus_label(channel.bus).into(),
             })
             .collect()
+    }
+
+    /// Returns the numeric percentage text for the Monitor Bus master.
+    #[must_use]
+    pub fn master_monitor_volume_text(&self) -> String {
+        percent_text(self.master_monitor_vol)
+    }
+
+    /// Returns the numeric percentage text for the Stream Bus master.
+    #[must_use]
+    pub fn master_stream_volume_text(&self) -> String {
+        percent_text(self.master_stream_vol)
+    }
+
+    /// Moves the channel at `from` to position `to` (drag reorder, §3.3
+    /// `ChannelProfile::order`).
+    ///
+    /// Returns `false` when either index is out of range or both are equal.
+    pub fn move_channel(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.channels.len() || to >= self.channels.len() {
+            return false;
+        }
+        let channel = self.channels.remove(from);
+        self.channels.insert(to, channel);
+        self.sync_channel_order();
+        true
+    }
+
+    /// Writes the current display order back into the profile.
+    fn sync_channel_order(&mut self) {
+        for (index, channel) in self.channels.iter().enumerate() {
+            let Some(guid) = &channel.session_guid else {
+                continue;
+            };
+            if let Some(profile) = self.profile.channels.get_mut(guid) {
+                profile.order = u32::try_from(index).unwrap_or(u32::MAX);
+            }
+        }
+    }
+
+    /// Toggles the bus of the channel at `index` between Monitor and Stream.
+    ///
+    /// Returns the new bus, or `None` when `index` is out of range. OBS is
+    /// never routed to the Stream Bus (§0.10 anti-loop): toggling it marks the
+    /// channel as an error and leaves it on Monitor.
+    pub fn toggle_channel_bus(&mut self, index: usize) -> Option<BusKind> {
+        let channel = self.channels.get_mut(index)?;
+        if channel.loop_warning && channel.bus == BusKind::Monitor {
+            channel.has_error = true;
+            self.status_text = "OBS cannot be routed to the Stream Bus".to_owned();
+            return Some(channel.bus);
+        }
+        channel.bus = match channel.bus {
+            BusKind::Monitor => BusKind::Stream,
+            BusKind::Stream => BusKind::Monitor,
+        };
+        let bus = channel.bus;
+        if let Some(guid) = &channel.session_guid {
+            if let Some(profile) = self.profile.channels.get_mut(guid) {
+                profile.bus = bus;
+            }
+        }
+        Some(bus)
+    }
+
+    /// Applies a saved [`ChannelProfile`] to the live channel whose `session_id`
+    /// matches `id` (the `AutoConfigured` event path, §0.6).
+    ///
+    /// Returns `true` when the profile was applied.
+    pub fn apply_channel_profile(&mut self, id: rm_audio::types::SessionId, profile: &ChannelProfile) -> bool {
+        let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(id)) else {
+            return false;
+        };
+        if let Some(custom) = &profile.custom_name {
+            if !custom.is_empty() {
+                channel.name.clone_from(custom);
+            }
+        }
+        channel.volume = profile.fader_volume.clamp(0.0, 1.0);
+        channel.muted = profile.muted;
+        channel.bus = profile.bus;
+        channel.pending = false;
+        true
     }
 
     /// Republishes the meter values and master levels to the window.
@@ -346,6 +502,8 @@ impl AppState {
         ui.set_master_monitor_muted(self.master_monitor_muted);
         ui.set_master_stream_volume(self.master_stream_vol);
         ui.set_master_stream_muted(self.master_stream_muted);
+        ui.set_master_monitor_volume_text(self.master_monitor_volume_text().as_str().into());
+        ui.set_master_stream_volume_text(self.master_stream_volume_text().as_str().into());
         ui.set_master_monitor_peak_l(self.master_monitor_peak_l);
         ui.set_master_monitor_peak_r(self.master_monitor_peak_r);
         ui.set_master_stream_peak_l(self.master_stream_peak_l);
@@ -368,6 +526,7 @@ impl AppState {
         match event {
             SessionEvent::Appeared {
                 id,
+                guid,
                 display_name,
                 exe_path,
                 ..
@@ -378,6 +537,7 @@ impl AppState {
                 let loop_warning = rm_audio::is_obs_executable(exe_path);
                 self.channels.push(ChannelViewModel {
                     session_id: Some(*id),
+                    session_guid: Some(guid.0.clone()),
                     name: display_name.clone(),
                     volume: 1.0,
                     peak_l: 0.0,
@@ -389,6 +549,13 @@ impl AppState {
                     has_error: false,
                     bus: BusKind::Monitor,
                 });
+                let key = guid.0.clone();
+                let entry = self.profile.channels.entry(key).or_insert_with(|| {
+                    let mut profile = ChannelProfile::for_session(guid.clone());
+                    profile.custom_name = Some(display_name.clone());
+                    profile
+                });
+                entry.bus = BusKind::Monitor;
                 self.status_text = format!("new session: {display_name}");
                 true
             }
@@ -401,9 +568,12 @@ impl AppState {
                 self.status_text = "OBS detected: loop warning".to_owned();
                 false
             }
-            SessionEvent::SessionError { message, .. } => {
+            SessionEvent::SessionError { id, message } => {
+                if let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(*id)) {
+                    channel.has_error = true;
+                }
                 self.status_text = format!("session error: {message}");
-                false
+                true
             }
             SessionEvent::CrashRecovered => {
                 self.status_text = "recovered from crash".to_owned();
@@ -413,7 +583,7 @@ impl AppState {
                 self.status_text = "default output device changed".to_owned();
                 false
             }
-            SessionEvent::AutoConfigured { .. } => false,
+            SessionEvent::AutoConfigured { id, profile } => self.apply_channel_profile(*id, profile),
         }
     }
 
@@ -428,6 +598,22 @@ impl AppState {
             backup_profile_on_close(&self.paths, &self.profile, std::time::SystemTime::now())?;
         }
         save_profile(&self.paths, &self.profile)
+    }
+}
+
+/// Formats a 0.0..=1.0 volume as the integer percentage shown in the UI.
+#[must_use]
+pub fn percent_text(volume: f32) -> String {
+    let clamped = volume.clamp(0.0, 1.0);
+    format!("{:.0}%", clamped * 100.0)
+}
+
+/// Human-readable bus label for the channel strip badge.
+#[must_use]
+pub fn bus_label(bus: BusKind) -> &'static str {
+    match bus {
+        BusKind::Monitor => "Monitor",
+        BusKind::Stream => "Stream",
     }
 }
 
@@ -488,6 +674,47 @@ pub fn wire_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
             if state.set_master_volume(bus.as_str(), volume) {
                 ui.set_master_monitor_volume(state.master_monitor_vol);
                 ui.set_master_stream_volume(state.master_stream_vol);
+                ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
+                ui.set_master_stream_volume_text(state.master_stream_volume_text().as_str().into());
+            }
+        }
+    });
+
+    ui.on_channel_bus_toggled({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move |index| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let Ok(idx) = usize::try_from(index) else {
+                return;
+            };
+            let mut state = state.lock();
+            if state.toggle_channel_bus(idx).is_some() {
+                ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+                    state.channel_model(),
+                )));
+                ui.set_status_text(state.status_text.as_str().into());
+            }
+        }
+    });
+
+    ui.on_channel_moved({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move |from, to| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+                return;
+            };
+            let mut state = state.lock();
+            if state.move_channel(from, to) {
+                ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+                    state.channel_model(),
+                )));
             }
         }
     });
@@ -579,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn channels_sort_by_display_name() {
+    fn channels_sort_by_profile_order_then_name() {
         let root = temp_root("sort");
         let paths = RustMixerPaths::under(&root);
         let mut profile = rm_config::AppProfile {
@@ -605,6 +832,8 @@ mod tests {
         let paths = RustMixerPaths::under(&root);
         let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
         state.channels.push(ChannelViewModel {
+            session_id: None,
+            session_guid: None,
             name: "Spotify".to_owned(),
             volume: 1.0,
             peak_l: 0.0,
@@ -667,6 +896,133 @@ mod tests {
             .filter_map(Result::ok)
             .count();
         assert_eq!(backups, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn percent_text_formats_and_clamps() {
+        use super::percent_text;
+        assert_eq!(percent_text(1.0), "100%");
+        assert_eq!(percent_text(0.0), "0%");
+        assert_eq!(percent_text(0.425), "42%");
+        assert_eq!(percent_text(2.0), "100%");
+        assert_eq!(percent_text(-1.0), "0%");
+    }
+
+    #[test]
+    fn bus_label_matches_the_slint_badge() {
+        use super::bus_label;
+        assert_eq!(bus_label(BusKind::Monitor), "Monitor");
+        assert_eq!(bus_label(BusKind::Stream), "Stream");
+    }
+
+    #[test]
+    fn move_channel_reorders_and_updates_profile_order() {
+        let root = temp_root("reorder");
+        let paths = RustMixerPaths::under(&root);
+        let state_paths = paths.clone();
+        let mut profile = rm_config::AppProfile {
+            name: DEFAULT_PROFILE_NAME.to_owned(),
+            ..rm_config::AppProfile::default()
+        };
+        for (guid, name, order) in [("g1", "A", 0_u32), ("g2", "B", 1), ("g3", "C", 2)] {
+            let mut channel = ChannelProfile::for_session(SessionGuid(guid.to_owned()));
+            channel.custom_name = Some(name.to_owned());
+            channel.order = order;
+            profile.channels.insert(guid.to_owned(), channel);
+        }
+        rm_config::save_profile(&paths, &profile).expect("save");
+
+        let mut state = AppState::new(state_paths, DEFAULT_PROFILE_NAME, false).expect("state");
+        assert!(state.move_channel(0, 2));
+        let names: Vec<&str> = state.channels.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["B", "C", "A"]);
+        assert_eq!(state.profile.channels["g2"].order, 0);
+        assert_eq!(state.profile.channels["g1"].order, 2);
+
+        assert!(!state.move_channel(0, 0));
+        assert!(!state.move_channel(0, 9));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn toggle_channel_bus_swaps_bus_and_blocks_obs_from_stream() {
+        let root = temp_root("bus");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        state.channels.push(ChannelViewModel {
+            session_id: None,
+            session_guid: Some("g1".to_owned()),
+            name: "Spotify".to_owned(),
+            volume: 1.0,
+            peak_l: 0.0,
+            peak_r: 0.0,
+            muted: false,
+            clipped: false,
+            pending: false,
+            loop_warning: false,
+            has_error: false,
+            bus: BusKind::Monitor,
+        });
+        state.channels.push(ChannelViewModel {
+            session_id: None,
+            session_guid: Some("g2".to_owned()),
+            name: "OBS".to_owned(),
+            volume: 1.0,
+            peak_l: 0.0,
+            peak_r: 0.0,
+            muted: false,
+            clipped: false,
+            pending: false,
+            loop_warning: true,
+            has_error: false,
+            bus: BusKind::Monitor,
+        });
+        assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Stream));
+        assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Monitor));
+        // OBS cannot be routed to the Stream Bus (§0.10).
+        assert_eq!(state.toggle_channel_bus(1), Some(BusKind::Monitor));
+        assert!(state.channels[1].has_error);
+        assert!(state.toggle_channel_bus(9).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn appeared_event_adds_a_pending_channel_and_auto_configure_applies_profile() {
+        use rm_audio::types::{SessionEvent, SessionId};
+        let root = temp_root("events");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let id = SessionId::from_guid_str("session-1");
+        let event = SessionEvent::Appeared {
+            id,
+            guid: SessionGuid("session-1".to_owned()),
+            pid: 99,
+            display_name: "Spotify".to_owned(),
+            exe_path: r"C:\Spotify\Spotify.exe".to_owned(),
+        };
+        assert!(state.apply_session_event(&event));
+        assert!(!state.apply_session_event(&event));
+        assert_eq!(state.channels.len(), 1);
+        assert!(state.channels[0].pending);
+        assert!(state.profile.channels.contains_key("session-1"));
+
+        let mut profile = ChannelProfile::for_session(SessionGuid("session-1".to_owned()));
+        profile.fader_volume = 0.3;
+        profile.muted = true;
+        profile.bus = BusKind::Stream;
+        profile.custom_name = Some("Stream Music".to_owned());
+        let configured = SessionEvent::AutoConfigured { id, profile };
+        assert!(state.apply_session_event(&configured));
+        assert!(!state.channels[0].pending);
+        assert!((state.channels[0].volume - 0.3).abs() < 1e-6);
+        assert!(state.channels[0].muted);
+        assert_eq!(state.channels[0].bus, BusKind::Stream);
+        assert_eq!(state.channels[0].name, "Stream Music");
+
+        let gone = SessionEvent::Disappeared { id };
+        assert!(state.apply_session_event(&gone));
+        assert!(state.channels.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
