@@ -316,6 +316,30 @@ mod tests {
         );
         assert_binding("alt+f4", Some(Modifiers::ALT), Code::F4);
         assert_binding("A", None, Code::KeyA);
+        // "control" is accepted as an alias for "ctrl".
+        assert_binding("Control+K", Some(Modifiers::CONTROL), Code::KeyK);
+        assert_binding("CONTROL+SHIFT+K", Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyK);
+    }
+
+    #[test]
+    fn every_digit_maps_to_its_own_key() {
+        let digits = [
+            ("0", Code::Digit0),
+            ("1", Code::Digit1),
+            ("2", Code::Digit2),
+            ("3", Code::Digit3),
+            ("4", Code::Digit4),
+            ("5", Code::Digit5),
+            ("6", Code::Digit6),
+            ("7", Code::Digit7),
+            ("8", Code::Digit8),
+            ("9", Code::Digit9),
+        ];
+        for (token, code) in digits {
+            let parsed = parse_hotkey(token).expect("digit binding");
+            assert_eq!(parsed.key(), code, "digit {token}");
+            assert_eq!(parsed.mods(), None, "digit {token} must not carry modifiers");
+        }
     }
 
     #[test]

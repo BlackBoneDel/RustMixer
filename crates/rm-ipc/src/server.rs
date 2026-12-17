@@ -700,6 +700,52 @@ mod tests {
     }
 
     #[test]
+    fn a_response_past_the_cap_is_rejected() {
+        let huge = format!("{{\"status\":\"ok\"}}{}", " ".repeat(MAX_MESSAGE_BYTES));
+        assert!(huge.len() > MAX_MESSAGE_BYTES);
+        assert!(matches!(
+            decode_response(&huge),
+            Err(crate::IpcError::MessageTooLarge { .. })
+        ));
+        // A response exactly at the cap is not rejected as oversized.
+        let body = "{\"status\":\"ok\"}";
+        let padded = format!("{body}{}", " ".repeat(MAX_MESSAGE_BYTES - body.len()));
+        assert_eq!(padded.len(), MAX_MESSAGE_BYTES);
+        assert!(matches!(
+            decode_response(&padded),
+            Ok(IpcResponse::Ok)
+        ));
+    }
+
+    #[test]
+    fn set_volume_rejects_an_empty_session_guid() {
+        let command = IpcCommand::SetVolume {
+            session_guid: String::new(),
+            volume: 0.5,
+        };
+        assert!(matches!(
+            validate_command(&command),
+            Err(IpcResponse::Error { .. })
+        ));
+        let ok = IpcCommand::SetVolume {
+            session_guid: "guid-1".to_owned(),
+            volume: 0.5,
+        };
+        assert!(validate_command(&ok).is_ok());
+        // A non-finite or out-of-range volume is rejected for both setters.
+        let nan = IpcCommand::SetVolume {
+            session_guid: "guid-1".to_owned(),
+            volume: f32::NAN,
+        };
+        assert!(validate_command(&nan).is_err());
+        let master_nan = IpcCommand::SetMasterVol {
+            bus: "Monitor".to_owned(),
+            volume: f32::NAN,
+        };
+        assert!(validate_command(&master_nan).is_err());
+    }
+
+    #[test]
     fn request_channel_capacity_matches_the_specification() {
         assert_eq!(REQUEST_CHANNEL_CAPACITY, 64);
     }

@@ -452,3 +452,46 @@ impl WindowsCapabilities {
         self.build_number >= Self::MIN_BUILD_PROCESS_LOOPBACK
     }
 }
+
+#[cfg(test)]
+// Test code relaxes the production lint policy for readability (§6.2 allows
+// local `#[allow]` with a justification).
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::missing_docs_in_private_items,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+mod tests {
+    use super::{BusKind, ChannelProfile, SessionGuid};
+
+    #[test]
+    fn for_session_starts_at_unity_on_the_monitor_bus() {
+        let profile = ChannelProfile::for_session(SessionGuid("guid-1".to_owned()));
+        assert_eq!(profile.fader_volume, 1.0);
+        assert!(!profile.muted);
+        assert_eq!(profile.bus, BusKind::Monitor);
+        assert_eq!(profile.order, 0);
+        assert!(profile.visible);
+        assert!(profile.custom_name.is_none());
+    }
+
+    #[test]
+    fn channel_state_new_starts_at_unity_unmuted_with_zero_meters() {
+        let state = super::ChannelState::new(
+            super::SessionId::from_guid_str("g1"),
+            SessionGuid("g1".to_owned()),
+            7,
+            "App",
+            "",
+            BusKind::Monitor,
+        );
+        assert_eq!(state.fader_volume.load(std::sync::atomic::Ordering::Acquire), 1.0);
+        assert_eq!(state.muted.load(std::sync::atomic::Ordering::Acquire), 0);
+        assert_eq!(state.clip_flag.load(std::sync::atomic::Ordering::Acquire), 0);
+        assert_eq!(state.vu_peak_l.load(std::sync::atomic::Ordering::Acquire), 0.0);
+        assert_eq!(state.vu_peak_r.load(std::sync::atomic::Ordering::Acquire), 0.0);
+        assert_eq!(state.visible.load(std::sync::atomic::Ordering::Acquire), 1);
+    }
+}

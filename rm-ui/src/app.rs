@@ -929,6 +929,74 @@ mod tests {
     }
 
     #[test]
+    fn switch_profile_restores_master_volumes_and_pushes_them_to_the_engine() {
+        use std::sync::atomic::Ordering;
+        let root = temp_root("switch-master");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths.clone(), DEFAULT_PROFILE_NAME, true).expect("state");
+        let monitor = std::sync::Arc::new(atomic_float::AtomicF32::new(1.0));
+        let stream = std::sync::Arc::new(atomic_float::AtomicF32::new(1.0));
+        state.attach_engine(
+            monitor.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            stream.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        );
+
+        let mut saved = rm_config::AppProfile {
+            name: "Quiet".to_owned(),
+            master_monitor_vol: 0.25,
+            master_stream_vol: 0.75,
+            ..rm_config::AppProfile::default()
+        };
+        saved.name = "Quiet".to_owned();
+        rm_config::save_profile(&paths, &saved).expect("save profile");
+
+        state.switch_profile("Quiet").expect("switch");
+        assert!((state.master_monitor_vol - 0.25).abs() < 1e-6);
+        assert!((state.master_stream_vol - 0.75).abs() < 1e-6);
+        assert!((monitor.load(Ordering::Acquire) - 0.25).abs() < 1e-6);
+        assert!((stream.load(Ordering::Acquire) - 0.75).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn move_channel_refuses_out_of_range_and_equal_indices() {
+        let root = temp_root("move-guard");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        for (guid, name) in [("a", "A"), ("b", "B")] {
+            let profile = ChannelProfile {
+                custom_name: Some(name.to_owned()),
+                ..ChannelProfile::for_session(SessionGuid(guid.to_owned()))
+            };
+            state
+                .channels
+                .push(ChannelViewModel::from_profile(&profile, name));
+        }
+        state.channels[0].session_guid = Some("a".to_owned());
+        state.channels[1].session_guid = Some("b".to_owned());
+
+        assert!(!state.move_channel(0, 0), "equal indices must be refused");
+        assert!(!state.move_channel(0, 5), "out-of-range destination must be refused");
+        assert!(!state.move_channel(9, 0), "out-of-range source must be refused");
+        assert_eq!(state.channels[0].name, "A");
+        assert_eq!(state.channels[1].name, "B");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn channel_bus_toggle_refuses_out_of_range_indices() {
+        let root = temp_root("bus-guard");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        assert_eq!(state.toggle_channel_bus(0), None);
+        assert_eq!(state.toggle_channel_bus(usize::MAX), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn master_volume_accepts_only_known_buses() {
         let root = temp_root("master");
         let paths = RustMixerPaths::under(&root);
@@ -1105,6 +1173,55 @@ mod tests {
         let gone = SessionEvent::Disappeared { id };
         assert!(state.apply_session_event(&gone));
         assert!(state.channels.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn channel_fader_and_mute_writes_reach_the_live_engine_state() {
+        use rm_audio::session::{SessionDescriptor, SessionRegistry};
+        use rm_audio::types::{BusKind as AudioBus, SessionGuid as AudioGuid, SessionId};
+        use std::sync::atomic::Ordering;
+
+        let root = temp_root("mirror");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let registry = std::sync::Arc::new(SessionRegistry::new());
+        let descriptor = SessionDescriptor::from_com("g-live", 42, "Spotify", "");
+        let live = registry.insert(&descriptor, AudioBus::Monitor);
+
+        let mut profile = ChannelProfile::for_session(SessionGuid("g-live".to_owned()));
+        profile.custom_name = Some("Spotify".to_owned());
+        state.channels.push(ChannelViewModel::from_profile(&profile, "Spotify"));
+        state.channels[0].session_guid = Some("g-live".to_owned());
+        state.channels[0].session_id = Some(SessionId::from_guid_str("g-live"));
+        state.profile.channels.insert("g-live".to_owned(), profile);
+        state.attach_registry(std::sync::Arc::clone(&registry));
+
+        assert!(state.set_channel_volume(0, 0.4));
+        assert!((live.fader_volume.load(Ordering::Acquire) - 0.4).abs() < 1e-6);
+        assert!(state.toggle_channel_mute(0));
+        assert_eq!(live.muted.load(Ordering::Acquire), 1);
+        assert!(state.toggle_channel_mute(0));
+        assert_eq!(live.muted.load(Ordering::Acquire), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn toggle_channel_bus_is_persisted_in_the_profile_entry() {
+        let root = temp_root("bus-persist");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let profile = ChannelProfile::for_session(SessionGuid("g1".to_owned()));
+        state.channels.push(ChannelViewModel::from_profile(&profile, "Spotify"));
+        state.channels[0].session_guid = Some("g1".to_owned());
+        state.profile.channels.insert("g1".to_owned(), profile);
+
+        assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Stream));
+        assert_eq!(state.profile.channels["g1"].bus, BusKind::Stream);
+        assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Monitor));
+        assert_eq!(state.profile.channels["g1"].bus, BusKind::Monitor);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
