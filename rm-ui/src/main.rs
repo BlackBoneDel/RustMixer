@@ -157,6 +157,18 @@ fn main() -> anyhow::Result<()> {
         tracing::warn!(%error, "audio engine did not start; continuing silently");
     }
 
+    // §0.9 crash recovery: a leftover run marker means the previous process
+    // died without a clean close. The watchdog restored the session volumes;
+    // the UI reports `CrashRecovered` on the status line.
+    let (watchdog_state, recovered_from_crash) = match rm_config::types::RustMixerPaths::from_env() {
+        Ok(paths) => rm_audio::WatchdogState::begin(&paths.logs, std::process::id()),
+        Err(_) => (rm_audio::WatchdogState::disabled(), false),
+    };
+    if recovered_from_crash {
+        tracing::warn!("previous run did not close cleanly; reporting crash recovery");
+        state.lock().apply_session_event(&rm_audio::types::SessionEvent::CrashRecovered);
+    }
+
     let ui = MainWindow::new().context("creating the Slint main window")?;
     {
         let state = state.lock();
@@ -389,6 +401,8 @@ fn main() -> anyhow::Result<()> {
         thread.stop();
     }
     engine.stop();
+    // Clean shutdown: the next start must not report a crash recovery.
+    watchdog_state.finish_clean();
     Ok(())
 }
 
