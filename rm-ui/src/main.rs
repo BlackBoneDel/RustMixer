@@ -544,3 +544,166 @@ fn init_tracing() -> anyhow::Result<()> {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "ipc-api"))]
+// Test code relaxes the production lint policy for readability (§6.2 allows
+// local `#[allow]` with a justification).
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::missing_docs_in_private_items,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+mod ipc_tests {
+    use super::handle_ipc_request;
+    use crate::app::AppState;
+    use rm_config::types::{ChannelProfile, RustMixerPaths, SessionGuid};
+    use rm_ipc::types::{IpcCommand, IpcResponse};
+
+    fn state_with_channel(tag: &str) -> AppState {
+        let root = std::env::temp_dir().join(format!(
+            "rm-ui-ipc-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("temp root");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), "Default", true).expect("state");
+        let profile = ChannelProfile::for_session(SessionGuid("g-1".to_owned()));
+        state
+            .channels
+            .push(crate::app::ChannelViewModel::from_profile(&profile, "Spotify"));
+        state.channels[0].session_guid = Some("g-1".to_owned());
+        state.profile.channels.insert("g-1".to_owned(), profile);
+        state
+    }
+
+    #[test]
+    fn ping_answers_pong_and_get_state_reports_the_live_values() {
+        let mut state = state_with_channel("ping");
+        assert_eq!(handle_ipc_request(&mut state, IpcCommand::Ping), IpcResponse::Pong);
+
+        state.set_master_volume("Monitor", 0.4);
+        state.set_master_volume("Stream", 0.6);
+        match handle_ipc_request(&mut state, IpcCommand::GetState) {
+            IpcResponse::StateSnapshot { json } => {
+                let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+                let monitor = value["master_monitor_vol"].as_f64().expect("monitor volume");
+                let stream = value["master_stream_vol"].as_f64().expect("stream volume");
+                assert!((monitor - 0.4).abs() < 1e-6, "monitor {monitor}");
+                assert!((stream - 0.6).abs() < 1e-6, "stream {stream}");
+                let channels = value["channels"].as_array().expect("channels array");
+                assert_eq!(channels.len(), 1);
+                assert_eq!(channels[0]["session"], "g-1");
+                assert_eq!(channels[0]["bus"], "Monitor");
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn set_master_vol_applies_to_the_requested_bus_only() {
+        let mut state = state_with_channel("master");
+        let command = IpcCommand::SetMasterVol {
+            bus: "Stream".to_owned(),
+            volume: 0.3,
+        };
+        assert_eq!(handle_ipc_request(&mut state, command), IpcResponse::Ok);
+        assert!((state.master_stream_vol - 0.3).abs() < 1e-6);
+        assert!((state.master_monitor_vol - 1.0).abs() < 1e-6);
+
+        let bad = IpcCommand::SetMasterVol {
+            bus: "Headphones".to_owned(),
+            volume: 0.3,
+        };
+        assert!(matches!(
+            handle_ipc_request(&mut state, bad),
+            IpcResponse::Error { .. }
+        ));
+        let nan = IpcCommand::SetMasterVol {
+            bus: "Monitor".to_owned(),
+            volume: f32::NAN,
+        };
+        assert!(matches!(
+            handle_ipc_request(&mut state, nan),
+            IpcResponse::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn set_volume_targets_the_matching_session_or_errors() {
+        let mut state = state_with_channel("volume");
+        let ok = IpcCommand::SetVolume {
+            session_guid: "g-1".to_owned(),
+            volume: 0.25,
+        };
+        assert_eq!(handle_ipc_request(&mut state, ok), IpcResponse::Ok);
+        assert!((state.channels[0].volume - 0.25).abs() < 1e-6);
+
+        let missing = IpcCommand::SetVolume {
+            session_guid: "nope".to_owned(),
+            volume: 0.25,
+        };
+        assert!(matches!(
+            handle_ipc_request(&mut state, missing),
+            IpcResponse::Error { .. }
+        ));
+        assert!((state.channels[0].volume - 0.25).abs() < 1e-6);
+
+        // A second channel proves the command targets the session it names
+        // instead of always hitting index 0.
+        let second = ChannelProfile::for_session(SessionGuid("g-2".to_owned()));
+        state
+            .channels
+            .push(crate::app::ChannelViewModel::from_profile(&second, "Discord"));
+        state.channels[1].session_guid = Some("g-2".to_owned());
+        state.profile.channels.insert("g-2".to_owned(), second);
+        let target_second = IpcCommand::SetVolume {
+            session_guid: "g-2".to_owned(),
+            volume: 0.75,
+        };
+        assert_eq!(handle_ipc_request(&mut state, target_second), IpcResponse::Ok);
+        assert!((state.channels[1].volume - 0.75).abs() < 1e-6);
+        assert!((state.channels[0].volume - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mute_session_applies_the_requested_mute_state() {
+        let mut state = state_with_channel("mute");
+        let mute = IpcCommand::MuteSession {
+            session_guid: "g-1".to_owned(),
+            muted: true,
+        };
+        assert_eq!(handle_ipc_request(&mut state, mute), IpcResponse::Ok);
+        assert!(state.channels[0].muted);
+        assert!(state.profile.channels["g-1"].muted);
+
+        // Repeating the same command is a no-op, not a toggle back.
+        let again = IpcCommand::MuteSession {
+            session_guid: "g-1".to_owned(),
+            muted: true,
+        };
+        assert_eq!(handle_ipc_request(&mut state, again), IpcResponse::Ok);
+        assert!(state.channels[0].muted);
+
+        let unmute = IpcCommand::MuteSession {
+            session_guid: "g-1".to_owned(),
+            muted: false,
+        };
+        assert_eq!(handle_ipc_request(&mut state, unmute), IpcResponse::Ok);
+        assert!(!state.channels[0].muted);
+
+        let missing = IpcCommand::MuteSession {
+            session_guid: "nope".to_owned(),
+            muted: true,
+        };
+        assert!(matches!(
+            handle_ipc_request(&mut state, missing),
+            IpcResponse::Error { .. }
+        ));
+    }
+}

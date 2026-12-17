@@ -477,6 +477,18 @@ mod tests {
     }
 
     #[test]
+    fn profile_name_limit_is_64_characters() {
+        assert_eq!(super::MAX_PROFILE_NAME_LEN, 64);
+        let at_limit = "a".repeat(super::MAX_PROFILE_NAME_LEN);
+        assert!(validate_profile_name(&at_limit).is_ok());
+        let over_limit = "a".repeat(super::MAX_PROFILE_NAME_LEN + 1);
+        assert!(matches!(
+            validate_profile_name(&over_limit),
+            Err(ConfigError::InvalidProfileName { .. })
+        ));
+    }
+
+    #[test]
     fn profile_name_validation_rejects_unsafe_names() {
         let too_long = "a".repeat(super::MAX_PROFILE_NAME_LEN + 1);
         for name in [

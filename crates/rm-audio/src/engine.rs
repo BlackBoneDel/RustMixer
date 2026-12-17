@@ -877,6 +877,16 @@ mod tests {
         assert!((rms_l - (0.36_f32 / 8.0).sqrt()).abs() < 1e-5, "rms {rms_l}");
         assert_eq!(channel.vu_rms_r.load(Ordering::Acquire), 0.0);
 
+        // The same check on the right channel, with a different level so a
+        // swapped or shared accumulator is visible.
+        let mut rms_right = vec![0.0_f32; 16];
+        rms_right[1] = 0.8;
+        update_meters(&channel, &rms_right);
+        let rms_r = channel.vu_rms_r.load(Ordering::Acquire);
+        assert!((rms_r - (0.64_f32 / 8.0).sqrt()).abs() < 1e-5, "right rms {rms_r}");
+        assert_eq!(channel.vu_rms_l.load(Ordering::Acquire), 0.0);
+        assert!((channel.vu_peak_r.load(Ordering::Acquire) - 0.8).abs() < 1e-6);
+
         // Both meters are clamped to the 0.0..=1.0 linear scale.
         let over = vec![2.0_f32; 16];
         update_meters(&channel, &over);

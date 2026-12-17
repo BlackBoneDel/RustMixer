@@ -77,10 +77,10 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **228 tests unitarios** (rm-dsp 63,
-   rm-audio 77, rm-config 32, rm-ipc 20, rm-chat 2, rm-watchdog 3, rm-ui 31;
-   rm-ui también bajo `--features ipc-api`) y **84/84 mutantes muertos** en
-   `mutate.py`, en cuatro oleadas: constantes de spec, clamps, signos,
+   `atomic_float`). Cobertura actual: **233 tests unitarios** (rm-dsp 63,
+   rm-audio 77, rm-config 33, rm-ipc 20, rm-chat 2, rm-watchdog 3, rm-ui 35
+   con `--features ipc-api` / 31 sin ella) y **97/97 mutantes muertos** en
+   `mutate.py`, en cinco oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -91,7 +91,12 @@ Todas están justificadas y son reversibles en una línea:
    estado de UI/IPC (espejo de fader/mute al motor, persistencia del bus,
    perfil activo al cambiar, alias `control`, dígitos de hotkey, tope de
    respuestas IPC, guid vacío en `SetVolume`, idioma por defecto, valores
-   iniciales de `ChannelProfile`/`ChannelState`). No hay `clippy`, `rustfmt`, ni
+   iniciales de `ChannelProfile`/`ChannelState`); y la superficie `ipc-api`
+   (handler `Ping`/`GetState`/`SetMasterVol`/`SetVolume`/`MuteSession`,
+   respuestas de error para bus/sesión desconocidos y volúmenes no finitos),
+   además del puente de audio, `process.rs`, detección de OBS, longitud máxima
+   del nombre de perfil, medidor RMS derecho y entrega única del consumidor de
+   captura. No hay `clippy`, `rustfmt`, ni
    compilación para target Windows/MSVC, ni `slint`/`windows` reales
    compilados: las ramas `#[cfg(windows)]` y el código `.slint` se revisaron a
    mano contra las firmas documentadas de windows-rs 0.62.2 y Slint 1.19.1.
@@ -175,7 +180,7 @@ Todas están justificadas y son reversibles en una línea:
     manifests de `serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
     `indexmap`, `winnow`, `crossbeam-*`, etc. para usar rutas locales y
     eliminar herencia de workspace/`[lints]`), `bootstrap.sh`, `run-tests.sh`
-    y `mutate.py` (84 mutantes, informe JSON en
+    y `mutate.py` (97 mutantes, informe JSON en
     `tools/linux-verify/mutants-report.json`, ignorado por git). No es miembro
     del workspace principal y no entra en el producto.
 14. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta
