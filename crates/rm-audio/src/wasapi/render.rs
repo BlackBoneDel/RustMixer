@@ -191,6 +191,85 @@ mod windows_impl {
             })
         }
 
+        /// Opens a specific render endpoint by `IMMDevice` id in shared mode,
+        /// using the same stream format and flags as [`RenderClient::open_default`].
+        ///
+        /// Used by the Stream Bus thread to target the `"RustMixer Stream"`
+        /// virtual device or the user-selected `stream_device_id`.
+        ///
+        /// # Errors
+        ///
+        /// - [`AudioError::DeviceNotFound`] when the id does not resolve.
+        /// - [`AudioError::AudioClientActivation`] when `IAudioClient` cannot be
+        ///   activated.
+        /// - [`AudioError::FormatNotSupported`] when the device rejects the
+        ///   canonical format.
+        /// - [`AudioError::RenderClient`] when the render service/event fails.
+        pub fn open_device_by_id(device_id: &str) -> Result<Self, AudioError> {
+            // SAFETY: `CoCreateInstance` has no pointer parameters that could
+            // dangle; see `open_default`.
+            let enumerator: IMMDeviceEnumerator =
+                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+                    .map_err(|e| AudioError::EnumeratorCreate(e.code().0 as u32))?;
+
+            let wide_id = windows::core::HSTRING::from(device_id);
+            // SAFETY: `enumerator` is live and the wide string is alive for the
+            // whole call; the returned device is an owned reference.
+            let device = unsafe { enumerator.GetDevice(&wide_id) }.map_err(|e| {
+                AudioError::DeviceNotFound {
+                    device_id: format!("{device_id} (HRESULT {:#010x})", e.code().0),
+                }
+            })?;
+
+            // SAFETY: `device` is live; `Activate` returns an owned
+            // `IAudioClient` for the requested interface id.
+            let client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
+                .map_err(|e| AudioError::AudioClientActivation(e.code().0 as u32))?;
+
+            let format = stereo_f32_format();
+            let buffer_duration = i64::from(BUFFER_FRAMES) * 10_000_000 / i64::from(SAMPLE_RATE_HZ);
+            // SAFETY: `client` is live, `format` lives on this stack frame for
+            // the whole call, shared mode event-driven with 10 ms buffers.
+            unsafe {
+                client
+                    .Initialize(
+                        AUDCLNT_SHAREMODE_SHARED,
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                        buffer_duration,
+                        0,
+                        &format,
+                        None,
+                    )
+                    .map_err(|e| {
+                        AudioError::FormatNotSupported(format!("HRESULT {:#010x}", e.code().0))
+                    })?;
+            }
+
+            // SAFETY: `client` is live and initialized.
+            let buffer_frames = unsafe { client.GetBufferSize() }
+                .map_err(|e| AudioError::AudioClientActivation(e.code().0 as u32))?;
+
+            // SAFETY: `client` is live; `GetService` returns an owned
+            // `IAudioRenderClient`.
+            let render: IAudioRenderClient = unsafe { client.GetService() }
+                .map_err(|e| AudioError::RenderClient(e.code().0 as u32))?;
+
+            // SAFETY: `CreateEventW` returns a new handle owned by this struct.
+            let event = unsafe { CreateEventW(None, false, false, None) }
+                .map_err(|e| AudioError::RenderClient(e.code().0 as u32))?;
+
+            // SAFETY: `client` is live and `event` is valid until `Drop`.
+            unsafe { client.SetEventHandle(event) }
+                .map_err(|e| AudioError::RenderClient(e.code().0 as u32))?;
+
+            Ok(Self {
+                client,
+                render,
+                buffer_frames,
+                event,
+            })
+        }
+
         /// Requests MMCSS scheduling for the current thread at task `"Audio"`.
         ///
         /// Returns the MMCSS task handle, or `None` when MMCSS is unavailable
@@ -401,6 +480,18 @@ mod non_windows {
         /// Always returns [`AudioError::FormatNotSupported`]; WASAPI is
         /// Windows-only.
         pub fn open_default() -> Result<Self, AudioError> {
+            Err(AudioError::FormatNotSupported(
+                "WASAPI render is only available on Windows".to_owned(),
+            ))
+        }
+
+        /// Always fails on non-Windows hosts.
+        ///
+        /// # Errors
+        ///
+        /// Always returns [`AudioError::FormatNotSupported`]; WASAPI is
+        /// Windows-only.
+        pub fn open_device_by_id(_device_id: &str) -> Result<Self, AudioError> {
             Err(AudioError::FormatNotSupported(
                 "WASAPI render is only available on Windows".to_owned(),
             ))

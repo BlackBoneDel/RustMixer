@@ -111,6 +111,97 @@ pub fn update_meters(channel: &ChannelState, block: &[f32]) {
     );
 }
 
+/// Shared peak meters of both output buses, written by the render thread and
+/// read by the UI with `Acquire` (§3.1).
+///
+/// Each value is the linear peak of the last render block after the master
+/// gain ramp and before the final clamp, so the UI shows the real output
+/// ceiling behaviour.
+#[derive(Debug)]
+pub struct MasterMeters {
+    /// Monitor Bus left peak (linear 0.0..=1.0).
+    pub monitor_peak_l: atomic_float::AtomicF32,
+    /// Monitor Bus right peak.
+    pub monitor_peak_r: atomic_float::AtomicF32,
+    /// Stream Bus left peak.
+    pub stream_peak_l: atomic_float::AtomicF32,
+    /// Stream Bus right peak.
+    pub stream_peak_r: atomic_float::AtomicF32,
+    /// Monitor Bus clip flag (1 when a block reached -0.1 dBFS).
+    pub monitor_clip: AtomicU32,
+    /// Stream Bus clip flag.
+    pub stream_clip: AtomicU32,
+}
+
+impl Default for MasterMeters {
+    fn default() -> Self {
+        Self {
+            monitor_peak_l: atomic_float::AtomicF32::new(0.0),
+            monitor_peak_r: atomic_float::AtomicF32::new(0.0),
+            stream_peak_l: atomic_float::AtomicF32::new(0.0),
+            stream_peak_r: atomic_float::AtomicF32::new(0.0),
+            monitor_clip: AtomicU32::new(0),
+            stream_clip: AtomicU32::new(0),
+        }
+    }
+}
+
+impl MasterMeters {
+    /// Updates the Monitor Bus peaks and clip flag from a final block.
+    pub fn update_monitor(&self, block: &[f32]) {
+        let (left, right) = peak_pair(block);
+        self.monitor_peak_l.store(left.min(1.0), Ordering::Release);
+        self.monitor_peak_r.store(right.min(1.0), Ordering::Release);
+        self.monitor_clip
+            .store(u32::from(is_clipped(left) || is_clipped(right)), Ordering::Release);
+    }
+
+    /// Updates the Stream Bus peaks and clip flag from a final block.
+    pub fn update_stream(&self, block: &[f32]) {
+        let (left, right) = peak_pair(block);
+        self.stream_peak_l.store(left.min(1.0), Ordering::Release);
+        self.stream_peak_r.store(right.min(1.0), Ordering::Release);
+        self.stream_clip
+            .store(u32::from(is_clipped(left) || is_clipped(right)), Ordering::Release);
+    }
+
+    /// Returns the Monitor Bus peaks `(left, right)`.
+    #[must_use]
+    pub fn monitor_peaks(&self) -> (f32, f32) {
+        (
+            self.monitor_peak_l.load(Ordering::Acquire),
+            self.monitor_peak_r.load(Ordering::Acquire),
+        )
+    }
+
+    /// Returns the Stream Bus peaks `(left, right)`.
+    #[must_use]
+    pub fn stream_peaks(&self) -> (f32, f32) {
+        (
+            self.stream_peak_l.load(Ordering::Acquire),
+            self.stream_peak_r.load(Ordering::Acquire),
+        )
+    }
+}
+
+/// Returns the `(left, right)` absolute peaks of an interleaved stereo block.
+#[must_use]
+fn peak_pair(block: &[f32]) -> (f32, f32) {
+    let mut left = 0.0_f32;
+    let mut right = 0.0_f32;
+    for pair in block.chunks_exact(CHANNEL_COUNT) {
+        let l = pair[0].abs();
+        let r = pair[1].abs();
+        if l > left {
+            left = l;
+        }
+        if r > right {
+            right = r;
+        }
+    }
+    (left, right)
+}
+
 /// Real-time Monitor Bus + Stream Bus mixer: the [`RenderSource`] implementation.
 ///
 /// Runs on thread #3 only. Every field is read lock-free: the registry is
@@ -146,6 +237,8 @@ pub struct MonitorMixer {
     stream_scratch: Vec<f32>,
     /// Producer half of the Stream Bus block queue (thread #4 consumes it).
     stream_producer: Option<crate::mixer::CaptureProducer>,
+    /// Shared master meters written after the master gain ramps.
+    meters: Arc<MasterMeters>,
     /// Per-channel DSP configurations written by the UI/config layer. The
     /// mixer rebuilds a channel's chain when its configuration changes.
     dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
@@ -175,6 +268,7 @@ impl MonitorMixer {
             Arc::new(CaptureHub::new()),
             None,
             Arc::new(Mutex::new(std::collections::HashMap::new())),
+            Arc::new(MasterMeters::default()),
         )
     }
 
@@ -194,6 +288,7 @@ impl MonitorMixer {
         captures: Arc<CaptureHub>,
         stream_producer: Option<crate::mixer::CaptureProducer>,
         dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
+        meters: Arc<MasterMeters>,
     ) -> Result<Self, AudioError> {
         let master_gain = Gain::new(crate::types::SAMPLE_RATE_HZ)
             .map_err(|error| AudioError::Unexpected(format!("master gain ramp: {error}")))?;
@@ -211,6 +306,7 @@ impl MonitorMixer {
             stream_muted,
             stream_scratch: vec![0.0_f32; BLOCK_SAMPLES],
             stream_producer,
+            meters,
             dsp_configs,
         })
     }
@@ -316,6 +412,7 @@ impl RenderSource for MonitorMixer {
         let target = if master_muted { 0.0 } else { master_volume };
         let _ = self.master_gain.set_target_linear(target);
         self.master_gain.process_interleaved(block);
+        self.meters.update_monitor(block);
         for sample in block.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
         }
@@ -326,6 +423,7 @@ impl RenderSource for MonitorMixer {
         let stream_target = if stream_muted { 0.0 } else { stream_volume };
         let _ = self.stream_gain.set_target_linear(stream_target);
         self.stream_gain.process_interleaved(stream_block);
+        self.meters.update_stream(stream_block);
         for sample in stream_block.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
         }
@@ -359,6 +457,8 @@ pub struct AudioEngine {
     /// Pending per-channel DSP configurations (session id -> config). The mixer
     /// consumes an entry on its next block and rebuilds that channel's chain.
     dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
+    /// Shared master meters written by the mixer and read by the UI.
+    meters: Arc<MasterMeters>,
     /// Consumer half of the Stream Bus block queue (thread #4 reads it).
     stream_consumer: Mutex<Option<crate::mixer::CaptureConsumer>>,
     /// Sender of the `SessionEvent` channel (`bounded(64)`), installed by the
@@ -368,6 +468,8 @@ pub struct AudioEngine {
     stop_flag: Arc<AtomicU32>,
     /// Join handle of the render thread, if started.
     render_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Stream Bus render thread (thread #4), when started.
+    stream_thread: Mutex<Option<crate::stream::StreamBusThread>>,
 }
 
 impl std::fmt::Debug for AudioEngine {
@@ -427,10 +529,12 @@ impl AudioEngine {
             stream_muted: Arc::new(AtomicU32::new(0)),
             captures: Arc::new(CaptureHub::new()),
             dsp_configs: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            meters: Arc::new(MasterMeters::default()),
             stream_consumer: Mutex::new(None),
             session_events: Mutex::new(None),
             stop_flag: Arc::new(AtomicU32::new(1)),
             render_thread: Mutex::new(None),
+            stream_thread: Mutex::new(None),
         })
     }
 
@@ -468,6 +572,12 @@ impl AudioEngine {
     #[must_use]
     pub fn stream_muted(&self) -> Arc<AtomicU32> {
         Arc::clone(&self.stream_muted)
+    }
+
+    /// Returns the shared master meters of both output buses.
+    #[must_use]
+    pub fn master_meters(&self) -> Arc<MasterMeters> {
+        Arc::clone(&self.meters)
     }
 
     /// Returns the capture hub shared by the capture threads and the engine.
@@ -578,6 +688,7 @@ impl AudioEngine {
             Arc::clone(&self.captures),
             Some(stream_producer),
             Arc::clone(&self.dsp_configs),
+            Arc::clone(&self.meters),
         )?;
         let stop_flag = Arc::clone(&self.stop_flag);
         stop_flag.store(0, Ordering::Release);
@@ -590,6 +701,22 @@ impl AudioEngine {
             .map_err(|source| AudioError::Unexpected(format!("render thread spawn: {source}")))?;
 
         *slot = Some(handle);
+
+        // Thread #4: Stream Bus render loop consuming the block queue.
+        let stream_consumer = self.stream_consumer.lock().take();
+        if let Some(consumer) = stream_consumer {
+            let device_id = self
+                .config
+                .stream_device_id
+                .clone()
+                .filter(|id| !id.is_empty());
+            match crate::stream::StreamBusThread::spawn(device_id, consumer) {
+                Ok(thread) => *self.stream_thread.lock() = Some(thread),
+                Err(error) => {
+                    tracing::warn!(%error, "Stream Bus thread unavailable; Stream Bus is silent");
+                }
+            }
+        }
         Ok(())
     }
 
@@ -599,6 +726,9 @@ impl AudioEngine {
         let mut slot = self.render_thread.lock();
         if let Some(handle) = slot.take() {
             let _ = handle.join();
+        }
+        if let Some(thread) = self.stream_thread.lock().take() {
+            thread.stop();
         }
     }
 }
@@ -610,6 +740,9 @@ impl Drop for AudioEngine {
             if let Some(handle) = slot.take() {
                 let _ = handle.join();
             }
+        }
+        if let Some(thread) = self.stream_thread.try_lock().and_then(|mut slot| slot.take()) {
+            thread.stop();
         }
     }
 }
@@ -839,6 +972,7 @@ mod tests {
             hub,
             None,
             dsp_configs,
+            Arc::new(super::MasterMeters::default()),
         )
         .expect("mixer");
 
@@ -873,6 +1007,7 @@ mod tests {
             hub,
             Some(producer),
             Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            Arc::new(super::MasterMeters::default()),
         )
         .expect("mixer");
 
@@ -883,6 +1018,32 @@ mod tests {
         let mut stream_out = vec![0.5_f32; BLOCK_SAMPLES];
         assert_eq!(consumer.pop_interleaved(&mut stream_out), STREAM_BLOCK_FRAMES);
         assert!(stream_out.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn master_meters_track_the_final_blocks() {
+        let meters = super::MasterMeters::default();
+        assert_eq!(meters.monitor_peaks(), (0.0, 0.0));
+        let mut block = vec![0.0_f32; 16];
+        block[2] = -0.5;
+        block[3] = 0.25;
+        meters.update_monitor(&block);
+        assert_eq!(meters.monitor_peaks(), (0.5, 0.25));
+        assert_eq!(meters.monitor_clip.load(Ordering::Acquire), 0);
+
+        let mut hot = vec![0.0_f32; 16];
+        hot[0] = 0.995;
+        meters.update_stream(&hot);
+        assert_eq!(meters.stream_peaks(), (0.995, 0.0));
+        assert_eq!(meters.stream_clip.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn engine_exposes_shared_master_meters() {
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        let meters = engine.master_meters();
+        meters.update_monitor(&vec![0.3_f32; 8]);
+        assert_eq!(engine.master_meters().monitor_peaks(), (0.3, 0.3));
     }
 
     #[test]

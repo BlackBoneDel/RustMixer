@@ -153,6 +153,8 @@ pub struct AppState {
     /// Engine's live session registry (`Some` once the engine is attached):
     /// used to mirror fader/mute writes and read the VU meters.
     live_registry: Option<Arc<rm_audio::session::SessionRegistry>>,
+    /// Engine's shared master meters (`Some` once attached).
+    live_meters: Option<Arc<rm_audio::MasterMeters>>,
 }
 
 impl AppState {
@@ -208,6 +210,7 @@ impl AppState {
             shared_master_stream_vol: None,
             shared_master_stream_muted: None,
             live_registry: None,
+            live_meters: None,
         })
     }
 
@@ -215,6 +218,12 @@ impl AppState {
     /// and mute writes and read the VU meters from the real channel state.
     pub fn attach_registry(&mut self, registry: Arc<rm_audio::session::SessionRegistry>) {
         self.live_registry = Some(registry);
+    }
+
+    /// Attaches the engine's shared master meters so the two bus panels show
+    /// live peaks.
+    pub fn attach_meters(&mut self, meters: Arc<rm_audio::MasterMeters>) {
+        self.live_meters = Some(meters);
     }
 
     /// Attaches the engine's shared master atomics so UI fader and mute writes
@@ -290,6 +299,14 @@ impl AppState {
     /// Called on every 20 Hz UI tick. Channels without a `session_id` (profile
     /// entries loaded at startup) keep zeroed meters.
     pub fn refresh_engine_meters(&mut self) {
+        if let Some(meters) = &self.live_meters {
+            let (ml, mr) = meters.monitor_peaks();
+            self.master_monitor_peak_l = ml;
+            self.master_monitor_peak_r = mr;
+            let (sl, sr) = meters.stream_peaks();
+            self.master_stream_peak_l = sl;
+            self.master_stream_peak_r = sr;
+        }
         let Some(registry) = &self.live_registry else {
             return;
         };

@@ -148,6 +148,7 @@ fn main() -> anyhow::Result<()> {
             engine.stream_muted(),
         );
         state_guard.attach_registry(engine.registry());
+        state_guard.attach_meters(engine.master_meters());
     }
 
     // Starting the render loop is degradable (§9.2): a missing endpoint is
