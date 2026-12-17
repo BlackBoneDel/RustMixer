@@ -1,0 +1,21 @@
+[package]
+name                   = "rm-config"
+version.workspace      = true
+edition.workspace      = true
+authors.workspace      = true
+rust-version.workspace = true
+description            = "RustMixer profile and config persistence"
+
+[dependencies]
+serde      = { workspace = true }
+toml       = { workspace = true }
+serde_json = { workspace = true }
+thiserror  = { workspace = true }
+tracing    = { workspace = true }
+# §11.2 resolved: rm-config re-exports BusKind, SessionGuid and ChannelProfile
+# from rm-audio, and persists DspConfig from rm-dsp.
+rm-audio   = { path = "../rm-audio" }
+rm-dsp     = { path = "../rm-dsp" }
+
+[dev-dependencies]
+criterion = { workspace = true }

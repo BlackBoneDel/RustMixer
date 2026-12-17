@@ -1,0 +1,198 @@
+//! RustMixer desktop application entry point (§0.5 thread #1 — UI thread, STA).
+//!
+//! Bootstraps the process: tracing, configuration paths, Windows capability
+//! detection (`OnceLock<WindowsCapabilities>`, §0.3), the audio engine and the
+//! Slint window. The Slint event loop runs on the main thread and never calls
+//! WASAPI directly; every audio interaction goes through `rm-audio`.
+
+// ============================================================================
+// CLIPPY POLICY — canonical §6.2
+// ============================================================================
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::arithmetic_side_effects,
+    clippy::missing_docs_in_private_items,
+    clippy::must_use_candidate,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+)]
+#![warn(
+    clippy::todo,
+    clippy::dbg_macro,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::pedantic,
+    clippy::nursery,
+)]
+#![allow(
+    clippy::module_name_repetitions,
+    // §6.2 crate exception: Slint handlers can be long.
+    clippy::too_many_lines,
+)]
+
+// Slint-generated code is not lint-clean; the lints are capped at warn level
+// for the generated module only (the binary keeps the canonical deny policy).
+#[allow(
+    clippy::all,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::missing_docs_in_private_items,
+    clippy::must_use_candidate,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+)]
+mod ui {
+    //! Re-export of the Rust API generated from `ui/main.slint`.
+
+    slint::include_modules!();
+}
+
+mod app;
+mod audio_bridge;
+mod config_bridge;
+
+use crate::app::ChannelsRefresh;
+use crate::ui::MainWindow;
+use anyhow::Context;
+use once_cell::sync::OnceLock;
+use parking_lot::Mutex;
+use rm_audio::types::{AudioEngineConfig, WindowsCapabilities};
+use rm_audio::{detect_windows_capabilities, AudioEngine};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Windows capabilities detected once at startup (§0.3).
+static WIN_CAPS: OnceLock<WindowsCapabilities> = OnceLock::new();
+
+/// How often the UI refresh timer runs, in milliseconds.
+///
+/// The audio thread updates `AtomicF32` meters without notifying the UI, so the
+/// UI thread polls the shared state at 20 Hz (well below the 60 Hz redraw rate
+/// and cheap enough to keep idle CPU under the §9.3 budget).
+const UI_REFRESH_MS: u64 = 50;
+
+fn main() -> anyhow::Result<()> {
+    init_tracing()?;
+
+    // §0.3: detect Windows capabilities once and keep them for the lifetime of
+    // the process. The set() failure is only possible if main ran twice.
+    let caps = *WIN_CAPS.get_or_init(detect_windows_capabilities);
+    tracing::info!(
+        build = caps.build_number,
+        major = caps.major,
+        minor = caps.minor,
+        process_loopback = caps.process_loopback_available,
+        "Windows capabilities detected"
+    );
+
+    // §11.11: `process-loopback` stays compiled in by default during Product 1
+    // but is only enabled at runtime when the OS build supports it.
+    let stream_bus_enabled = cfg!(feature = "process-loopback") && caps.supports_process_loopback();
+
+    let paths = app::default_paths()?;
+    let state = Arc::new(Mutex::new(
+        app::AppState::new(paths, app::DEFAULT_PROFILE_NAME, stream_bus_enabled)
+            .context("loading the active profile")?,
+    ));
+
+    // The engine validates the configuration on construction; it is kept alive
+    // for the whole run so later steps can attach the render loop to it.
+    let engine = AudioEngine::new(AudioEngineConfig::default()).context("creating the audio engine")?;
+    tracing::debug!(config = ?engine.config(), "audio engine handle created");
+
+    let ui = MainWindow::new().context("creating the Slint main window")?;
+    {
+        let state = state.lock();
+        state.sync_to_window(&ui);
+    }
+    app::wire_callbacks(&ui, Arc::clone(&state));
+
+    // Periodic UI refresh (meters and level read-outs from the shared atomics).
+    // `channels_dirty` lets the audio bridge request a channel-model rebuild
+    // without the timer having to diff the whole list on every tick.
+    let channels_dirty = Arc::new(Mutex::new(ChannelsRefresh::idle()));
+    let refresh_timer = slint::Timer::default();
+    {
+        let state = Arc::clone(&state);
+        let ui_weak = ui.as_weak();
+        let channels_dirty = Arc::clone(&channels_dirty);
+        refresh_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(UI_REFRESH_MS),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else {
+                    return;
+                };
+                let refresh_channels = channels_dirty.lock().take();
+                let state = state.lock();
+                state.refresh_meters(&ui, refresh_channels);
+            },
+        );
+    }
+
+    ui.run().context("running the Slint event loop")?;
+
+    // Clean close (§0.9): keep the volumes as they are and persist the profile.
+    if let Err(error) = state.lock().save_on_close() {
+        tracing::error!(%error, "failed to save the profile on clean close");
+    }
+    drop(refresh_timer);
+    Ok(())
+}
+
+/// Initializes the global tracing subscriber.
+///
+/// When the `diagnostics` feature is enabled the subscriber writes the
+/// structured JSON log described in §4.7 to `%LOCALAPPDATA%\RustMixer\logs\`;
+/// otherwise logs go to stderr with the `RUSTMIXER_LOG` / `RUST_LOG` filter.
+///
+/// # Errors
+///
+/// Returns an error when the log directory cannot be created (diagnostics
+/// builds only) or the subscriber fails to install.
+fn init_tracing() -> anyhow::Result<()> {
+    let filter = tracing_subscriber::EnvFilter::try_from_env("RUSTMIXER_LOG")
+        .or_else(|_| tracing_subscriber::EnvFilter::try_from_default_env())
+        .unwrap_or(tracing_subscriber::EnvFilter::new("info"));
+
+    #[cfg(feature = "diagnostics")]
+    {
+        let paths = rm_config::types::RustMixerPaths::from_env().context("resolving log directory")?;
+        std::fs::create_dir_all(&paths.logs)
+            .with_context(|| format!("creating {}", paths.logs.display()))?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(paths.logs.join("crash.log"))
+            .context("opening crash.log")?;
+        tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(filter)
+            .with_writer(std::sync::Mutex::new(file))
+            .init();
+        return Ok(());
+    }
+
+    #[cfg(not(feature = "diagnostics"))]
+    {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .init();
+        Ok(())
+    }
+}

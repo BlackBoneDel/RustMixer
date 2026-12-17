@@ -1,0 +1,20 @@
+[package]
+name                   = "rm-chat"
+version.workspace      = true
+edition.workspace      = true
+authors.workspace      = true
+rust-version.workspace = true
+description            = "RustMixer Twitch chat integration — feature-gated, never affects audio"
+
+[features]
+default = []
+# NEVER in the workspace default. `dep:` avoids exposing an implicit `tokio`
+# feature, so tokio can only be pulled in through `chat`.
+chat    = ["dep:tokio"]
+
+[dependencies]
+tokio      = { workspace = true, optional = true }
+thiserror  = { workspace = true }
+tracing    = { workspace = true }
+serde      = { workspace = true }
+serde_json = { workspace = true }

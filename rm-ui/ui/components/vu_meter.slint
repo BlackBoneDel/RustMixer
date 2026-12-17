@@ -1,0 +1,58 @@
+// vu_meter.slint — stereo peak VU meter, driven by linear 0.0..=1.0 values.
+// The engine stores linear peaks in AtomicF32; dBFS conversion
+// (20 * log10(v), v == 0 -> -inf dB) is done by the UI bridge before binding.
+
+export component VuMeter inherits Rectangle {
+    in property <float> peak-l: 0.0;
+    in property <float> peak-r: 0.0;
+    in property <bool> clipped: false;
+    in property <color> track: #181825;
+    in property <color> ok: #a6e3a1;
+    in property <color> warn: #f9e2af;
+    in property <color> hot: #f38ba8;
+    in property <color> clip-color: #f38ba8;
+
+    width: 14px;
+    height: 120px;
+    background: track;
+    border-radius: 3px;
+
+    // Linear level is clamped to 0..1; the bar grows from the bottom.
+    property <length> bar-height-l: root.height * min(root.peak-l, 1.0);
+    property <length> bar-height-r: root.height * min(root.peak-r, 1.0);
+
+    // Colour zone follows the linear level: >= 0.891 is -1 dBFS, >= 0.708 is -3 dBFS.
+    property <color> zone-color: (root.peak-l > 0.891 || root.peak-r > 0.891)
+        ? root.hot
+        : ((root.peak-l > 0.708 || root.peak-r > 0.708) ? root.warn : root.ok);
+
+    // Left channel bar.
+    Rectangle {
+        x: 2px;
+        width: (parent.width - 6px) / 2;
+        height: root.bar-height-l;
+        y: root.height - root.bar-height-l;
+        background: root.zone-color;
+        border-radius: 2px;
+    }
+
+    // Right channel bar.
+    Rectangle {
+        x: 4px + (parent.width - 6px) / 2;
+        width: (parent.width - 6px) / 2;
+        height: root.bar-height-r;
+        y: root.height - root.bar-height-r;
+        background: root.zone-color;
+        border-radius: 2px;
+    }
+
+    // Clip indicator at the top of the meter.
+    Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: 3px;
+        background: root.clipped ? root.clip-color : #00000000;
+        border-radius: 1px;
+    }
+}

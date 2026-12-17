@@ -1,0 +1,59 @@
+//! RustMixer WASAPI audio engine — zero UI dependencies.
+//!
+//! This crate owns every interaction with the Windows audio stack: COM session
+//! discovery, per-process loopback capture, the Monitor/Stream render buses and
+//! the real-time state shared with the UI through atomics and the session event
+//! channel. The UI crate never calls WASAPI directly.
+//!
+//! See `docs/pre-code-package-v2.0.md` §3.1 for the public types and §0.5 for
+//! the thread model.
+
+// ============================================================================
+// CLIPPY POLICY — canonical §6.2
+// ============================================================================
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::arithmetic_side_effects,
+    clippy::missing_docs_in_private_items,
+    clippy::must_use_candidate,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+)]
+#![warn(
+    clippy::todo,
+    clippy::dbg_macro,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::pedantic,
+    clippy::nursery,
+)]
+#![allow(
+    clippy::module_name_repetitions,
+    // §6.2 crate exception: WASAPI signatures have many parameters.
+    clippy::too_many_arguments,
+)]
+
+pub mod error;
+pub mod types;
+
+// Re-export the public API surface
+pub use error::AudioError;
+pub use types::{
+    AudioEngineConfig, BusKind, ChannelProfile, ChannelState, SessionEvent, SessionGuid, SessionId,
+    WindowsCapabilities,
+};
+
+mod engine;
+mod session;
+mod system;
+mod watchdog;
+mod wasapi;
+
+pub use engine::AudioEngine;
+pub use system::detect_windows_capabilities;

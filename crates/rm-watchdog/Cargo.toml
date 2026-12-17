@@ -1,0 +1,23 @@
+[package]
+name                   = "rm-watchdog"
+version.workspace      = true
+edition.workspace      = true
+authors.workspace      = true
+rust-version.workspace = true
+description            = "RustMixer crash watchdog — restores volumes to 1.0 on crash"
+
+[[bin]]
+name = "rm-watchdog"
+path = "src/main.rs"
+
+[dependencies]
+windows            = { workspace = true }
+anyhow             = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde              = { workspace = true }
+serde_json         = { workspace = true }
+# §11.3 resolved: the watchdog speaks the RustMixerControl pipe protocol, so it
+# depends on rm-ipc for IpcCommand/IpcResponse. It does NOT depend on rm-audio:
+# restoring ISimpleAudioVolume directly uses the Win32 COM API from `windows`.
+rm-ipc             = { path = "../rm-ipc" }

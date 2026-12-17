@@ -1,0 +1,74 @@
+// master_bus.slint — master volume and meters for one output bus
+// (Monitor or Stream).
+
+import { Fader } from "fader.slint";
+import { VuMeter } from "vu_meter.slint";
+
+export component MasterBus inherits Rectangle {
+    in property <string> title: "Monitor";
+    in property <float> volume: 1.0;
+    in property <float> peak-l: 0.0;
+    in property <float> peak-r: 0.0;
+    in property <bool> muted: false;
+    in property <color> surface: #2a2a3c;
+    in property <color> text: #cdd6f4;
+    in property <color> accent: #61afef;
+    in property <color> border: #45475a;
+
+    callback volume-changed(float);
+    callback mute-toggled();
+
+    width: 180px;
+    height: 120px;
+    background: root.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.border;
+
+    Text {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 20px;
+        height: 18px;
+        text: root.title;
+        color: root.text;
+        font-size: 13px;
+    }
+
+    VuMeter {
+        x: 12px;
+        y: 32px;
+        width: 18px;
+        height: 76px;
+        peak-l: root.peak-l;
+        peak-r: root.peak-r;
+    }
+
+    Fader {
+        x: 44px;
+        y: 32px;
+        width: 22px;
+        height: 76px;
+        value: root.volume;
+        accent: root.accent;
+        changed(v) => { root.volume-changed(v); }
+    }
+
+    Text {
+        x: 78px;
+        y: 32px;
+        width: 90px;
+        height: 20px;
+        text: root.muted ? "Muted" : "M";
+        color: root.muted ? root.accent : root.text;
+        font-size: 12px;
+    }
+
+    TouchArea {
+        x: 78px;
+        y: 60px;
+        width: 90px;
+        height: 48px;
+        clicked => { root.mute-toggled(); }
+    }
+}

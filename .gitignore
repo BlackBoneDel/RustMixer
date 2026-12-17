@@ -1,0 +1,4 @@
+/target/
+*.pdb
+*.pdb.tmp
+# Do NOT ignore Cargo.lock — it is a binary project and must be versioned.

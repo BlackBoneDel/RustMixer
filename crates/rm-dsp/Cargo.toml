@@ -1,0 +1,23 @@
+[package]
+name                   = "rm-dsp"
+version.workspace      = true
+edition.workspace      = true
+authors.workspace      = true
+rust-version.workspace = true
+description            = "RustMixer DSP chain — zero OS dependencies, pure Rust"
+
+[features]
+default = []
+
+[dependencies]
+thiserror    = { workspace = true }
+tracing      = { workspace = true }
+serde        = { workspace = true }
+atomic_float = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name    = "dsp_chain"
+harness = false

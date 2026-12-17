@@ -1,0 +1,165 @@
+// main.slint — RustMixer main window.
+// First line rule (§5.5): every .slint file starts with #[edition = "1.19"].
+//
+// Product 1 baseline: a scrollable horizontal strip of channels, two master
+// bus panels and a status bar, driven by `MainWindow` in rm-ui/src/app.rs.
+
+import { ChannelStrip } from "components/channel_strip.slint";
+import { MasterBus } from "components/master_bus.slint";
+import { ThemeDark } from "themes/dark.slint";
+
+export component MainWindow inherits Window {
+    title: "RustMixer";
+    width: 820px;
+    height: 420px;
+    background: ThemeDark.bg;
+    default-font-size: ThemeDark.font-size-normal;
+
+    // --- View model exposed to Rust ---------------------------------------
+    in property <string> monitor-device: "(system default)";
+    in property <string> stream-device: "(not configured)";
+    in property <string> status-text: "ready";
+    in property <bool> stream-bus-enabled: false;
+
+    in-out property <float> master-monitor-volume: 1.0;
+    in property <float> master-monitor-peak-l: 0.0;
+    in property <float> master-monitor-peak-r: 0.0;
+    in property <bool> master-monitor-muted: false;
+
+    in-out property <float> master-stream-volume: 1.0;
+    in property <float> master-stream-peak-l: 0.0;
+    in property <float> master-stream-peak-r: 0.0;
+    in property <bool> master-stream-muted: false;
+
+    // One entry per channel, in display order.
+    in property <[ChannelModel]> channels: [];
+
+    // --- Callbacks to Rust ------------------------------------------------
+    callback channel-volume-changed(int, float);
+    callback channel-mute-toggled(int);
+    callback master-volume-changed(string, float);
+    callback master-mute-toggled(string);
+    callback quit-requested();
+
+    // --- Layout -----------------------------------------------------------
+    VerticalLayout {
+        padding: ThemeDark.padding;
+        spacing: 8px;
+
+        // Header
+        HorizontalLayout {
+            height: 24px;
+            spacing: 12px;
+
+            Text {
+                text: "RustMixer";
+                color: ThemeDark.accent;
+                font-size: ThemeDark.font-size-large;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: "Monitor: " + root.monitor-device;
+                color: ThemeDark.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.stream-bus-enabled
+                    ? ("Stream: " + root.stream-device)
+                    : "Stream: unavailable on this Windows build";
+                color: ThemeDark.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Channel strip row
+        HorizontalLayout {
+            height: 280px;
+            spacing: 8px;
+            alignment: start;
+
+            for channel[idx] in root.channels : ChannelStrip {
+                name: channel.name;
+                volume: channel.volume;
+                peak-l: channel.peak-l;
+                peak-r: channel.peak-r;
+                muted: channel.muted;
+                clipped: channel.clipped;
+                pending: channel.pending;
+                loop-warning: channel.loop-warning;
+                has-error: channel.has-error;
+                surface: ThemeDark.surface;
+                text: ThemeDark.text;
+                muted-text: ThemeDark.text-muted;
+                accent: ThemeDark.accent;
+                border: ThemeDark.border;
+                error: ThemeDark.error;
+                volume-changed(v) => { root.channel-volume-changed(idx, v); }
+                mute-toggled => { root.channel-mute-toggled(idx); }
+            }
+        }
+
+        // Master buses
+        HorizontalLayout {
+            height: 120px;
+            spacing: 8px;
+
+            MasterBus {
+                title: "Monitor Bus";
+                volume: root.master-monitor-volume;
+                peak-l: root.master-monitor-peak-l;
+                peak-r: root.master-monitor-peak-r;
+                muted: root.master-monitor-muted;
+                surface: ThemeDark.surface;
+                text: ThemeDark.text;
+                accent: ThemeDark.accent;
+                border: ThemeDark.border;
+                volume-changed(v) => { root.master-volume-changed("Monitor", v); }
+                mute-toggled => { root.master-mute-toggled("Monitor"); }
+            }
+
+            MasterBus {
+                title: "Stream Bus";
+                volume: root.master-stream-volume;
+                peak-l: root.master-stream-peak-l;
+                peak-r: root.master-stream-peak-r;
+                muted: root.master-stream-muted;
+                surface: ThemeDark.surface;
+                text: ThemeDark.text;
+                accent: ThemeDark.accent;
+                border: ThemeDark.border;
+                volume-changed(v) => { root.master-volume-changed("Stream", v); }
+                mute-toggled => { root.master-mute-toggled("Stream"); }
+            }
+        }
+
+        // Status bar
+        HorizontalLayout {
+            height: 22px;
+            spacing: 8px;
+
+            Text {
+                text: root.status-text;
+                color: ThemeDark.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// View-model entry for one channel (data only: rendered by ChannelStrip).
+export struct ChannelModel {
+    name: string,
+    volume: float,
+    peak-l: float,
+    peak-r: float,
+    muted: bool,
+    clipped: bool,
+    pending: bool,
+    loop-warning: bool,
+    has-error: bool,
+}

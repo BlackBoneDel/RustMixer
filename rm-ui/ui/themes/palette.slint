@@ -1,0 +1,35 @@
+// palette.slint — color and typography tokens shared by the themes.
+// Theme files (dark.slint, light.slint) are light wrappers around these values.
+// Tokens: background surface, card surface, foreground text, muted text,
+// accent, meter track, clip indicator, and the three VU meter zones.
+
+export global Palette {
+    // Surfaces
+    out property <color> bg: #1e1e2e;
+    out property <color> surface: #2a2a3c;
+    out property <color> surface-raised: #313244;
+    out property <color> border: #45475a;
+
+    // Text
+    out property <color> text: #cdd6f4;
+    out property <color> text-muted: #a6adc8;
+
+    // Accents and meters
+    out property <color> accent: #61afef;
+    out property <color> meter-track: #181825;
+    out property <color> meter-ok: #a6e3a1;
+    out property <color> meter-warn: #f9e2af;
+    out property <color> meter-hot: #f38ba8;
+    out property <color> clip: #f38ba8;
+    out property <color> error: #f38ba8;
+
+    // Geometry tokens
+    out property <length> corner-radius: 6px;
+    out property <length> strip-width: 88px;
+    out property <length> padding: 8px;
+
+    // Typography
+    out property <length> font-size-small: 11px;
+    out property <length> font-size-normal: 13px;
+    out property <length> font-size-large: 16px;
+}

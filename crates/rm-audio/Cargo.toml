@@ -1,0 +1,37 @@
+[package]
+name                   = "rm-audio"
+version.workspace      = true
+edition.workspace      = true
+authors.workspace      = true
+rust-version.workspace = true
+description            = "RustMixer WASAPI audio engine — zero UI dependencies"
+
+[features]
+default          = ["audio-core"]
+audio-core       = []
+process-loopback = [] # ActivateAudioInterfaceAsync + IAgileObject (Product 2)
+diagnostics      = [] # WAV recorder, extended stats
+
+[dependencies]
+windows           = { workspace = true }
+crossbeam-channel = { workspace = true }
+parking_lot       = { workspace = true }
+once_cell         = { workspace = true }
+ringbuf           = { workspace = true }
+rubato            = { workspace = true }
+thiserror         = { workspace = true }
+tracing           = { workspace = true }
+fnv               = { workspace = true }
+atomic_float      = { workspace = true }
+serde             = { workspace = true }
+# §11.1 + §11.2 resolution: ChannelProfile lives in rm-audio::types and embeds
+# DspConfig, which lives in rm-dsp (pure math, zero OS dependencies, so the
+# dependency direction rm-audio -> rm-dsp keeps rm-audio free of a cycle).
+rm-dsp            = { path = "../rm-dsp" }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name    = "audio_hot_path"
+harness = false

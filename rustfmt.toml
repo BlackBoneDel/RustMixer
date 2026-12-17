@@ -1,0 +1,23 @@
+# rustfmt.toml
+# Canonical formatting for RustMixer.
+# CI fails if `cargo fmt --all --check` returns a non-zero exit code.
+# Run before every commit: cargo fmt --all
+
+edition                    = "2021"
+max_width                  = 100
+hard_tabs                  = false
+tab_spaces                 = 4
+imports_granularity        = "Crate"
+imports_layout             = "HorizontalVertical"
+group_imports              = "StdExternalCrate"
+fn_params_layout           = "Tall"
+fn_single_line             = false
+trailing_comma             = "Vertical"
+trailing_semicolon         = true
+match_block_trailing_comma = true
+normalize_doc_attributes   = true
+use_small_heuristics       = "Default"
+reorder_imports            = true
+reorder_modules            = true
+remove_nested_parens       = true
+merge_derives              = true

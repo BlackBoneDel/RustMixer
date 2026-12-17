@@ -1,0 +1,24 @@
+# RustMixer UI strings — Español (BCP-47 "es").
+# El idioma por defecto del perfil es "en" (ver §11.4 y docs/implementation-notes.md);
+# este archivo es la traducción completa al español.
+# Las claves replican los identificadores usados en rm-ui/ui/*.slint.
+
+[app]
+name = "RustMixer"
+status-ready = "listo"
+
+[bus]
+monitor = "Bus Monitor"
+stream = "Bus Stream"
+monitor-placeholder = "(dispositivo predeterminado)"
+stream-placeholder = "(sin configurar)"
+# Se muestra en lugar del nombre del dispositivo cuando la captura por proceso
+# no está disponible (build de Windows < 20348).
+stream-unavailable = "Stream: no disponible en esta versión de Windows"
+
+[channel]
+muted = "Silenciado"
+mute = "S"
+pending = "pendiente"
+loop-warning = "! BUCLE"
+unknown = "Desconocido"

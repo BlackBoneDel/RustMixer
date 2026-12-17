@@ -1,0 +1,8 @@
+# clippy.toml
+# Clippy configuration for RustMixer (see §6.2 of the canonical document).
+#
+# `allowed-duplicate-crates` is deliberately NOT set: `cargo tree -d` must stay
+# clean for windows-core (§9.2).
+
+# Minimum supported Rust version — enables MSRV-aware suggestions.
+msrv = "1.95"

@@ -1,0 +1,226 @@
+# ==============================================================================
+# RustMixer Workspace Cargo.toml
+# Document version: 2.0 (canonical) | Date: 2026-12-17
+# ==============================================================================
+# RULES:
+# 1. This file is the ONLY source of truth for dependency versions.
+# 2. Member crates NEVER specify their own versions for shared dependencies.
+#    They only use `dep.workspace = true`.
+# 3. Cargo.lock MUST ALWAYS be committed to VCS (it is a binary project, not a
+#    library). It is generated on the first build and must not be ignored.
+# 4. "*" as a version is forbidden.
+# 5. target-cpu=native is forbidden in distribution builds.
+#
+# Deviations from the canonical document are listed in docs/implementation-notes.md
+# (they are limited to MSRV, license metadata and lint configuration).
+# ==============================================================================
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/rm-audio",
+    "crates/rm-dsp",
+    "crates/rm-config",
+    "crates/rm-ipc",
+    "crates/rm-watchdog",
+    "crates/rm-chat",
+    "rm-ui",
+]
+default-members = ["rm-ui"]
+
+# ==============================================================================
+# SHARED METADATA
+# Every member crate inherits with:
+#   version.workspace      = true
+#   edition.workspace      = true
+#   authors.workspace      = true
+#   rust-version.workspace = true
+# ==============================================================================
+[workspace.package]
+version      = "0.1.0"
+edition      = "2021"
+authors      = ["RustMixer Contributors"]
+# The repository ships an MIT LICENSE; the manifest must agree with it.
+license      = "MIT"
+rust-version = "1.95"
+
+# ==============================================================================
+# SHARED DEPENDENCIES
+# ==============================================================================
+[workspace.dependencies]
+
+# ------------------------------------------------------------------------------
+# WINDOWS API
+# ------------------------------------------------------------------------------
+# Umbrella crate pinned to 0.62.2 (see §11.7).
+# IMPORTANT: do NOT declare windows-core separately — it resolves as a
+# transitive dependency of windows 0.62.2 (windows-core ^0.62.2).
+# Declaring it separately would create duplicates in the dependency graph.
+# Evaluate migration to the >=0.100 umbrella at the start of Product 3.
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Storage_FileSystem",
+    # Named pipe server (rm-ipc, thread #6 of §0.5): CreateNamedPipeW /
+    # ConnectNamedPipe live in Win32_System_Pipes. Required to compile; see
+    # docs/implementation-notes.md.
+    "Win32_System_Pipes",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_System_ProcessStatus",
+    "Win32_Security",
+    # RtlGetVersion (rm-audio::detect_windows_capabilities, §0.3). The umbrella
+    # crate exposes ntdll entry points through the Wdk feature group.
+    "Wdk_System_SystemInformation",
+] }
+
+# ------------------------------------------------------------------------------
+# GUI — Slint 1.19.1 with software renderer
+# renderer-software: no GPU, RAM target < 80 MB.
+# Slint 1.19 MSRV: 1.95 (already pinned in workspace.package).
+# NOTE: `#[edition = "1.19"]` must be added to every .slint file (see §5.5).
+# ------------------------------------------------------------------------------
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "renderer-software",
+    "backend-winit",
+    "accessibility",
+    "system-tray",
+    "compat-1-2",
+] }
+slint-build = { version = "=1.19.1" }
+
+# ------------------------------------------------------------------------------
+# CONCURRENCY
+# crossbeam-channel: bounded(64) + try_send ALWAYS.
+# NEVER SyncSender(0) / bounded(0) — blocks the sending thread.
+# parking_lot: Mutex/RwLock without poisoning, faster than std.
+# once_cell: OnceLock/LazyLock backport.
+# ------------------------------------------------------------------------------
+crossbeam-channel = "0.5"
+parking_lot       = "0.12"
+once_cell         = "1"
+
+# ------------------------------------------------------------------------------
+# PCM RING BUFFER
+# ringbuf 0.6.0 (API correct on 0.6.x):
+#   let rb = HeapRb::<f32>::new(capacity);
+#   let (prod, cons) = rb.split();
+# STRICT SPSC SOUNDNESS RULE:
+#   prod: capture thread only (write)
+#   cons: audio engine thread only (read)
+#   NEVER share references to the backing buffer between threads.
+# ------------------------------------------------------------------------------
+ringbuf = "=0.6.0"
+
+# ------------------------------------------------------------------------------
+# RESAMPLING — drift correction between Monitor Bus and Stream Bus
+# SlipResampler: ratio ~1.0 when monitor and stream use the same device;
+# enabled only when they point to different physical devices.
+# ------------------------------------------------------------------------------
+rubato = "0.16"
+
+# ------------------------------------------------------------------------------
+# SERIALIZATION
+# ------------------------------------------------------------------------------
+serde      = { version = "1", features = ["derive"] }
+toml       = { version = "0.8", features = ["preserve_order"] }
+serde_json = "1"
+
+# ------------------------------------------------------------------------------
+# ERROR HANDLING
+# thiserror: LIBRARY crates (rm-audio, rm-dsp, rm-config, rm-ipc)
+# anyhow:    BINARIES (rm-ui main.rs, rm-watchdog)
+# ------------------------------------------------------------------------------
+thiserror = "2"
+anyhow    = { version = "1", features = ["backtrace"] }
+
+# ------------------------------------------------------------------------------
+# LOGGING / TRACING
+# tracing:            macros only, in libraries
+# tracing-subscriber: binaries only (global subscriber init)
+# ------------------------------------------------------------------------------
+tracing            = { version = "0.1", features = ["log"] }
+tracing-subscriber = { version = "0.3", features = [
+    "env-filter",
+    "fmt",
+    "json",
+] }
+
+# ------------------------------------------------------------------------------
+# HASH — FNV-1a for SessionId in the hot path
+# RULE: SessionInstanceIdentifier GUID string -> u64 FNV-1a ONCE when the
+# session is detected. Afterwards only SessionId (u64) in the hot path. NEVER String.
+# ------------------------------------------------------------------------------
+fnv = "1"
+
+# ------------------------------------------------------------------------------
+# AtomicF32 — VU meters and faders
+# ORDERING RULE (non-negotiable):
+#   Cross-thread write: Ordering::Release
+#   Cross-thread read:  Ordering::Acquire
+#   NEVER Ordering::Relaxed.
+# ------------------------------------------------------------------------------
+atomic_float = "0.1"
+
+# ------------------------------------------------------------------------------
+# GLOBAL HOTKEYS — RegisterHotKey Win32 (EAC/Fortnite compatible)
+# inputbot discarded: requires SetWindowsHookEx global hooks.
+# ------------------------------------------------------------------------------
+global-hotkey = "0.6"
+
+# ------------------------------------------------------------------------------
+# BUILD RESOURCES (in rm-ui [build-dependencies])
+# ------------------------------------------------------------------------------
+embed-resource = "2"
+
+# ------------------------------------------------------------------------------
+# BENCHMARKS ([dev-dependencies] only)
+# ------------------------------------------------------------------------------
+criterion = { version = "0.5", features = ["html_reports"] }
+
+# ------------------------------------------------------------------------------
+# TOKIO — ONLY feature "chat". NEVER touches the audio engine. Not in default.
+# ------------------------------------------------------------------------------
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "sync",
+    "io-util",
+    "fs",
+    "time",
+] }
+
+# ==============================================================================
+# COMPILATION PROFILES
+# ==============================================================================
+[profile.dev]
+opt-level       = 1
+debug           = true
+overflow-checks = true
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test]
+opt-level = 1
+debug     = true
+
+[profile.release]
+opt-level     = 3
+lto           = "thin"
+codegen-units = 1
+panic         = "abort"
+strip         = "none" # Keep symbols for crash.log; manual strip after archiving PDB.
+
+[profile.bench]
+inherits = "release"
+debug    = true

@@ -1,0 +1,33 @@
+// fader.slint — vertical linear fader, 0.0..=1.0 (shown as 0..100%).
+// Product 1 placeholder: displays the value; pointer interaction and the
+// callback wiring arrive in Step 9 of §10.
+
+export component Fader inherits Rectangle {
+    in-out property <float> value: 1.0;
+    in property <float> min-value: 0.0;
+    in property <float> max-value: 1.0;
+    in property <color> accent: #61afef;
+    in property <color> track: #181825;
+    in property <length> thumb-height: 14px;
+    callback changed(float);
+
+    width: 24px;
+    height: 120px;
+    background: track;
+    border-radius: 4px;
+
+    // Clamp is expressed with ternary expressions: Slint has no clamp().
+    property <float> normalized: root.max-value == root.min-value
+        ? 0.0
+        : ((min(root.value, root.max-value) - root.min-value) / (root.max-value - root.min-value));
+    property <length> thumb-y: (root.height - root.thumb-height) * (1.0 - root.normalized);
+
+    // The thumb: a raised handle showing the current position.
+    Rectangle {
+        width: parent.width;
+        height: root.thumb-height;
+        y: root.thumb-y;
+        background: root.accent;
+        border-radius: 4px;
+    }
+}
