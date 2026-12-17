@@ -105,7 +105,7 @@ Todas están justificadas y son reversibles en una línea:
 | **6** `rm-ipc` | Implementado (compilación Windows pendiente) | `types.rs` (§3.4), `error.rs` (§11.8), `server.rs`: `IpcServer` (hilo aceptador, `CreateNamedPipeW` + `ConnectNamedPipe`, framing JSON por línea, `bounded(64)` + `try_send`, respuesta con timeout de 2 s), `client::PipeClient` (`connect`, `request`, `ping`), `validate_command`/`clamp_volume`; 15 tests. |
 | **7** `rm-watchdog` | Implementado (compilación Windows pendiente) | `main.rs`: espera acotada al pipe (5 s), `probe_pipe` con `Ping`/`Pong`, al desconectarse restaura con COM directo `ISimpleAudioVolume::SetMasterVolume(1.0)` + `SetMute(false)` en el endpoint por defecto, con presupuesto de 2 s; 3 tests. |
 | **8** `rm-ui` bootstrap | Parcial | `main.rs` (tracing, `OnceLock<WindowsCapabilities>`, gating de `process-loopback`, `MainWindow`, `wire_callbacks`, timer de refresco 20 Hz, guardado al cerrar), `app.rs` (`AppState` + 6 tests de transiciones), `config_bridge.rs` (`effective_language`, 4 tests), `audio_bridge.rs` (`pending_channel_from_event`, 2 tests), `main.slint` + componentes + temas. |
-| **9** Canales/faders/VU/tray | Parcial | `rm-ui/ui/tray.slint` (`SystemTrayIcon` + menú Mostrar/Silenciar Monitor/Salir) instanciado en `main.rs` junto a la ventana; `rm-ui/src/hotkeys.rs` (`parse_hotkey`, `resolve_bindings`, `HotkeyManager::{new,poll,replace}` sobre `global-hotkey` 0.6) con polling en el timer de UI; `main.rs` arranca el `AudioEngine`, adjunta los atómicos de máster al `AppState` (`attach_engine`), drena hasta 16 `SessionEvent` por tick con `try_recv` y aplica `apply_session_event` (alta/baja de canales, aviso OBS); `audio_bridge::{mirror_fader,mirror_mute,is_visible}`. **Pendiente:** instanciar `ComSessionManager` en un hilo MTA y bombear su canal a la UI, arrastre de canales y porcentaje numérico del máster. |
+| **9** Canales/faders/VU/tray | Parcial | `rm-ui/ui/tray.slint` (`SystemTrayIcon` + menú Mostrar/Silenciar Monitor/Salir) instanciado en `main.rs` junto a la ventana; `rm-ui/src/hotkeys.rs` (`parse_hotkey`, `resolve_bindings`, `HotkeyManager::{new,poll,replace}` sobre `global-hotkey` 0.6) con polling en el timer de UI; `main.rs` arranca el `AudioEngine`, adjunta los atómicos de máster al `AppState` (`attach_engine`), drena hasta 16 `SessionEvent` por tick con `try_recv` y aplica `apply_session_event` (alta/baja de canales, aviso OBS); `audio_bridge::{mirror_fader,mirror_mute,is_visible}`. `session::SessionThread::spawn` (hilo #2, MTA, `ComSessionManager` + `ComApartment`) arrancado desde `main.rs`. **Pendiente:** arrastre de canales y porcentaje numérico del máster; captura por proceso (Product 2). |
 
 ### Notas de diseño de lo implementado
 
@@ -155,9 +155,9 @@ Todas están justificadas y son reversibles en una línea:
 1. En un host **Windows con Rust ≥ 1.95**: `cargo check --workspace --all-features`,
    corregir cualquier aviso de Clippy que no se haya podido ver aquí, generar
    `Cargo.lock` y commitearlo.
-2. **Paso 5 (cierre):** conectar `AudioEngine` con `RenderClient` (hilo #3,
-   MMCSS `"Audio"`, `RenderSource`) y `ComSessionManager` (hilo #2, MTA, canal
-   `bounded(64)` de `SessionEvent`).
-3. **Paso 9 (cierre):** `audio_bridge` consumiendo `SessionEvent` con
-   `try_recv`, arrastre de canales y porcentaje numérico del máster; captura
-   por proceso (`process-loopback`) con `HeapRb` SPSC en Product 2.
+2. **Paso 5 (cierre):** probar en Windows real la apertura del endpoint
+   (`RenderClient::open_default`), el arranque del hilo MTA y la recepción de
+   `SessionEvent` con sesiones reales (Spotify/Discord); ajustar si
+   `WAVEFORMATEX` debe ser `WAVEFORMATEXTENSIBLE`.
+3. **Paso 9 (cierre):** arrastre de canales y porcentaje numérico del máster;
+   captura por proceso (`process-loopback`) con `HeapRb` SPSC en Product 2.

@@ -12,6 +12,7 @@
 //! `unsafe` is authorised in this file only for COM pointer unwrapping (§11.9);
 //! every block carries a `// SAFETY:` comment.
 
+use crate::error::AudioError;
 use crate::types::{BusKind, ChannelState, SessionEvent, SessionGuid, SessionId};
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
@@ -180,6 +181,130 @@ pub fn appeared_event(descriptor: &SessionDescriptor) -> SessionEvent {
 #[must_use]
 pub fn is_obs_executable(exe_path: &str) -> bool {
     crate::process::file_name_of(exe_path).eq_ignore_ascii_case("obs64.exe")
+}
+
+// ==============================================================================
+// SESSION THREAD (thread #2 of §0.5)
+// ==============================================================================
+
+/// How often the session thread wakes to check its stop flag, in milliseconds.
+pub const SESSION_THREAD_TICK_MS: u64 = 100;
+
+/// Handle to the COM/MTA session thread.
+///
+/// Dropping the handle asks the thread to stop and joins it, which drops the
+/// [`ComSessionManager`] (and so calls `UnregisterSessionNotification`) on the
+/// same thread that registered it.
+pub struct SessionThread {
+    /// Stop flag: 0 = run, 1 = stop. Written with `Release`, read with `Acquire`.
+    stop: Arc<std::sync::atomic::AtomicU32>,
+    /// Join handle of the session thread.
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for SessionThread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionThread")
+            .field("running", &(self.stop.load(std::sync::atomic::Ordering::Acquire) == 0))
+            .finish()
+    }
+}
+
+impl SessionThread {
+    /// Spawns the COM/MTA session thread (thread #2 of §0.5).
+    ///
+    /// On Windows the thread initializes COM in the multithreaded apartment,
+    /// creates a [`ComSessionManager`] on the default render endpoint and idles
+    /// until dropped. On non-Windows hosts the thread does nothing, so the
+    /// crate still builds for lint jobs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::Unexpected`] when the thread cannot be spawned.
+    pub fn spawn(
+        events: Sender<SessionEvent>,
+        registry: Arc<SessionRegistry>,
+    ) -> Result<Self, AudioError> {
+        let stop = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let stop_for_thread = Arc::clone(&stop);
+
+        let handle = std::thread::Builder::new()
+            .name("rm-audio-session".to_owned())
+            .spawn(move || session_thread_main(events, registry, stop_for_thread))
+            .map_err(|source| AudioError::Unexpected(format!("session thread spawn: {source}")))?;
+
+        Ok(Self {
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    /// Returns `true` while the session thread is running.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Acquire) == 0
+    }
+
+    /// Signals the thread to stop and waits for it to finish.
+    pub fn stop(mut self) {
+        self.stop
+            .store(1, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SessionThread {
+    fn drop(&mut self) {
+        self.stop
+            .store(1, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Body of the COM/MTA session thread.
+fn session_thread_main(
+    events: Sender<SessionEvent>,
+    registry: Arc<SessionRegistry>,
+    stop: Arc<std::sync::atomic::AtomicU32>,
+) {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering;
+
+        let apartment = match ComApartment::init_mta() {
+            Ok(apartment) => apartment,
+            Err(error) => {
+                tracing::error!(%error, "COM/MTA initialization failed; session discovery disabled");
+                return;
+            }
+        };
+
+        let manager = match ComSessionManager::new(events.clone(), Arc::clone(&registry)) {
+            Ok(manager) => Some(manager),
+            Err(error) => {
+                tracing::error!(%error, "session manager unavailable; session discovery disabled");
+                None
+            }
+        };
+
+        while stop.load(Ordering::Acquire) == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(SESSION_THREAD_TICK_MS));
+        }
+
+        // Drop the manager before the apartment guard: unregistration must
+        // happen while COM is still initialized on this thread.
+        drop(manager);
+        drop(apartment);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (&events, &registry, &stop);
+        tracing::debug!("session thread is a no-op on non-Windows hosts");
+    }
 }
 
 // ==============================================================================
@@ -572,6 +697,23 @@ mod tests {
     #[test]
     fn channel_capacity_matches_the_specification() {
         assert_eq!(SESSION_EVENT_CHANNEL_CAPACITY, 64);
+    }
+
+    #[test]
+    fn session_thread_spawns_and_stops() {
+        let (tx, _rx) = bounded(4);
+        let registry = std::sync::Arc::new(SessionRegistry::new());
+        let thread = super::SessionThread::spawn(tx, registry).expect("spawn session thread");
+        assert!(thread.is_running());
+        thread.stop();
+    }
+
+    #[test]
+    fn session_thread_stops_on_drop() {
+        let (tx, _rx) = bounded(4);
+        let registry = std::sync::Arc::new(SessionRegistry::new());
+        let thread = super::SessionThread::spawn(tx, registry).expect("spawn session thread");
+        drop(thread);
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub use types::{
 
 mod engine;
 mod process;
-mod session;
+pub mod session;
 mod system;
 mod watchdog;
 mod wasapi;

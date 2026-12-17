@@ -121,7 +121,21 @@ fn main() -> anyhow::Result<()> {
     // thread will emit on the sender; the UI drains the receiver on its timer.
     let (session_tx, session_rx) =
         crossbeam_channel::bounded(rm_audio::session::SESSION_EVENT_CHANNEL_CAPACITY);
-    engine.set_session_event_sender(session_tx);
+    engine.set_session_event_sender(session_tx.clone());
+
+    // Thread #2 of §0.5: COM/MTA session discovery on the default render
+    // endpoint. Session discovery is degradable: when the thread cannot start
+    // the mixer stays usable with the profile's channels only.
+    let session_thread = match rm_audio::session::SessionThread::spawn(
+        session_tx,
+        engine.registry(),
+    ) {
+        Ok(thread) => Some(thread),
+        Err(error) => {
+            tracing::warn!(%error, "session discovery thread unavailable");
+            None
+        }
+    };
 
     {
         let mut state_guard = state.lock();
@@ -292,6 +306,9 @@ fn main() -> anyhow::Result<()> {
     drop(hotkey_timer);
     drop(refresh_timer);
     drop(tray);
+    if let Some(thread) = session_thread {
+        thread.stop();
+    }
     engine.stop();
     Ok(())
 }
