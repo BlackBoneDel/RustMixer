@@ -960,6 +960,57 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_channel_is_not_counted_as_mixed() {
+        let registry = SessionRegistry::new();
+        let desc = SessionDescriptor::from_com("guid-silent", 13, "Quiet", "");
+        let state = registry.insert(&desc, BusKind::Monitor);
+        let (tx, rx) = capture_ring(2_048);
+        let mut proc = ChannelProcessor::new(&state, Some(rx), 480).expect("proc");
+
+        // Nothing was pushed: the ring yields silence, so the channel has no
+        // signal to contribute and mix_into must report "nothing mixed".
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        let mut monitor_out = vec![0.0_f32; 2 * 480];
+        let mut stream_out = vec![0.0_f32; 2 * 480];
+        assert!(!proc.mix_into(&state, 480, &mut monitor_out, &mut stream_out));
+        assert!(monitor_out.iter().all(|s| *s == 0.0));
+
+        // A real signal is mixed and reported.
+        tx.push_interleaved(&vec![0.3_f32; 2 * 480]);
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        assert!(proc.mix_into(&state, 480, &mut monitor_out, &mut stream_out));
+        assert!(monitor_out[2 * 479].abs() > 0.2);
+    }
+
+    #[test]
+    fn oversized_blocks_are_refused_without_touching_the_scratch() {
+        let registry = SessionRegistry::new();
+        let desc = SessionDescriptor::from_com("guid-oversize", 14, "Big", "");
+        let state = registry.insert(&desc, BusKind::Monitor);
+        let (tx, rx) = capture_ring(2_048);
+        // Scratch holds 16 frames; asking for 480 must be refused without
+        // indexing past the buffer, and without consuming the ring.
+        let mut proc = ChannelProcessor::new(&state, Some(rx), 16).expect("proc");
+        tx.push_interleaved(&vec![0.5_f32; 2 * 16]);
+        let _ = proc.pull_input(480);
+        assert!(
+            proc.contribution(16).iter().all(|s| *s == 0.0),
+            "an oversized pull must not write into the scratch buffer"
+        );
+        // The 16 frames are still in the ring, so a valid pull picks them up.
+        let _ = proc.pull_input(16);
+        proc.process(&state, 16, false);
+        assert!(proc.contribution(16)[2 * 15].abs() > 0.4);
+        let mut monitor_out = vec![0.0_f32; 2 * 16];
+        let mut stream_out = vec![0.0_f32; 2 * 16];
+        assert!(proc.mix_into(&state, 16, &mut monitor_out, &mut stream_out));
+        // Asking mix_into for more frames than the scratch holds is refused too.
+        assert!(!proc.mix_into(&state, 480, &mut monitor_out, &mut stream_out));
+    }
+
+    #[test]
     fn stream_block_queue_holds_eight_blocks() {
         assert_eq!(STREAM_BLOCK_QUEUE_DEPTH, 8);
         let queue = StreamBlockQueue::new();

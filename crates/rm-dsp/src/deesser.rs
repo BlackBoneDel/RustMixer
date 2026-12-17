@@ -290,6 +290,23 @@ mod tests {
     }
 
     #[test]
+    fn heavy_sibilance_approaches_the_full_reduction() {
+        // A full-scale 7 kHz tone far above the -12 dB threshold: the detector
+        // saturates and the stage must approach MAX_REDUCTION_DB (12 dB), not
+        // merely a token attenuation half that deep.
+        let mut cfg = DspConfig::default();
+        cfg.deesser_enabled = true;
+        let mut deesser = DeEsser::from_config(&cfg, SR).expect("de-esser");
+        let mut input = sine(7_000.0, 9_600, 1.0);
+        deesser.process_interleaved(&mut input);
+        let gain = deesser.current_gain_db();
+        assert!(
+            gain < -(super::MAX_REDUCTION_DB * 0.8),
+            "sibilant reduction only {gain} dB of max -{}", super::MAX_REDUCTION_DB
+        );
+    }
+
+    #[test]
     fn low_frequencies_pass_untouched() {
         let mut cfg = DspConfig::default();
         cfg.deesser_enabled = true;

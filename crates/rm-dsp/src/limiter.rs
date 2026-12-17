@@ -218,6 +218,22 @@ mod tests {
     }
 
     #[test]
+    fn a_single_loud_frame_is_clamped_by_instant_attack() {
+        // One frame at full scale: the limiter must clamp it on the very same
+        // frame, not release/attack over later frames.
+        let mut limiter = Limiter::new(SR).expect("limiter");
+        let mut prime = stereo(480, 0.0);
+        limiter.process_interleaved(&mut prime);
+        assert_eq!(limiter.current_gain(), 1.0);
+
+        let mut buffer = stereo(1, 1.0);
+        limiter.process_interleaved(&mut buffer);
+        let ceiling = limiter.ceiling_linear();
+        assert!(buffer[0].abs() <= ceiling + 1e-6, "first frame {} above {ceiling}", buffer[0]);
+        assert!((limiter.current_gain() - ceiling).abs() < 1e-4);
+    }
+
+    #[test]
     fn disabled_limiter_is_a_no_op() {
         let cfg = DspConfig::default();
         let mut limiter = Limiter::from_config(&cfg, SR).expect("limiter");

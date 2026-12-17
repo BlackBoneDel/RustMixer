@@ -26,7 +26,7 @@ the shipped product.
 ```bash
 tools/linux-verify/bootstrap.sh          # toolchain -> /tmp/rustenv2, vendor -> /tmp/verify-vendor
 tools/linux-verify/run-tests.sh          # build + run all unit tests
-python3 tools/linux-verify/mutate.py     # mutation testing (30 mutants)
+python3 tools/linux-verify/mutate.py     # mutation testing (45 mutants)
 ```
 
 All three take an optional toolchain/vendor directory argument, and
@@ -46,15 +46,15 @@ same `#[cfg(test)]` modules that ship in the source tree:
 
 | Package | Source | Tests |
 | --- | --- | --- |
-| `rm-dsp` | `crates/rm-dsp/src` | 59 |
-| `rm-audio` | `crates/rm-audio/src` | 68 |
+| `rm-dsp` | `crates/rm-dsp/src` | 63 |
+| `rm-audio` | `crates/rm-audio/src` | 70 |
 | `rm-config` | `crates/rm-config/src` | 32 |
 | `rm-ipc` | `crates/rm-ipc/src` | 18 |
 | `rm-chat` | `crates/rm-chat/src` | 2 |
 | `rm-watchdog` | `crates/rm-watchdog/src/main.rs` | 3 |
 | `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `config_bridge`, `hotkeys`) | 25 (also with `--features ipc-api`) |
 
-207 test cases in total on the last run.
+208 test cases in total on the last run. 45 mutants, 45 killed.
 
 ## Limits and caveats
 
@@ -80,4 +80,11 @@ same `#[cfg(test)]` modules that ship in the source tree:
   rewrites.
 - **Mutation testing measures the harness, not coverage.** A `KILLED` mutant
   proves an assertion notices that change; it says nothing about Windows-only
-  paths or about code with no mutant in `mutate.py`.
+  paths or about code with no mutant in `mutate.py`. The mutant list covers
+  the DSP stages (constants and processing), the mixer/ring, `rm-config`
+  profile and backup rules, the IPC protocol limits, the watchdog budget and
+  the UI state helpers; it does not cover the Slint UI, the Windows-only
+  render/capture paths or `rm-chat` beyond its feature flag.
+- **A `MISS` line means the harness drifted from the source.** `mutate.py`
+  requires each `old` snippet to occur exactly once; if a refactor changes the
+  code, update the mutant rather than silencing it.

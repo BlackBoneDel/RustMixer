@@ -77,11 +77,15 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **207 tests unitarios** (rm-dsp 59,
-   rm-audio 68, rm-config 32, rm-ipc 18, rm-chat 2, rm-watchdog 3, rm-ui 25;
-   rm-ui también bajo `--features ipc-api`) y **30/30 mutantes muertos** en
+   `atomic_float`). Cobertura actual: **208 tests unitarios** (rm-dsp 63,
+   rm-audio 70, rm-config 32, rm-ipc 18, rm-chat 2, rm-watchdog 3, rm-ui 25;
+   rm-ui también bajo `--features ipc-api`) y **45/45 mutantes muertos** en
    `mutate.py` (constantes de spec, clamps, signos, comparaciones de frontera,
-   ofuscaciones de formato/validación). No hay `clippy`, `rustfmt`, ni
+   ofuscaciones de formato/validación, y una segunda ola conductual sobre el
+   propio procesado: techo del limitador, umbral de puerta, pendiente y rodilla
+   del compresor, histéresis de ducking, profundidad del de-esser, orden de la
+   cadena DSP, enrutado/silencio/mute del mezclador, anillo SPSC y retención de
+   clip). No hay `clippy`, `rustfmt`, ni
    compilación para target Windows/MSVC, ni `slint`/`windows` reales
    compilados: las ramas `#[cfg(windows)]` y el código `.slint` se revisaron a
    mano contra las firmas documentadas de windows-rs 0.62.2 y Slint 1.19.1.
@@ -165,7 +169,7 @@ Todas están justificadas y son reversibles en una línea:
     manifests de `serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
     `indexmap`, `winnow`, `crossbeam-*`, etc. para usar rutas locales y
     eliminar herencia de workspace/`[lints]`), `bootstrap.sh`, `run-tests.sh`
-    y `mutate.py` (30 mutantes, informe JSON en
+    y `mutate.py` (45 mutantes, informe JSON en
     `tools/linux-verify/mutants-report.json`, ignorado por git). No es miembro
     del workspace principal y no entra en el producto.
 14. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta

@@ -268,6 +268,36 @@ mod tests {
     }
 
     #[test]
+    fn compressor_is_applied_before_the_limiter() {
+        // 12 dB of gain on a 0.9 sine leaves the gain stage at ~3.6, far above
+        // the -6 dBFS ceiling. The compressor (4:1, -18 dB threshold) only
+        // brings it down to about -6 dB; whether the limiter runs after the
+        // compressor decides the final peak. If the limiter ran first, the
+        // compressor would then scale the already-limited signal and the
+        // output would sit well below the ceiling.
+        // 12 dB on a 0.9 sine -> 11.1 dBFS; 4:1 over -18 dB -> -10.8 dBFS
+        // (0.29 linear). A -12 dBFS ceiling (0.251 linear) then trims the
+        // output to the ceiling. With the limiter first the chain would
+        // clamp 3.58 to 0.251 and the compressor would then take another
+        // 4.5 dB off it, landing near 0.15 instead.
+        let mut cfg = DspConfig::default();
+        cfg.gain_db = 12.0;
+        cfg.comp_enabled = true;
+        cfg.limiter_enabled = true;
+        cfg.limiter_ceiling_db = -12.0;
+        let mut chain = DspChain::from_config(&cfg, SR).expect("chain");
+        let mut buffer = sine(440.0, 4_800, 0.9);
+        chain.process_interleaved(&mut buffer, false);
+        let ceiling = 10.0_f32.powf(-12.0 / 20.0);
+        let peak = buffer.iter().fold(0.0_f32, |acc, s| acc.max(s.abs()));
+        assert!(peak <= ceiling + 1e-3, "peak {peak} above ceiling {ceiling}");
+        assert!(
+            peak > ceiling * 0.9,
+            "peak {peak} far below ceiling {ceiling}; the compressor ran after the limiter"
+        );
+    }
+
+    #[test]
     fn all_stages_can_be_enabled_together_without_nan_or_inf() {
         let mut cfg = DspConfig::default();
         cfg.gain_db = 3.0;

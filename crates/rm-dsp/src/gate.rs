@@ -237,6 +237,29 @@ mod tests {
     }
 
     #[test]
+    fn a_signal_just_over_threshold_opens_the_gate() {
+        // Threshold -40 dBFS is 0.01 linear; 0.011 is only 0.83 dB above it.
+        let mut cfg = DspConfig::default();
+        cfg.gate_enabled = true;
+        cfg.gate_threshold_db = -40.0;
+        let mut gate = Gate::from_config(&cfg, SR).expect("gate");
+        let mut buffer = vec![0.011_f32; 2 * 480];
+        gate.process_interleaved(&mut buffer);
+        assert!(
+            gate.current_gain() > 0.9,
+            "signal just above threshold did not open the gate: {}",
+            gate.current_gain()
+        );
+
+        // The same -40 dBFS threshold keeps the gate shut for 0.009 (-40.9 dBFS).
+        let mut closed = Gate::from_config(&cfg, SR).expect("gate");
+        let mut low = vec![0.009_f32; 2 * 480];
+        closed.process_interleaved(&mut low);
+        assert_eq!(closed.current_gain(), 0.0);
+        assert!(low.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
     fn silence_closes_the_gate_after_hold() {
         let mut gate = Gate::new(SR).expect("gate");
         // Open the gate first with a loud burst, then feed a quiet signal for
