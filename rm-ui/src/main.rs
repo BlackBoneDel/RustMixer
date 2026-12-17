@@ -64,6 +64,7 @@ mod ui {
 mod app;
 mod audio_bridge;
 mod config_bridge;
+mod dsp_editor;
 mod hotkeys;
 
 use crate::app::ChannelsRefresh;
@@ -149,6 +150,10 @@ fn main() -> anyhow::Result<()> {
         );
         state_guard.attach_registry(engine.registry());
         state_guard.attach_meters(engine.master_meters());
+        let dsp_engine = Arc::clone(&engine);
+        state_guard.attach_dsp_sink(app::DspSink::new(move |id, config| {
+            dsp_engine.set_channel_dsp_config(id, config);
+        }));
     }
 
     // Starting the render loop is degradable (§9.2): a missing endpoint is
@@ -236,6 +241,13 @@ fn main() -> anyhow::Result<()> {
                         engine_for_timer.set_channel_dsp_config(*id, profile.dsp);
                         synced_dsp.lock().insert(*id);
                     }
+                    // A brand-new session starts from its saved DSP chain (the
+                    // editor's map is authoritative once the user edits it).
+                    if let rm_audio::types::SessionEvent::Appeared { id, guid, .. } = &event {
+                        let saved = state.dsp_config_for_guid(&guid.0);
+                        engine_for_timer.set_channel_dsp_config(*id, saved);
+                        synced_dsp.lock().insert(*id);
+                    }
                     if state.apply_session_event(&event) {
                         refresh_channels = true;
                         channels_dirty.lock().mark_dirty();
@@ -263,8 +275,15 @@ fn main() -> anyhow::Result<()> {
                     .filter(|id| !synced_dsp.lock().contains(id))
                     .collect();
                 for id in fresh_ids {
-                    engine_for_timer
-                        .set_channel_dsp_config(id, rm_dsp::types::DspConfig::default());
+                    let saved = state
+                        .channels
+                        .iter()
+                        .find(|channel| channel.session_id == Some(id))
+                        .and_then(|channel| channel.session_guid.as_deref())
+                        .map_or_else(rm_dsp::types::DspConfig::default, |guid| {
+                            state.dsp_config_for_guid(guid)
+                        });
+                    engine_for_timer.set_channel_dsp_config(id, saved);
                     synced_dsp.lock().insert(id);
                 }
                 #[cfg(feature = "ipc-api")]
@@ -705,5 +724,91 @@ mod ipc_tests {
             handle_ipc_request(&mut state, missing),
             IpcResponse::Error { .. }
         ));
+    }
+}
+
+#[cfg(test)]
+// Test code relaxes the production lint policy for readability (§6.2 allows
+// local `#[allow]` with a justification).
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::missing_docs_in_private_items,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+mod ui_tests {
+    use crate::app::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
+    use crate::ui::MainWindow;
+    use parking_lot::Mutex;
+    use rm_config::types::{ChannelProfile, RustMixerPaths, SessionGuid};
+    use std::sync::Arc;
+
+    fn temp_state(tag: &str) -> AppState {
+        let root = std::env::temp_dir().join(format!(
+            "rm-ui-wire-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("temp root");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let profile = ChannelProfile::for_session(SessionGuid("g-1".to_owned()));
+        let mut channel = ChannelViewModel::from_profile(&profile, "Spotify");
+        channel.session_guid = Some("g-1".to_owned());
+        state.channels.push(channel);
+        state.profile.channels.insert("g-1".to_owned(), profile);
+        state
+    }
+
+    #[test]
+    fn dsp_panel_callbacks_drive_the_editor_through_the_window() {
+        let state = Arc::new(Mutex::new(temp_state("dsp")));
+        let ui = MainWindow::new().expect("window");
+        crate::app::wire_callbacks(&ui, Arc::clone(&state));
+
+        ui.invoke_channel_dsp_requested(0);
+        assert!(ui.get_dsp_active());
+        assert_eq!(ui.get_dsp_channel_name().as_str(), "Spotify");
+
+        ui.invoke_dsp_stage_toggled("gate", true);
+        ui.invoke_dsp_param_changed("gate_threshold_db", -40.0);
+        ui.invoke_dsp_eq_band_changed(2, "freq_hz", 1500.0);
+        {
+            let state = state.lock();
+            let draft = state.dsp_editor().expect("editor").draft();
+            assert!(draft.gate_enabled);
+            assert!((draft.gate_threshold_db + 40.0).abs() < 1e-6);
+            assert!((draft.eq_bands[2].freq_hz - 1500.0).abs() < 1e-6);
+        }
+        let model = ui.get_dsp().expect("dsp model");
+        assert!(model.dirty);
+
+        ui.invoke_dsp_reset_requested();
+        assert!(!ui.get_dsp().expect("dsp model").dirty);
+
+        ui.invoke_dsp_stage_toggled("limiter", true);
+        ui.invoke_dsp_commit_requested();
+        assert!(!ui.get_dsp_active());
+        {
+            let state = state.lock();
+            assert!(state.profile.channels["g-1"].dsp.limiter_enabled);
+            assert!(state.dsp_editor().is_none());
+            assert_eq!(state.status_text, "DSP applied");
+        }
+        assert_eq!(ui.get_status_text().as_str(), "DSP applied");
+
+        ui.invoke_channel_dsp_requested(0);
+        assert!(ui.get_dsp_active());
+        ui.invoke_dsp_closed();
+        assert!(!ui.get_dsp_active());
+        assert!(state.lock().dsp_editor().is_none());
+
+        // An out-of-range channel index is ignored.
+        ui.invoke_channel_dsp_requested(7);
+        assert!(!ui.get_dsp_active());
     }
 }

@@ -9,7 +9,10 @@
 //! The audio bridge (`audio_bridge`) and the profile bridge (`config_bridge`)
 //! feed this state in the next steps (§10 Steps 8-9).
 
-use crate::ui::{ChannelModel, MainWindow};
+use crate::dsp_editor::{DspEditor, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB};
+use crate::ui::{
+    ChannelModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel,
+};
 use anyhow::Context;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -77,6 +80,33 @@ impl ChannelViewModel {
             has_error: false,
             bus: profile.bus,
         }
+    }
+}
+
+/// Engine-side setter that receives a committed DSP configuration for one
+/// session (`AudioEngine::set_channel_dsp_config`).
+///
+/// Wrapped in a newtype so [`AppState`] can keep deriving [`Debug`].
+#[derive(Clone)]
+pub struct DspSink(Arc<dyn Fn(rm_audio::types::SessionId, rm_dsp::types::DspConfig) + Send + Sync>);
+
+impl std::fmt::Debug for DspSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DspSink")
+    }
+}
+
+impl DspSink {
+    /// Wraps a closure that forwards the configuration to the audio engine.
+    pub fn new(
+        sink: impl Fn(rm_audio::types::SessionId, rm_dsp::types::DspConfig) + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(sink))
+    }
+
+    /// Publishes `config` for `id`.
+    pub fn publish(&self, id: rm_audio::types::SessionId, config: rm_dsp::types::DspConfig) {
+        (self.0)(id, config);
     }
 }
 
@@ -155,6 +185,17 @@ pub struct AppState {
     live_registry: Option<Arc<rm_audio::session::SessionRegistry>>,
     /// Engine's shared master meters (`Some` once attached).
     live_meters: Option<Arc<rm_audio::MasterMeters>>,
+    /// Per-channel DSP configuration keyed by session GUID, shared with the
+    /// profile entries. Every channel in the editor reads and writes here, so
+    /// a session that appears later inherits the saved DSP chain.
+    dsp_configs: std::collections::HashMap<String, rm_dsp::types::DspConfig>,
+    /// Draft currently open in the DSP editor panel (`None` when closed).
+    dsp_editor: Option<DspEditor>,
+    /// Last validation error shown in the DSP panel (empty when none).
+    dsp_error: String,
+    /// Engine setter used to publish committed DSP configurations (`Some`
+    /// once the engine is attached).
+    live_dsp_sink: Option<DspSink>,
 }
 
 impl AppState {
@@ -190,6 +231,7 @@ impl AppState {
             .into_iter()
             .map(|channel| ChannelViewModel::from_profile(channel, "Unknown"))
             .collect();
+        let dsp_configs = dsp_map_from_profile(&profile);
 
         Ok(Self {
             paths,
@@ -211,6 +253,10 @@ impl AppState {
             shared_master_stream_muted: None,
             live_registry: None,
             live_meters: None,
+            dsp_configs,
+            dsp_editor: None,
+            dsp_error: String::new(),
+            live_dsp_sink: None,
         })
     }
 
@@ -408,6 +454,241 @@ impl AppState {
             .collect()
     }
 
+    // ======================================================================
+    // PRODUCT 3 — DSP EDITOR
+    // ======================================================================
+
+    /// Attaches the engine's DSP configuration setter so committed edits reach
+    /// the audio thread through `AudioEngine::set_channel_dsp_config`.
+    pub fn attach_dsp_sink(&mut self, sink: DspSink) {
+        self.live_dsp_sink = Some(sink);
+    }
+
+    /// Returns the DSP configuration of the channel at `index`.
+    ///
+    /// Channels that were never edited carry [`rm_dsp::types::DspConfig::default()`].
+    #[must_use]
+    pub fn channel_dsp_config(&self, index: usize) -> Option<rm_dsp::types::DspConfig> {
+        let guid = self.channels.get(index)?.session_guid.as_deref()?;
+        Some(
+            self.dsp_configs
+                .get(guid)
+                .copied()
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Returns the saved DSP chain for the session identified by `guid`
+    /// (`DspConfig::default()` for channels that were never edited).
+    #[must_use]
+    pub fn dsp_config_for_guid(&self, guid: &str) -> rm_dsp::types::DspConfig {
+        self.dsp_configs.get(guid).copied().unwrap_or_default()
+    }
+
+    /// Opens the DSP editor for the channel at `index`.
+    ///
+    /// Returns `false` when `index` is out of range. Re-opening with unsaved
+    /// edits discards them (the panel is modal: opening a channel replaces the
+    /// previous draft).
+    pub fn open_dsp_editor(&mut self, index: usize) -> bool {
+        let Some(config) = self.channel_dsp_config(index) else {
+            return false;
+        };
+        self.dsp_editor = Some(DspEditor::new(index, config));
+        self.dsp_error.clear();
+        true
+    }
+
+    /// Closes the DSP editor, discarding unsaved edits.
+    pub fn close_dsp_editor(&mut self) {
+        self.dsp_editor = None;
+        self.dsp_error.clear();
+    }
+
+    /// Returns the open DSP editor, if any.
+    #[must_use]
+    pub fn dsp_editor(&self) -> Option<&DspEditor> {
+        self.dsp_editor.as_ref()
+    }
+
+    /// Returns the last validation error shown in the DSP panel.
+    #[must_use]
+    pub fn dsp_error(&self) -> &str {
+        &self.dsp_error
+    }
+
+    /// Toggles a DSP stage in the open editor.
+    ///
+    /// Returns `false` when the editor is closed, the stage name is unknown or
+    /// the stage toggle is not applicable.
+    pub fn dsp_toggle_stage(&mut self, stage: &str, enabled: bool) -> bool {
+        let Some(editor) = self.dsp_editor.as_mut() else {
+            return false;
+        };
+        match editor.set_stage_enabled(stage, enabled) {
+            Ok(()) => {
+                self.dsp_error.clear();
+                true
+            }
+            Err(error) => {
+                self.dsp_error = error.to_string();
+                false
+            }
+        }
+    }
+
+    /// Sets one numeric DSP parameter in the open editor.
+    ///
+    /// The value is clamped to the stage range; NaN, infinite values and
+    /// unknown names are rejected.
+    pub fn dsp_set_param(&mut self, param: &str, value: f32) -> bool {
+        let Some(editor) = self.dsp_editor.as_mut() else {
+            return false;
+        };
+        match editor.set_param(param, value) {
+            Ok(()) => {
+                self.dsp_error.clear();
+                true
+            }
+            Err(error) => {
+                self.dsp_error = error.to_string();
+                false
+            }
+        }
+    }
+
+    /// Edits one field of an EQ band in the open editor.
+    pub fn dsp_set_eq_band(&mut self, band: usize, field: &str, value: f32) -> bool {
+        let Some(editor) = self.dsp_editor.as_mut() else {
+            return false;
+        };
+        match editor.set_eq_band(band, field, value) {
+            Ok(()) => {
+                self.dsp_error.clear();
+                true
+            }
+            Err(error) => {
+                self.dsp_error = error.to_string();
+                false
+            }
+        }
+    }
+
+    /// Discards the edits of the open editor (restores the baseline).
+    pub fn dsp_reset(&mut self) -> bool {
+        let Some(editor) = self.dsp_editor.as_mut() else {
+            return false;
+        };
+        editor.reset();
+        self.dsp_error.clear();
+        true
+    }
+
+    /// Validates the open draft, stores it in the profile entry, publishes it
+    /// to the engine (when attached) and closes the panel.
+    ///
+    /// Returns `false` (leaving the editor open and the previous configuration
+    /// untouched) when the editor is closed or `rm-dsp` rejects the draft.
+    pub fn dsp_commit(&mut self) -> bool {
+        let Some(editor) = self.dsp_editor.as_ref() else {
+            return false;
+        };
+        let sample_rate = rm_audio::types::SAMPLE_RATE_HZ;
+        let validated = match editor.validated(sample_rate) {
+            Ok(config) => *config,
+            Err(error) => {
+                self.dsp_error = error.to_string();
+                return false;
+            }
+        };
+        let index = editor.channel_index();
+        let Some(channel) = self.channels.get(index) else {
+            self.dsp_error = "channel no longer exists".to_owned();
+            return false;
+        };
+        let guid = channel.session_guid.clone();
+        let session_id = channel.session_id;
+        if let Some(guid) = guid {
+            self.dsp_configs.insert(guid.clone(), validated);
+            if let Some(profile) = self.profile.channels.get_mut(&guid) {
+                profile.dsp = validated;
+            }
+        }
+        if let (Some(id), Some(sink)) = (session_id, &self.live_dsp_sink) {
+            sink.publish(id, validated);
+        }
+        if let Some(editor) = self.dsp_editor.as_mut() {
+            editor.mark_committed();
+        }
+        self.dsp_editor = None;
+        self.dsp_error.clear();
+        self.status_text = "DSP applied".to_owned();
+        true
+    }
+
+    /// Builds the Slint view-model of the open DSP editor.
+    ///
+    /// Returns the default (empty) model when the editor is closed.
+    #[must_use]
+    pub fn dsp_model(&self) -> DspModel {
+        let Some(editor) = &self.dsp_editor else {
+            return DspModel::default();
+        };
+        let draft = editor.draft();
+        let stages = vec![
+            stage_model("gain", "Gain", editor.stage_enabled("gain")),
+            stage_model("gate", "Gate", draft.gate_enabled),
+            stage_model("deesser", "De-esser", draft.deesser_enabled),
+            stage_model("eq", "EQ", draft.eq_enabled),
+            stage_model("compressor", "Compressor", draft.comp_enabled),
+            stage_model("limiter", "Limiter", draft.limiter_enabled),
+        ];
+        let sliders = vec![
+            slider_model("gain_db", "Gain (dB)", draft.gain_db, EDITOR_MIN_GAIN_DB, EDITOR_MAX_GAIN_DB, "dB"),
+            slider_model("gate_threshold_db", "Gate thresh", draft.gate_threshold_db, -96.0, 0.0, "dB"),
+            slider_model("comp_threshold_db", "Comp thresh", draft.comp_threshold_db, -96.0, 0.0, "dB"),
+            slider_model("comp_ratio", "Comp ratio", draft.comp_ratio, 1.0, 100.0, ":1"),
+            slider_model("limiter_ceiling_db", "Limiter ceil", draft.limiter_ceiling_db, -60.0, 0.0, "dB"),
+            slider_model("ducking_reduction_db", "Ducking red", draft.ducking_reduction_db, -60.0, 0.0, "dB"),
+        ];
+        let eq_bands = draft
+            .eq_bands
+            .iter()
+            .enumerate()
+            .map(|(index, band)| EqBandModel {
+                label: format!("Band {}", index + 1).as_str().into(),
+                freq: band.freq_hz,
+                freq_text: format!("{:.0} Hz", band.freq_hz).as_str().into(),
+                gain: band.gain_db,
+                gain_text: format!("{:+.1} dB", band.gain_db).as_str().into(),
+                enabled: band.enabled,
+            })
+            .collect();
+        DspModel {
+            dirty: editor.is_dirty(),
+            error_text: self.dsp_error.as_str().into(),
+            stages: slint::ModelRc::new(slint::VecModel::from(stages)),
+            sliders: slint::ModelRc::new(slint::VecModel::from(sliders)),
+            eq_bands: slint::ModelRc::new(slint::VecModel::from(eq_bands)),
+        }
+    }
+
+    /// Publishes the DSP panel state to the window (`set_dsp_*` properties).
+    pub fn refresh_dsp_panel(&self, ui: &MainWindow) {
+        let Some(editor) = &self.dsp_editor else {
+            ui.set_dsp_active(false);
+            ui.set_dsp_channel_name("".into());
+            return;
+        };
+        let name = self
+            .channels
+            .get(editor.channel_index())
+            .map_or_else(String::new, |channel| channel.name.clone());
+        ui.set_dsp_active(true);
+        ui.set_dsp_channel_name(name.as_str().into());
+        ui.set_dsp(self.dsp_model());
+    }
+
     /// Persists the active profile under a new name and switches to it.
     ///
     /// The previous profile file is left untouched; the in-memory profile is
@@ -451,6 +732,9 @@ impl AppState {
             .into_iter()
             .map(|channel| ChannelViewModel::from_profile(channel, "Unknown"))
             .collect();
+        self.dsp_configs = dsp_map_from_profile(&loaded);
+        self.dsp_editor = None;
+        self.dsp_error.clear();
         self.profile = loaded;
         Ok(())
     }
@@ -535,6 +819,9 @@ impl AppState {
         channel.muted = profile.muted;
         channel.bus = profile.bus;
         channel.pending = false;
+        if let Some(guid) = &channel.session_guid {
+            self.dsp_configs.insert(guid.clone(), profile.dsp);
+        }
         true
     }
 
@@ -614,12 +901,15 @@ impl AppState {
                     bus: BusKind::Monitor,
                 });
                 let key = guid.0.clone();
-                let entry = self.profile.channels.entry(key).or_insert_with(|| {
+                let entry = self.profile.channels.entry(key.clone()).or_insert_with(|| {
                     let mut profile = ChannelProfile::for_session(guid.clone());
                     profile.custom_name = Some(display_name.clone());
                     profile
                 });
                 entry.bus = BusKind::Monitor;
+                self.dsp_configs
+                    .entry(key)
+                    .or_insert(entry.dsp);
                 self.status_text = format!("new session: {display_name}");
                 true
             }
@@ -661,7 +951,57 @@ impl AppState {
         if self.profile.backup.auto_backup_on_close {
             backup_profile_on_close(&self.paths, &self.profile, std::time::SystemTime::now())?;
         }
-        save_profile(&self.paths, &self.profile)
+        save_profile(&self.paths, &self.with_saved_dsp())
+    }
+
+    /// Returns a copy of the active profile with the in-memory DSP chains
+    /// written into the channel entries (a guide-less channel still gets its
+    /// chain saved once it has an entry).
+    fn with_saved_dsp(&self) -> AppProfile {
+        let mut profile = self.profile.clone();
+        for (guid, config) in &self.dsp_configs {
+            if let Some(entry) = profile.channels.get_mut(guid) {
+                entry.dsp = *config;
+            }
+        }
+        profile
+    }
+}
+
+/// Collects the saved DSP chain of every channel in `profile`.
+fn dsp_map_from_profile(profile: &AppProfile) -> std::collections::HashMap<String, rm_dsp::types::DspConfig> {
+    profile
+        .channels
+        .iter()
+        .map(|(guid, channel)| (guid.clone(), channel.dsp))
+        .collect()
+}
+
+/// Builds one stage toggle entry of the DSP panel.
+fn stage_model(key: &str, label: &str, enabled: bool) -> StageModel {
+    StageModel {
+        key: key.into(),
+        label: label.into(),
+        enabled,
+    }
+}
+
+/// Builds one parameter slider entry of the DSP panel.
+fn slider_model(
+    key: &str,
+    label: &str,
+    value: f32,
+    min_value: f32,
+    max_value: f32,
+    unit: &str,
+) -> SliderModel {
+    SliderModel {
+        key: key.into(),
+        label: label.into(),
+        value,
+        value_text: format!("{value:.1} {unit}").as_str().into(),
+        min_value,
+        max_value,
     }
 }
 
@@ -799,7 +1139,7 @@ pub fn wire_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
     });
 
     ui.on_quit_requested({
-        let ui = weak_ui;
+        let ui = weak_ui.clone();
         let state = Arc::clone(&state);
         move || {
             let Some(ui) = ui.upgrade() else {
@@ -810,6 +1150,111 @@ pub fn wire_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
                 tracing::error!(%error, "failed to save profile on close");
             }
             let _ = ui.hide();
+        }
+    });
+
+    // --- Product 3: DSP editor panel callbacks -----------------------------
+    ui.on_channel_dsp_requested({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move |index| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let Ok(idx) = usize::try_from(index) else {
+                return;
+            };
+            let mut state = state.lock();
+            if state.open_dsp_editor(idx) {
+                state.refresh_dsp_panel(&ui);
+            }
+        }
+    });
+
+    ui.on_dsp_stage_toggled({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move |stage, enabled| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let mut state = state.lock();
+            let _ = state.dsp_toggle_stage(stage.as_str(), enabled);
+            state.refresh_dsp_panel(&ui);
+        }
+    });
+
+    ui.on_dsp_param_changed({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move |param, value| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let mut state = state.lock();
+            let _ = state.dsp_set_param(param.as_str(), value);
+            state.refresh_dsp_panel(&ui);
+        }
+    });
+
+    ui.on_dsp_eq_band_changed({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move |band, field, value| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let Ok(band) = usize::try_from(band) else {
+                return;
+            };
+            let mut state = state.lock();
+            let _ = state.dsp_set_eq_band(band, field.as_str(), value);
+            state.refresh_dsp_panel(&ui);
+        }
+    });
+
+    ui.on_dsp_reset_requested({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move || {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let mut state = state.lock();
+            let _ = state.dsp_reset();
+            state.refresh_dsp_panel(&ui);
+        }
+    });
+
+    ui.on_dsp_commit_requested({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move || {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let mut state = state.lock();
+            let committed = state.dsp_commit();
+            state.refresh_dsp_panel(&ui);
+            ui.set_status_text(state.status_text.as_str().into());
+            if committed {
+                ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+                    state.channel_model(),
+                )));
+            }
+        }
+    });
+
+    ui.on_dsp_closed({
+        let ui = weak_ui;
+        let state = Arc::clone(&state);
+        move || {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let mut state = state.lock();
+            state.close_dsp_editor();
+            state.refresh_dsp_panel(&ui);
         }
     });
 }
@@ -837,6 +1282,10 @@ pub fn default_paths() -> anyhow::Result<RustMixerPaths> {
 )]
 mod tests {
     use super::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
+    use crate::ui::MainWindow;
+    use parking_lot::Mutex;
+    use rm_audio::types::SessionId;
+    use std::sync::Arc;
     use rm_config::types::{BusKind, ChannelProfile, RustMixerPaths, SessionGuid};
 
     /// A fresh, unique scratch directory under the system temp directory.
@@ -1234,6 +1683,280 @@ mod tests {
         let saved = state.save_on_close().expect("save");
         assert!(saved.exists());
         assert!(!paths.backup_sessions.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ------------------------------------------------------------------
+    // Product 3 — DSP editor (AppState level)
+    // ------------------------------------------------------------------
+
+    /// Builds a state with one channel (`g-1`, "Spotify") that has a live
+    /// session id, plus a recording DSP sink.
+    fn state_with_dsp_channel(
+        tag: &str,
+    ) -> (
+        AppState,
+        Arc<Mutex<Vec<(rm_audio::types::SessionId, rm_dsp::types::DspConfig)>>>,
+        SessionId,
+        std::path::PathBuf,
+    ) {
+        let root = temp_root(tag);
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let id = SessionId::from_guid_str("g-1");
+        let mut profile = ChannelProfile::for_session(SessionGuid("g-1".to_owned()));
+        profile.custom_name = Some("Spotify".to_owned());
+        state.channels.push(ChannelViewModel::from_profile(&profile, "Spotify"));
+        state.channels[0].session_id = Some(id);
+        state.profile.channels.insert("g-1".to_owned(), profile);
+        state.dsp_configs.insert("g-1".to_owned(), rm_dsp::types::DspConfig::default());
+
+        let published: Arc<Mutex<Vec<(SessionId, rm_dsp::types::DspConfig)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let sink_log = Arc::clone(&published);
+        state.attach_dsp_sink(super::DspSink::new(move |session, config| {
+            sink_log.lock().push((session, config));
+        }));
+        (state, published, id, root)
+    }
+
+    #[test]
+    fn dsp_editor_opens_edits_and_commits_to_profile_and_engine() {
+        let (mut state, published, id, root) = state_with_dsp_channel("dsp-commit");
+        assert!(!state.open_dsp_editor(9), "out-of-range channel");
+        assert!(state.dsp_editor().is_none());
+
+        assert!(state.open_dsp_editor(0));
+        assert!(!state.dsp_editor().expect("editor").is_dirty());
+        assert!(state.dsp_toggle_stage("compressor", true));
+        assert!(state.dsp_set_param("comp_threshold_db", -30.0));
+        assert!(state.dsp_set_eq_band(1, "gain_db", 3.5));
+        assert!(state.dsp_editor().expect("editor").is_dirty());
+
+        assert!(state.dsp_toggle_stage("deesser", true));
+        assert!(state.dsp_set_param("ducking_trigger", 1.0));
+
+        let model = state.dsp_model();
+        assert!(model.dirty);
+        assert_eq!(model.stages.row_count(), 6);
+        assert!(model
+            .stages
+            .iter()
+            .into_iter()
+            .any(|s| s.key.as_str() == "compressor" && s.enabled));
+        assert!(model
+            .stages
+            .iter()
+            .into_iter()
+            .any(|s| s.key.as_str() == "deesser" && s.enabled));
+        assert_eq!(model.sliders.row_count(), 6);
+        assert_eq!(model.eq_bands.row_count(), 4);
+
+        assert!(state.dsp_commit());
+        // The panel closes and the editor is gone.
+        assert!(state.dsp_editor().is_none());
+        assert_eq!(state.status_text, "DSP applied");
+        // The profile entry, the in-memory map and the engine sink got it.
+        let saved = state.profile.channels["g-1"].dsp;
+        assert!(saved.comp_enabled);
+        assert!((saved.comp_threshold_db + 30.0).abs() < 1e-6);
+        assert!((saved.eq_bands[1].gain_db - 3.5).abs() < 1e-6);
+        assert_eq!(state.channel_dsp_config(0), Some(saved));
+        assert_eq!(state.dsp_config_for_guid("g-1"), saved);
+        let log = published.lock();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].0, id);
+        assert!(log[0].1.comp_enabled);
+        drop(log);
+
+        // Persisted through save_on_close as well.
+        let path = state.save_on_close().expect("save");
+        let reloaded = rm_config::load_profile(
+            &rm_config::types::RustMixerPaths::under(&root).profiles.join("Default.toml"),
+        )
+        .expect("reload");
+        assert!(reloaded.channels["g-1"].dsp.comp_enabled);
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dsp_editor_reset_close_and_rejected_edits_never_touch_the_profile() {
+        let (mut state, published, _id, root) = state_with_dsp_channel("dsp-reject");
+        assert!(state.open_dsp_editor(0));
+        assert!(state.dsp_toggle_stage("limiter", true));
+        assert!(state.dsp_reset());
+        assert!(!state.dsp_editor().expect("editor").is_dirty());
+
+        // Unknown fields and non-finite values are rejected and reported.
+        assert!(!state.dsp_toggle_stage("reverb", true));
+        assert!(state.dsp_error().contains("reverb"));
+        assert!(!state.dsp_set_param("nope", 1.0));
+        assert!(state.dsp_error().contains("nope"));
+        assert!(!state.dsp_set_param("gain_db", f32::NAN));
+        assert!(state.dsp_set_param("gain_db", 3.0));
+        assert!(state.dsp_error().is_empty());
+        assert!(!state.dsp_set_eq_band(9, "q", 1.0));
+        assert!(state.dsp_set_eq_band(0, "q", 1.2));
+
+        // Closing discards the draft without publishing anything.
+        state.close_dsp_editor();
+        assert!(state.dsp_editor().is_none());
+        assert!(!state.dsp_commit());
+        assert!(published.lock().is_empty());
+        assert_eq!(state.channel_dsp_config(0), Some(rm_dsp::types::DspConfig::default()));
+        assert_eq!(state.profile.channels["g-1"].dsp, rm_dsp::types::DspConfig::default());
+
+        // No editor open: every mutation is a no-op.
+        assert!(!state.dsp_toggle_stage("gate", true));
+        assert!(!state.dsp_set_param("gain_db", 1.0));
+        assert!(!state.dsp_set_eq_band(0, "q", 1.0));
+        assert!(!state.dsp_reset());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dsp_commit_refuses_a_draft_rm_dsp_rejects_and_keeps_the_editor_open() {
+        let (mut state, published, _id, root) = state_with_dsp_channel("dsp-invalid");
+        // A profile whose saved DSP is invalid (ducking hold below 200 ms)
+        // can be opened but not committed again until fixed.
+        let mut broken = rm_dsp::types::DspConfig::default();
+        broken.ducking_target = true;
+        broken.ducking_hold_ms = 10.0;
+        state.dsp_configs.insert("g-1".to_owned(), broken);
+        state.profile.channels.get_mut("g-1").expect("entry").dsp = broken;
+
+        assert!(state.open_dsp_editor(0));
+        assert!(!state.dsp_commit());
+        assert!(state.dsp_editor().is_some(), "editor stays open");
+        assert!(!state.dsp_error().is_empty());
+        assert!(published.lock().is_empty());
+
+        // Fixing the hold and committing succeeds.
+        assert!(state.dsp_set_param("ducking_hold_ms", 250.0));
+        assert!(state.dsp_commit());
+        assert_eq!(published.lock().len(), 1);
+        assert!((state.profile.channels["g-1"].dsp.ducking_hold_ms - 250.0).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dsp_chain_survives_profile_switch_and_apply_channel_profile() {
+        use rm_audio::types::{SessionEvent, SessionId as AudioSessionId};
+        let (mut state, _published, id, root) = state_with_dsp_channel("dsp-profiles");
+        assert!(state.open_dsp_editor(0));
+        assert!(state.dsp_toggle_stage("eq", true));
+        assert!(state.dsp_set_param("gain_db", 2.5));
+        assert!(state.dsp_commit());
+        let committed = state.channel_dsp_config(0).expect("config");
+        assert!(committed.eq_enabled);
+
+        // Switching away and back keeps the committed chain, because the
+        // profile was saved with it and the switch rebuilds the DSP map.
+        state.save_on_close().expect("persist Default");
+        state.save_profile_as("Streaming").expect("save as");
+        state.switch_profile(DEFAULT_PROFILE_NAME).expect("switch");
+        assert!(state.dsp_editor().is_none());
+        assert_eq!(state.profile.channels["g-1"].dsp, committed);
+
+        // Switching to the saved "Streaming" profile reloads its chains too.
+        state.switch_profile("Streaming").expect("switch back");
+        assert_eq!(state.profile.channels["g-1"].dsp, committed);
+
+        // A profile with a different chain replaces the in-memory map.
+        let mut other = rm_config::AppProfile {
+            name: "Other".to_owned(),
+            ..rm_config::AppProfile::default()
+        };
+        let mut other_channel = ChannelProfile::for_session(SessionGuid("g-1".to_owned()));
+        other_channel.dsp.limiter_enabled = true;
+        other.channels.insert("g-1".to_owned(), other_channel);
+        rm_config::save_profile(&state.paths, &other).expect("save other");
+        state.switch_profile("Other").expect("switch other");
+        assert!(state.dsp_config_for_guid("g-1").limiter_enabled);
+        assert!(!state.dsp_config_for_guid("g-1").eq_enabled);
+        state.switch_profile("Streaming").expect("switch streaming");
+        assert!(!state.dsp_config_for_guid("g-1").limiter_enabled);
+        assert!(state.dsp_config_for_guid("g-1").eq_enabled);
+
+        // An AutoConfigured event for the live channel applies the profile's
+        // DSP chain (the switch above rebuilt the channel list from the
+        // profile-only view models, so re-attach the live session first).
+        state.channels[0].session_id = Some(id);
+        let mut profile = ChannelProfile::for_session(SessionGuid("g-1".to_owned()));
+        profile.dsp = committed;
+        let event = SessionEvent::AutoConfigured { id, profile };
+        assert!(state.apply_session_event(&event));
+        assert_eq!(state.dsp_config_for_guid("g-1"), committed);
+        assert_eq!(state.channel_dsp_config(0), Some(committed));
+
+        // An appearing session loads its saved chain; a new one gets defaults.
+        let fresh_id = AudioSessionId::from_guid_str("g-new");
+        let appeared = SessionEvent::Appeared {
+            id: fresh_id,
+            guid: SessionGuid("g-new".to_owned()),
+            pid: 7,
+            display_name: "Discord".to_owned(),
+            exe_path: r"C:\Discord\Discord.exe".to_owned(),
+        };
+        assert!(state.apply_session_event(&appeared));
+        assert_eq!(state.dsp_config_for_guid("g-new"), rm_dsp::types::DspConfig::default());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_on_close_merges_in_memory_dsp_into_the_profile_file() {
+        let (mut state, _published, _id, root) = state_with_dsp_channel("dsp-close-merge");
+        // Simulate a chain that reached the map without touching the profile
+        // struct (a guide-less channel outside the editor path).
+        let mut chain = rm_dsp::types::DspConfig::default();
+        chain.limiter_enabled = true;
+        chain.limiter_ceiling_db = -3.0;
+        state.dsp_configs.insert("g-1".to_owned(), chain);
+        assert!(!state.profile.channels["g-1"].dsp.limiter_enabled);
+
+        state.save_on_close().expect("save");
+        let reloaded = rm_config::load_profile(
+            &rm_config::types::RustMixerPaths::under(&root).profiles.join("Default.toml"),
+        )
+        .expect("reload");
+        assert!(reloaded.channels["g-1"].dsp.limiter_enabled);
+        assert!((reloaded.channels["g-1"].dsp.limiter_ceiling_db + 3.0).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_dsp_panel_publishes_the_open_draft_to_the_window() {
+        let (mut state, _published, _id, root) = state_with_dsp_channel("dsp-window");
+        let ui = MainWindow::new().expect("window");
+        state.refresh_dsp_panel(&ui);
+        assert!(!ui.get_dsp_active());
+
+        assert!(state.open_dsp_editor(0));
+        assert!(state.dsp_set_param("gain_db", 4.0));
+        state.refresh_dsp_panel(&ui);
+        assert!(ui.get_dsp_active());
+        assert_eq!(ui.get_dsp_channel_name().as_str(), "Spotify");
+        let model = ui.get_dsp().expect("dsp model");
+        assert!(model.dirty);
+        let gain = model
+            .sliders
+            .iter()
+            .into_iter()
+            .find(|slider| slider.key.as_str() == "gain_db")
+            .expect("gain slider");
+        assert!((gain.value - 4.0).abs() < 1e-6);
+        assert!(gain.value_text.as_str().contains("4.0"));
+        assert!(model
+            .stages
+            .iter()
+            .into_iter()
+            .any(|stage| stage.key.as_str() == "limiter"));
+
+        state.close_dsp_editor();
+        state.refresh_dsp_panel(&ui);
+        assert!(!ui.get_dsp_active());
+        assert_eq!(ui.get_dsp_channel_name().as_str(), "");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

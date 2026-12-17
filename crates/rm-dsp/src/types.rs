@@ -10,7 +10,7 @@
 
 /// Complete DSP chain configuration for one channel.
 /// Serializable for profile storage. All fields are f32 or bool (Copy-able).
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DspConfig {
     // --- Gain (Product 1) ---
     /// Additional gain in dB. 0.0 = unity gain. Range: -inf..=+12.0 dB.
@@ -150,7 +150,7 @@ impl Default for DspConfig {
 }
 
 /// One parametric EQ band.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EqBand {
     /// Filter shape of this band.
     pub filter_type: EqFilterType,

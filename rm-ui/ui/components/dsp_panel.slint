@@ -1,0 +1,255 @@
+#[edition = "1.19"]
+// dsp_panel.slint — per-channel DSP editor panel (Product 3).
+//
+// The panel renders the draft owned by `rm-ui/src/dsp_editor.rs`: one toggle
+// per stage, sliders for the most used parameters and the four EQ bands. Every
+// edit is reported to Rust through `stage-toggled`, `param-changed` and
+// `eq-band-changed`; Rust validates the draft, publishes it to the engine and
+// writes the formatted texts back into this model.
+
+import { DspSlider } from "dsp_slider.slint";
+
+export component DspPanel inherits Rectangle {
+    in property <string> channel-name: "";
+    in property <DspModel> dsp;
+    in property <color> surface: #2a2a3c;
+    in property <color> surface-raised: #313244;
+    in property <color> text: #cdd6f4;
+    in property <color> muted-text: #a6adc8;
+    in property <color> accent: #61afef;
+    in property <color> border: #45475a;
+    in property <color> error: #f38ba8;
+
+    callback closed();
+    callback committed();
+    callback reset-requested();
+    callback stage-toggled(string, bool);
+    callback param-changed(string, float);
+    callback eq-band-changed(int, string, float);
+
+    width: 520px;
+    height: 372px;
+    background: root.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.border;
+
+    // --- Header -----------------------------------------------------------
+    Text {
+        x: 10px;
+        y: 6px;
+        width: 300px;
+        height: 20px;
+        text: "DSP — " + root.channel-name;
+        color: root.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if root.dsp.dirty : Text {
+        x: 310px;
+        y: 6px;
+        width: 70px;
+        height: 20px;
+        text: "modified";
+        color: root.accent;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+
+    if root.dsp.error-text != "" : Text {
+        x: 10px;
+        y: 26px;
+        width: 500px;
+        height: 18px;
+        text: root.dsp.error-text;
+        color: root.error;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    // --- Stage toggles (two rows of four) ---------------------------------
+    for stage[idx] in root.dsp.stages : Rectangle {
+        x: 10px + (idx % 4) * 126px;
+        y: 48px + (idx / 4) * 26px;
+        width: 120px;
+        height: 22px;
+        background: stage.enabled ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: stage.label;
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.stage-toggled(stage.key, !stage.enabled); }
+        }
+    }
+
+    // --- Parameter sliders ------------------------------------------------
+    for slider[idx] in root.dsp.sliders : DspSlider {
+        x: 10px + (idx % 2) * 252px;
+        y: 106px + (idx / 2) * 26px;
+        label: slider.label;
+        value-text: slider.value-text;
+        value: slider.value;
+        min-value: slider.min-value;
+        max-value: slider.max-value;
+        text: root.text;
+        muted-text: root.muted-text;
+        accent: root.accent;
+        changed(v) => { root.param-changed(slider.key, v); }
+    }
+
+    // --- EQ bands ---------------------------------------------------------
+    for band[idx] in root.dsp.eq-bands : Rectangle {
+        x: 10px;
+        y: 262px + idx * 24px;
+        width: 500px;
+        height: 22px;
+        background: root.surface-raised;
+        border-radius: 3px;
+
+        Text {
+            x: 6px;
+            y: 0;
+            width: 64px;
+            height: parent.height;
+            text: band.label;
+            color: root.text;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            x: 74px;
+            y: 3px;
+            width: 44px;
+            height: 16px;
+            background: band.enabled ? root.accent : root.border;
+            border-radius: 3px;
+
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: band.enabled ? "ON" : "OFF";
+                color: root.text;
+                font-size: 10px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TouchArea {
+                clicked => { root.eq-band-changed(idx, "enabled", band.enabled ? 0.0 : 1.0); }
+            }
+        }
+
+        DspSlider {
+            x: 124px;
+            y: -1px;
+            width: 190px;
+            label: "freq";
+            value-text: band.freq-text;
+            value: band.freq;
+            min-value: 10.0;
+            max-value: 20000.0;
+            text: root.text;
+            muted-text: root.muted-text;
+            accent: root.accent;
+            changed(v) => { root.eq-band-changed(idx, "freq_hz", v); }
+        }
+
+        DspSlider {
+            x: 310px;
+            y: -1px;
+            width: 186px;
+            label: "gain";
+            value-text: band.gain-text;
+            value: band.gain;
+            min-value: -24.0;
+            max-value: 24.0;
+            text: root.text;
+            muted-text: root.muted-text;
+            accent: root.accent;
+            changed(v) => { root.eq-band-changed(idx, "gain_db", v); }
+        }
+    }
+
+    // --- Footer buttons ---------------------------------------------------
+    Rectangle {
+        x: 10px;
+        y: 342px;
+        width: 90px;
+        height: 22px;
+        background: root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Reset";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.reset-requested(); }
+        }
+    }
+
+    Rectangle {
+        x: 108px;
+        y: 342px;
+        width: 90px;
+        height: 22px;
+        background: root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Close";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.closed(); }
+        }
+    }
+
+    Rectangle {
+        x: 420px;
+        y: 342px;
+        width: 90px;
+        height: 22px;
+        background: root.dsp.dirty ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Apply";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.committed(); }
+        }
+    }
+}

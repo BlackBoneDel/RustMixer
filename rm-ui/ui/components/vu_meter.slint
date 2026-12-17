@@ -1,3 +1,4 @@
+#[edition = "1.19"]
 // vu_meter.slint — stereo peak VU meter, driven by linear 0.0..=1.0 values.
 // The engine stores linear peaks in AtomicF32; dBFS conversion
 // (20 * log10(v), v == 0 -> -inf dB) is done by the UI bridge before binding.

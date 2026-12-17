@@ -1,5 +1,6 @@
+#[edition = "1.19"]
 // channel_strip.slint — one audio session column: name, bus badge, VU meter,
-// fader, mute button and the pending / loop / error badges.
+// fader, mute button, DSP button and the pending / loop / error badges.
 
 import { Fader } from "fader.slint";
 import { VuMeter } from "vu_meter.slint";
@@ -28,6 +29,7 @@ export component ChannelStrip inherits Rectangle {
     callback bus-toggled();
     callback move-left();
     callback move-right();
+    callback dsp-requested();
 
     width: 96px;
     height: 260px;
@@ -139,6 +141,30 @@ export component ChannelStrip inherits Rectangle {
 
         TouchArea {
             clicked => { root.move-right(); }
+        }
+    }
+
+    // DSP editor button (Product 3): opens the per-channel DspPanel.
+    Rectangle {
+        x: 64px;
+        y: 94px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "fx";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.dsp-requested(); }
         }
     }
 

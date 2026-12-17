@@ -1,3 +1,4 @@
+#[edition = "1.19"]
 // main.slint — RustMixer main window.
 // First line rule (§5.5): every .slint file starts with #[edition = "1.19"].
 //
@@ -5,6 +6,7 @@
 // bus panels and a status bar, driven by `MainWindow` in rm-ui/src/app.rs.
 
 import { ChannelStrip } from "components/channel_strip.slint";
+import { DspPanel } from "components/dsp_panel.slint";
 import { MasterBus } from "components/master_bus.slint";
 import { ThemeDark } from "themes/dark.slint";
 
@@ -36,6 +38,12 @@ export component MainWindow inherits Window {
     // One entry per channel, in display order.
     in property <[ChannelModel]> channels: [];
 
+    // Product 3 DSP editor: visible while the panel is open. `dsp-channel-name`
+    // names the channel being edited; `dsp-active` drives the overlay.
+    in property <bool> dsp-active: false;
+    in property <string> dsp-channel-name: "";
+    in property <DspModel> dsp;
+
     // --- Callbacks to Rust ------------------------------------------------
     callback channel-volume-changed(int, float);
     callback channel-mute-toggled(int);
@@ -44,6 +52,13 @@ export component MainWindow inherits Window {
     callback master-volume-changed(string, float);
     callback master-mute-toggled(string);
     callback quit-requested();
+    callback channel-dsp-requested(int);
+    callback dsp-stage-toggled(string, bool);
+    callback dsp-param-changed(string, float);
+    callback dsp-eq-band-changed(int, string, float);
+    callback dsp-reset-requested();
+    callback dsp-commit-requested();
+    callback dsp-closed();
 
     // --- Layout -----------------------------------------------------------
     VerticalLayout {
@@ -107,7 +122,29 @@ export component MainWindow inherits Window {
                 bus-toggled => { root.channel-bus-toggled(idx); }
                 move-left => { root.channel-moved(idx, idx - 1); }
                 move-right => { root.channel-moved(idx, idx + 1); }
+                dsp-requested => { root.channel-dsp-requested(idx); }
             }
+        }
+
+        // Product 3 DSP editor overlay: shown over the window while open.
+        if root.dsp-active : DspPanel {
+            x: 150px;
+            y: 24px;
+            channel-name: root.dsp-channel-name;
+            dsp: root.dsp;
+            surface: ThemeDark.surface;
+            surface-raised: ThemeDark.surface-raised;
+            text: ThemeDark.text;
+            muted-text: ThemeDark.text-muted;
+            accent: ThemeDark.accent;
+            border: ThemeDark.border;
+            error: ThemeDark.error;
+            closed => { root.dsp-closed(); }
+            committed => { root.dsp-commit-requested(); }
+            reset-requested => { root.dsp-reset-requested(); }
+            stage-toggled(key, enabled) => { root.dsp-stage-toggled(key, enabled); }
+            param-changed(key, value) => { root.dsp-param-changed(key, value); }
+            eq-band-changed(band, field, value) => { root.dsp-eq-band-changed(band, field, value); }
         }
 
         // Master buses
@@ -175,4 +212,40 @@ export struct ChannelModel {
     loop-warning: bool,
     has-error: bool,
     bus: string,
+}
+
+// View-model for one DSP stage toggle.
+export struct StageModel {
+    key: string,
+    label: string,
+    enabled: bool,
+}
+
+// View-model for one DSP parameter slider.
+export struct SliderModel {
+    key: string,
+    label: string,
+    value: float,
+    value-text: string,
+    min-value: float,
+    max-value: float,
+}
+
+// View-model for one EQ band row.
+export struct EqBandModel {
+    label: string,
+    freq: float,
+    freq-text: string,
+    gain: float,
+    gain-text: string,
+    enabled: bool,
+}
+
+// View-model for the whole DSP editor panel.
+export struct DspModel {
+    dirty: bool,
+    error-text: string,
+    stages: [StageModel],
+    sliders: [SliderModel],
+    eq-bands: [EqBandModel],
 }

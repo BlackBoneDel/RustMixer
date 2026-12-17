@@ -96,6 +96,13 @@ impl<T> Clone for ModelRc<T> {
         }
     }
 }
+impl<T: Clone + 'static> Default for ModelRc<T> {
+    fn default() -> Self {
+        Self {
+            inner: Rc::new(VecModel::from(Vec::new())),
+        }
+    }
+}
 impl<T> std::fmt::Debug for ModelRc<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ModelRc")
@@ -166,6 +173,42 @@ pub struct ChannelModel {
     pub bus: SharedString,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StageModel {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SliderModel {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub value: f32,
+    pub value_text: SharedString,
+    pub min_value: f32,
+    pub max_value: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EqBandModel {
+    pub label: SharedString,
+    pub freq: f32,
+    pub freq_text: SharedString,
+    pub gain: f32,
+    pub gain_text: SharedString,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DspModel {
+    pub dirty: bool,
+    pub error_text: SharedString,
+    pub stages: ModelRc<StageModel>,
+    pub sliders: ModelRc<SliderModel>,
+    pub eq_bands: ModelRc<EqBandModel>,
+}
+
 #[derive(Default)]
 struct MainWindowProps {
     channels: Option<ModelRc<ChannelModel>>,
@@ -184,6 +227,9 @@ struct MainWindowProps {
     master_stream_peak_l: f32,
     master_stream_peak_r: f32,
     hidden: bool,
+    dsp_active: bool,
+    dsp_channel_name: SharedString,
+    dsp: Option<DspModel>,
 }
 
 #[allow(clippy::type_complexity)]
@@ -196,6 +242,13 @@ struct MainWindowCallbacks {
     channel_moved: Option<Box<dyn FnMut(i32, i32)>>,
     master_mute_toggled: Option<Box<dyn FnMut(SharedString)>>,
     quit_requested: Option<Box<dyn FnMut()>>,
+    channel_dsp_requested: Option<Box<dyn FnMut(i32)>>,
+    dsp_stage_toggled: Option<Box<dyn FnMut(SharedString, bool)>>,
+    dsp_param_changed: Option<Box<dyn FnMut(SharedString, f32)>>,
+    dsp_eq_band_changed: Option<Box<dyn FnMut(i32, SharedString, f32)>>,
+    dsp_reset_requested: Option<Box<dyn FnMut()>>,
+    dsp_commit_requested: Option<Box<dyn FnMut()>>,
+    dsp_closed: Option<Box<dyn FnMut()>>,
 }
 
 struct WindowData {
@@ -319,6 +372,27 @@ impl MainWindow {
     pub fn set_master_stream_peak_r(&self, value: f32) {
         self.data.props.borrow_mut().master_stream_peak_r = value;
     }
+    pub fn set_dsp_active(&self, value: bool) {
+        self.data.props.borrow_mut().dsp_active = value;
+    }
+    pub fn set_dsp_channel_name(&self, value: SharedString) {
+        self.data.props.borrow_mut().dsp_channel_name = value;
+    }
+    pub fn set_dsp(&self, value: DspModel) {
+        self.data.props.borrow_mut().dsp = Some(value);
+    }
+    #[must_use]
+    pub fn get_dsp_active(&self) -> bool {
+        self.data.props.borrow().dsp_active
+    }
+    #[must_use]
+    pub fn get_dsp_channel_name(&self) -> SharedString {
+        self.data.props.borrow().dsp_channel_name.clone()
+    }
+    #[must_use]
+    pub fn get_dsp(&self) -> Option<DspModel> {
+        self.data.props.borrow().dsp.clone()
+    }
 
     // -- getters (tests) -------------------------------------------------
     #[must_use]
@@ -382,6 +456,30 @@ impl MainWindow {
     pub fn on_quit_requested(&self, callback: impl FnMut() + 'static) {
         self.data.callbacks.borrow_mut().quit_requested = Some(Box::new(callback));
     }
+    pub fn on_channel_dsp_requested(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_dsp_requested = Some(Box::new(callback));
+    }
+    pub fn on_dsp_stage_toggled(&self, callback: impl FnMut(SharedString, bool) + 'static) {
+        self.data.callbacks.borrow_mut().dsp_stage_toggled = Some(Box::new(callback));
+    }
+    pub fn on_dsp_param_changed(&self, callback: impl FnMut(SharedString, f32) + 'static) {
+        self.data.callbacks.borrow_mut().dsp_param_changed = Some(Box::new(callback));
+    }
+    pub fn on_dsp_eq_band_changed(
+        &self,
+        callback: impl FnMut(i32, SharedString, f32) + 'static,
+    ) {
+        self.data.callbacks.borrow_mut().dsp_eq_band_changed = Some(Box::new(callback));
+    }
+    pub fn on_dsp_reset_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().dsp_reset_requested = Some(Box::new(callback));
+    }
+    pub fn on_dsp_commit_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().dsp_commit_requested = Some(Box::new(callback));
+    }
+    pub fn on_dsp_closed(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().dsp_closed = Some(Box::new(callback));
+    }
 
     // -- test invokers ---------------------------------------------------
     pub fn invoke_channel_volume_changed(&self, index: i32, volume: f32) {
@@ -416,6 +514,41 @@ impl MainWindow {
     }
     pub fn invoke_quit_requested(&self) {
         if let Some(cb) = self.data.callbacks.borrow_mut().quit_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_channel_dsp_requested(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_dsp_requested.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_dsp_stage_toggled(&self, key: &str, enabled: bool) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_stage_toggled.as_mut() {
+            cb(SharedString::from(key), enabled);
+        }
+    }
+    pub fn invoke_dsp_param_changed(&self, key: &str, value: f32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_param_changed.as_mut() {
+            cb(SharedString::from(key), value);
+        }
+    }
+    pub fn invoke_dsp_eq_band_changed(&self, band: i32, field: &str, value: f32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_eq_band_changed.as_mut() {
+            cb(band, SharedString::from(field), value);
+        }
+    }
+    pub fn invoke_dsp_reset_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_reset_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_dsp_commit_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_commit_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_dsp_closed(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_closed.as_mut() {
             cb();
         }
     }
@@ -481,7 +614,9 @@ impl TrayIcon {
 }
 
 pub mod stub_generated {
-    pub use super::{ChannelModel, MainWindow, TrayIcon};
+    pub use super::{
+        ChannelModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel, TrayIcon,
+    };
 }
 
 /// Mirror of Slint's `include_modules!()` build-script macro.

@@ -202,7 +202,16 @@ Todas están justificadas y son reversibles en una línea:
    real (Spotify/Discord), `RenderClient::open_device_by_id` contra el
    dispositivo virtual `"RustMixer Stream"`, y la cola `StreamBlockQueue` desde
    el hilo #4. Verificar latencia Monitor Bus < 30 ms y CPU < 10 % (§9.3).
-4. **Product 3 (feature-gated, no en default):** editor de DSP en la UI
-   (publicar `DspConfig` editado con `set_channel_dsp_config`, ya disponible en
-   el motor), plugins VST3 (`clack-host`), soundboard, modo exclusivo y chat de
-   Twitch (activar el feature `chat`; `rm-chat` sigue siendo un stub).
+4. **Product 3 (feature-gated, no en default):**
+   - **Editor de DSP (hecho):** `rm-ui/src/dsp_editor.rs` (modelo puro del
+     borrador `DspConfig` con clamp por etapa y validación `DspChain`),
+     `rm-ui/ui/components/dsp_panel.slint` + `dsp_slider.slint` (overlay en
+     `main.slint`, botón `fx` en `channel_strip.slint`), y en `app.rs`: mapa
+     `dsp_configs` por GUID, `open/close/dsp_toggle_stage/dsp_set_param/
+     dsp_set_eq_band/dsp_reset/dsp_commit`, `DspSink` hacia
+     `AudioEngine::set_channel_dsp_config`, `dsp_model`/`refresh_dsp_panel`,
+     persistencia en el perfil (incluido `save_on_close`) y recarga al
+     aparecer la sesión o al cambiar de perfil.
+   - **Pendiente:** plugins VST3/CLAP (`clack-host`, feature `clap-plugins`),
+     soundboard (feature `soundboard`), modo exclusivo (feature
+     `exclusive-mode`) y chat de Twitch (`rm-chat`, feature `chat`).
