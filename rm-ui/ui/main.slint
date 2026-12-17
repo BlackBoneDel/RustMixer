@@ -8,6 +8,7 @@
 import { ChannelStrip } from "components/channel_strip.slint";
 import { DspPanel } from "components/dsp_panel.slint";
 import { MasterBus } from "components/master_bus.slint";
+import { SoundboardBar } from "components/soundboard_bar.slint";
 import { ThemeDark } from "themes/dark.slint";
 
 export component MainWindow inherits Window {
@@ -44,6 +45,12 @@ export component MainWindow inherits Window {
     in property <string> dsp-channel-name: "";
     in property <DspModel> dsp;
 
+    // Product 3 soundboard: one button per clip, empty when the feature is
+    // off or the clip folder has no valid WAV files.
+    in property <bool> soundboard-enabled: false;
+    in property <[ClipModel]> soundboard-clips: [];
+    in property <string> soundboard-status: "";
+
     // --- Callbacks to Rust ------------------------------------------------
     callback channel-volume-changed(int, float);
     callback channel-mute-toggled(int);
@@ -59,6 +66,8 @@ export component MainWindow inherits Window {
     callback dsp-reset-requested();
     callback dsp-commit-requested();
     callback dsp-closed();
+    callback soundboard-triggered(string);
+    callback soundboard-stop-requested();
 
     // --- Layout -----------------------------------------------------------
     VerticalLayout {
@@ -185,6 +194,21 @@ export component MainWindow inherits Window {
             }
         }
 
+        // Product 3 soundboard strip
+        SoundboardBar {
+            width: parent.width;
+            clips: root.soundboard-clips;
+            status-text: root.soundboard-status;
+            opacity: root.soundboard-enabled ? 1.0 : 0.55;
+            surface: ThemeDark.surface;
+            text: ThemeDark.text;
+            muted-text: ThemeDark.text-muted;
+            accent: ThemeDark.accent;
+            border: ThemeDark.border;
+            clip-triggered(clip-id) => { root.soundboard-triggered(clip-id); }
+            stop-requested => { root.soundboard-stop-requested(); }
+        }
+
         // Status bar
         HorizontalLayout {
             height: 22px;
@@ -248,4 +272,11 @@ export struct DspModel {
     stages: [StageModel],
     sliders: [SliderModel],
     eq-bands: [EqBandModel],
+}
+
+// View-model for one soundboard clip button.
+export struct ClipModel {
+    id: string,
+    label: string,
+    bus: string,
 }

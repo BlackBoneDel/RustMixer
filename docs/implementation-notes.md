@@ -139,6 +139,16 @@ Todas están justificadas y son reversibles en una línea:
 | Watchdog (`watchdog.rs`) | Completo | `WatchdogState` (marcador `runtime.marker` en `logs/`: si existe al arrancar ⇒ `CrashRecovered`, se borra en cierre limpio), integrado en `main.rs`. |
 | IPC (feature `ipc-api`) | Parcial (feature-gated) | `main.rs` arranca `IpcServer`, drena peticiones en el timer y responde `handle_ipc_request` (Ping/GetState/SetMasterVol/SetVolume/MuteSession). No incluido en `default`. |
 
+### Tabla Product 3 (features opcionales)
+
+| Área | Estado | Contenido |
+| :--- | :--- | :--- |
+| Editor de DSP (M1) | Completo | `rm-ui/src/dsp_editor.rs`, `dsp_panel.slint`/`dsp_slider.slint`, `AppState::dsp_*`, `DspSink` → `AudioEngine::set_channel_dsp_config`, persistencia en el perfil. |
+| Soundboard (M2, feature `soundboard`) | Completo | `rm-audio::soundboard` (`Soundboard`, `SoundboardPlayer`, `decode_wav`, `encode_wav_pcm16`, WAV PCM16/float32 48 kHz mono/estéreo, máx. 60 s, 64 disparos en cola, 16 voces), mezcla en `MonitorMixer` antes del máster (`AudioEngine::soundboard()`), `rm-ipc::{TriggerSoundboard, StopSoundboard}`, `rm-ui/src/soundboard.rs` (`SoundboardBridge`), `soundboard_bar.slint` en `main.slint` (botones por clip + Stop), `app::wire_soundboard_callbacks`/`refresh_soundboard_window`, `IpcCommand` drenado en el timer UI. |
+| Plugins VST3/CLAP (feature `clap-plugins`) | Pendiente | `clack-host`, frontera de trait aislada del motor. |
+| Modo exclusivo (feature `exclusive-mode`) | Pendiente | Suspensión del resto de sesiones y del Stream Bus mientras una app suena en exclusiva. |
+| Chat de Twitch (feature `chat`) | Pendiente | `rm-chat` con `tokio` solo bajo esta feature. |
+
 ### Notas de diseño de lo implementado
 
 - **`Gain`** (`rm-dsp`): `DEFAULT_RAMP_MS = 10` (480 frames a 48 kHz, 1 frame
@@ -180,13 +190,36 @@ Todas están justificadas y son reversibles en una línea:
     manifests de `serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
     `indexmap`, `winnow`, `crossbeam-*`, etc. para usar rutas locales y
     eliminar herencia de workspace/`[lints]`), `bootstrap.sh`, `run-tests.sh`
-    y `mutate.py` (97 mutantes, informe JSON en
+    y `mutate.py` (129 mutantes, informe JSON en
     `tools/linux-verify/mutants-report.json`, ignorado por git). No es miembro
     del workspace principal y no entra en el producto.
 14. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta
     `rm_dsp::types::DspConfig` además de `ChannelProfile`/`BusKind`/`SessionGuid`
     para que consumidores y tests construyan `ChannelProfile` sin depender
     directamente de `rm-dsp`.
+15. **Soundboard sin remuestreo (feature `soundboard`):** el documento canónico
+    (§3.11) no fija el formato de los clips. Decisión: solo se aceptan WAV al
+    formato interno de §0.4 — **48 kHz**, 1 o 2 canales, PCM 16 bits o float
+    32 bits — y los demás se rechazan con `AudioError::Soundboard`. No se
+    remuestrea (evita añadir `rubato` al camino de audio y mantiene el coste
+    de mezcla constante). Duración máxima: **60 s** (`MAX_CLIP_FRAMES`).
+16. **Directorio de clips del soundboard:** `%LOCALAPPDATA%\RustMixer\soundboard\*.wav`
+    (`SoundboardBridge::for_base_path` lo deriva de `RustMixerPaths`), con el
+    *stem* del archivo como id de clip y extensión comparada sin distinguir
+    mayúsculas. Los archivos inválidos se registran en el log y se omiten sin
+    abortar la carga.
+17. **Ajustes de clip en memoria:** el bus (Monitor por defecto) y el volumen
+    (1.0) de cada clip viven en `SoundboardBridge` y se conservan a través de
+    `reload()`; no se persisten en el perfil en este hito. El comando IPC
+    `trigger_soundboard` ignora esos ajustes y usa el bus/volumen explícitos de
+    la petición (validados con `clamp_volume` sobre `0.0..=1.0`).
+18. **Cola de disparos acotada:** `Soundboard::trigger` usa un canal
+    `bounded(64)` con `try_send`, de modo que un burst nunca bloquea al hilo de
+    UI ni al hilo de audio (§3.1); con la cola llena devuelve `false`
+    ("soundboard queue full"). El render tiene como máximo **16 voces**
+    simultáneas y descarta la más antigua (`SOUNDBOARD_MAX_VOICES`). Las voces
+    se mezclan en el bloque del bus **antes** de la ganancia de máster, de modo
+    que el mute/volumen del máster las afecta igual que al resto del bus.
 
 ---
 
@@ -212,6 +245,14 @@ Todas están justificadas y son reversibles en una línea:
      `AudioEngine::set_channel_dsp_config`, `dsp_model`/`refresh_dsp_panel`,
      persistencia en el perfil (incluido `save_on_close`) y recarga al
      aparecer la sesión o al cambiar de perfil.
+   - **Soundboard (hecho):** `rm-audio/src/soundboard.rs` (decodificador WAV
+     interno, cola acotada de disparos, hasta 16 voces, `SoundboardPlayer`
+     mezclando por bus antes del máster), `MonitorMixer::with_soundboard` +
+     `AudioEngine::soundboard()`, comandos IPC `trigger_soundboard` /
+     `stop_soundboard`, `rm-ui/src/soundboard.rs` (`SoundboardBridge` sobre
+     `%LOCALAPPDATA%\RustMixer\soundboard\*.wav`), `soundboard_bar.slint` y
+     `AppState`/`app.rs` (`wire_soundboard_callbacks`, `refresh_soundboard_window`).
+     Builds sin la feature responden `Error` a ambos comandos IPC.
    - **Pendiente:** plugins VST3/CLAP (`clack-host`, feature `clap-plugins`),
-     soundboard (feature `soundboard`), modo exclusivo (feature
-     `exclusive-mode`) y chat de Twitch (`rm-chat`, feature `chat`).
+     modo exclusivo (feature `exclusive-mode`) y chat de Twitch (`rm-chat`,
+     feature `chat`).

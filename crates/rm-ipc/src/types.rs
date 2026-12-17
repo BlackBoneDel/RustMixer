@@ -41,6 +41,21 @@ pub enum IpcCommand {
 
     /// Liveness check.
     Ping,
+
+    /// Product 3 soundboard trigger (used by the Stream Deck plugin and
+    /// external automation). `clip` is the clip id (file stem), `bus` is
+    /// `"Monitor"` or `"Stream"` and `volume` is linear 0.0..=1.0.
+    TriggerSoundboard {
+        /// Clip identifier (file stem without extension).
+        clip: String,
+        /// `"Monitor"` or `"Stream"`.
+        bus: String,
+        /// Playback volume, clamped to 0.0..=1.0 by the server.
+        volume: f32,
+    },
+
+    /// Product 3 soundboard stop: silences every active soundboard voice.
+    StopSoundboard,
 }
 
 /// Response from the `RustMixerControl` pipe server.
@@ -99,6 +114,12 @@ mod tests {
             },
             IpcCommand::GetState,
             IpcCommand::Ping,
+            IpcCommand::TriggerSoundboard {
+                clip: "airhorn".to_owned(),
+                bus: "Stream".to_owned(),
+                volume: 0.8,
+            },
+            IpcCommand::StopSoundboard,
         ];
 
         for command in &commands {

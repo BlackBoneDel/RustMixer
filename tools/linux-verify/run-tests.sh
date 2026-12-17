@@ -48,5 +48,7 @@ run rm-chat    rm-chat --lib
 run rm-watchdog rm-watchdog --bin rm-watchdog
 run rm-ui      rm-ui --bin rustmixer
 run rm-ui-ipc  rm-ui --bin rustmixer --features ipc-api
+run rm-ui-sb   rm-ui --bin rustmixer --features soundboard
+run rm-ui-sbipc rm-ui --bin rustmixer --features soundboard,ipc-api
 
 exit $status

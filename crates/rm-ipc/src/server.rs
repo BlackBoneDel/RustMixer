@@ -174,6 +174,25 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
             }
             Ok(())
         }
+        IpcCommand::TriggerSoundboard { clip, bus, volume } => {
+            if clip.is_empty() {
+                return Err(IpcResponse::Error {
+                    message: "clip must not be empty".to_owned(),
+                });
+            }
+            if !bus.eq_ignore_ascii_case("monitor") && !bus.eq_ignore_ascii_case("stream") {
+                return Err(IpcResponse::Error {
+                    message: format!("unknown bus {bus:?}; expected \"Monitor\" or \"Stream\""),
+                });
+            }
+            if clamp_volume(*volume).is_none() {
+                return Err(IpcResponse::Error {
+                    message: format!("volume must be finite, got {volume}"),
+                });
+            }
+            Ok(())
+        }
+        IpcCommand::StopSoundboard => Ok(()),
         IpcCommand::GetState | IpcCommand::Ping => Ok(()),
     }
 }
@@ -617,6 +636,12 @@ mod tests {
             },
             IpcCommand::GetState,
             IpcCommand::Ping,
+            IpcCommand::TriggerSoundboard {
+                clip: "airhorn".to_owned(),
+                bus: "Monitor".to_owned(),
+                volume: 0.5,
+            },
+            IpcCommand::StopSoundboard,
         ];
         for command in commands {
             let line = encode_command(&command).expect("encode");
@@ -697,6 +722,45 @@ mod tests {
 
         assert!(validate_command(&IpcCommand::Ping).is_ok());
         assert!(validate_command(&IpcCommand::GetState).is_ok());
+    }
+
+    #[test]
+    fn soundboard_commands_validate_clip_bus_and_volume() {
+        let good = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Stream".to_owned(),
+            volume: 0.8,
+        };
+        assert!(validate_command(&good).is_ok());
+        assert!(validate_command(&IpcCommand::StopSoundboard).is_ok());
+
+        let empty_clip = IpcCommand::TriggerSoundboard {
+            clip: String::new(),
+            bus: "Monitor".to_owned(),
+            volume: 1.0,
+        };
+        assert!(matches!(
+            validate_command(&empty_clip),
+            Err(IpcResponse::Error { .. })
+        ));
+        let bad_bus = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Rear".to_owned(),
+            volume: 1.0,
+        };
+        assert!(matches!(
+            validate_command(&bad_bus),
+            Err(IpcResponse::Error { .. })
+        ));
+        let nan = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Monitor".to_owned(),
+            volume: f32::NAN,
+        };
+        assert!(matches!(
+            validate_command(&nan),
+            Err(IpcResponse::Error { .. })
+        ));
     }
 
     #[test]

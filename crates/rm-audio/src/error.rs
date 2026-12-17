@@ -77,6 +77,11 @@ pub enum AudioError {
     #[error("WASAPI capture client error: HRESULT {0:#010x}")]
     CaptureClient(u32),
 
+    // --- Soundboard (Product 3) ---
+    /// A soundboard clip could not be decoded or registered.
+    #[error("Soundboard error: {0}")]
+    Soundboard(String),
+
     // --- Generic ---
     /// Any other unexpected audio failure.
     #[error("Unexpected audio error: {0}")]

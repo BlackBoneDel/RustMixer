@@ -209,6 +209,13 @@ pub struct DspModel {
     pub eq_bands: ModelRc<EqBandModel>,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ClipModel {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub bus: SharedString,
+}
+
 #[derive(Default)]
 struct MainWindowProps {
     channels: Option<ModelRc<ChannelModel>>,
@@ -230,6 +237,9 @@ struct MainWindowProps {
     dsp_active: bool,
     dsp_channel_name: SharedString,
     dsp: Option<DspModel>,
+    soundboard_enabled: bool,
+    soundboard_clips: Option<ModelRc<ClipModel>>,
+    soundboard_status: SharedString,
 }
 
 #[allow(clippy::type_complexity)]
@@ -249,6 +259,8 @@ struct MainWindowCallbacks {
     dsp_reset_requested: Option<Box<dyn FnMut()>>,
     dsp_commit_requested: Option<Box<dyn FnMut()>>,
     dsp_closed: Option<Box<dyn FnMut()>>,
+    soundboard_triggered: Option<Box<dyn FnMut(SharedString)>>,
+    soundboard_stop_requested: Option<Box<dyn FnMut()>>,
 }
 
 struct WindowData {
@@ -381,6 +393,33 @@ impl MainWindow {
     pub fn set_dsp(&self, value: DspModel) {
         self.data.props.borrow_mut().dsp = Some(value);
     }
+    pub fn set_soundboard_enabled(&self, value: bool) {
+        self.data.props.borrow_mut().soundboard_enabled = value;
+    }
+    pub fn set_soundboard_clips(&self, value: ModelRc<ClipModel>) {
+        self.data.props.borrow_mut().soundboard_clips = Some(value);
+    }
+    pub fn set_soundboard_status(&self, value: SharedString) {
+        self.data.props.borrow_mut().soundboard_status = value;
+    }
+    #[must_use]
+    pub fn get_soundboard_enabled(&self) -> bool {
+        self.data.props.borrow().soundboard_enabled
+    }
+    #[must_use]
+    pub fn get_soundboard_clips(&self) -> Vec<ClipModel> {
+        self.data
+            .props
+            .borrow()
+            .soundboard_clips
+            .as_ref()
+            .map(ModelRc::iter)
+            .unwrap_or_default()
+    }
+    #[must_use]
+    pub fn get_soundboard_status(&self) -> SharedString {
+        self.data.props.borrow().soundboard_status.clone()
+    }
     #[must_use]
     pub fn get_dsp_active(&self) -> bool {
         self.data.props.borrow().dsp_active
@@ -480,6 +519,12 @@ impl MainWindow {
     pub fn on_dsp_closed(&self, callback: impl FnMut() + 'static) {
         self.data.callbacks.borrow_mut().dsp_closed = Some(Box::new(callback));
     }
+    pub fn on_soundboard_triggered(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().soundboard_triggered = Some(Box::new(callback));
+    }
+    pub fn on_soundboard_stop_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().soundboard_stop_requested = Some(Box::new(callback));
+    }
 
     // -- test invokers ---------------------------------------------------
     pub fn invoke_channel_volume_changed(&self, index: i32, volume: f32) {
@@ -552,6 +597,16 @@ impl MainWindow {
             cb();
         }
     }
+    pub fn invoke_soundboard_triggered(&self, clip_id: &str) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().soundboard_triggered.as_mut() {
+            cb(SharedString::from(clip_id));
+        }
+    }
+    pub fn invoke_soundboard_stop_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().soundboard_stop_requested.as_mut() {
+            cb();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -615,7 +670,8 @@ impl TrayIcon {
 
 pub mod stub_generated {
     pub use super::{
-        ChannelModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel, TrayIcon,
+        ChannelModel, ClipModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel,
+        TrayIcon,
     };
 }
 

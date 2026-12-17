@@ -54,6 +54,7 @@ mod engine;
 pub mod mixer;
 mod process;
 pub mod session;
+pub mod soundboard;
 pub mod stream;
 mod system;
 pub mod watchdog;
@@ -66,6 +67,7 @@ pub use process::{
     display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of,
 };
 pub use session::is_obs_executable;
+pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
 pub use watchdog::WatchdogState;
 pub use stream::{StreamBusThread, StreamRenderSource};
 pub use system::detect_windows_capabilities;

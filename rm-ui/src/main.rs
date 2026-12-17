@@ -66,6 +66,8 @@ mod audio_bridge;
 mod config_bridge;
 mod dsp_editor;
 mod hotkeys;
+#[cfg(feature = "soundboard")]
+mod soundboard;
 
 use crate::app::ChannelsRefresh;
 use crate::ui::{MainWindow, TrayIcon};
@@ -179,7 +181,22 @@ fn main() -> anyhow::Result<()> {
         let state = state.lock();
         state.sync_to_window(&ui);
     }
+    // Product 3 soundboard (feature `soundboard`): scans the clip folder and
+    // registers the decoded clips with the engine handle. The bridge lives
+    // behind the UI state mutex so the IPC handler can trigger clips too.
+    #[cfg(feature = "soundboard")]
+    let soundboard_bridge = {
+        let base = state.lock().paths.base.clone();
+        let mut bridge = soundboard::SoundboardBridge::for_base_path(&base);
+        bridge.attach(engine.soundboard());
+        let loaded = bridge.entries().len();
+        tracing::info!(loaded, dir = %bridge.dir().display(), "soundboard ready");
+        Arc::new(Mutex::new(bridge))
+    };
+
     app::wire_callbacks(&ui, Arc::clone(&state));
+    #[cfg(feature = "soundboard")]
+    app::wire_soundboard_callbacks(&ui, Arc::clone(&soundboard_bridge));
 
     // Product 2 capture controller (thread #5 supervisor): keeps one process
     // loopback worker per live session, gated on the Windows build (§11.11).
@@ -220,6 +237,8 @@ fn main() -> anyhow::Result<()> {
         let synced_dsp = Arc::clone(&synced_dsp);
         #[cfg(feature = "ipc-api")]
         let ipc_server = ipc_server.clone();
+        #[cfg(feature = "soundboard")]
+        let soundboard_bridge = Arc::clone(&soundboard_bridge);
         refresh_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(UI_REFRESH_MS),
@@ -286,9 +305,18 @@ fn main() -> anyhow::Result<()> {
                     engine_for_timer.set_channel_dsp_config(id, saved);
                     synced_dsp.lock().insert(id);
                 }
+                #[cfg(all(feature = "soundboard", not(feature = "ipc-api")))]
+                let _ = &soundboard_bridge;
                 #[cfg(feature = "ipc-api")]
                 if let Some(server) = &ipc_server {
                     while let Some(request) = server.try_recv() {
+                        #[cfg(feature = "soundboard")]
+                        let response = handle_ipc_request_with_soundboard(
+                            &mut state,
+                            &soundboard_bridge,
+                            request.command,
+                        );
+                        #[cfg(not(feature = "soundboard"))]
                         let response = handle_ipc_request(&mut state, request.command);
                         let _ = request.reply.send(response);
                     }
@@ -437,6 +465,9 @@ fn handle_ipc_request(
 ) -> rm_ipc::types::IpcResponse {
     use rm_ipc::types::{IpcCommand, IpcResponse};
     match command {
+        IpcCommand::TriggerSoundboard { .. } | IpcCommand::StopSoundboard => IpcResponse::Error {
+            message: "soundboard feature is disabled in this build".to_owned(),
+        },
         IpcCommand::Ping => IpcResponse::Pong,
         IpcCommand::GetState => IpcResponse::StateSnapshot {
             json: serde_json::json!({
@@ -518,6 +549,66 @@ fn handle_ipc_request(
             }
             IpcResponse::Ok
         }
+    }
+}
+
+/// Applies one IPC command with the soundboard bridge attached.
+///
+/// Compiled with both `ipc-api` and `soundboard`. Soundboard commands are
+/// answered by the bridge; everything else falls through to
+/// [`handle_ipc_request`].
+#[cfg(all(feature = "ipc-api", feature = "soundboard"))]
+fn handle_ipc_request_with_soundboard(
+    state: &mut app::AppState,
+    bridge: &Arc<Mutex<soundboard::SoundboardBridge>>,
+    command: rm_ipc::types::IpcCommand,
+) -> rm_ipc::types::IpcResponse {
+    use rm_ipc::types::{IpcCommand, IpcResponse};
+    match command {
+        IpcCommand::TriggerSoundboard { clip, bus, volume } => {
+            let Some(volume) = rm_ipc::server::clamp_volume(volume) else {
+                return IpcResponse::Error {
+                    message: "volume must be finite".to_owned(),
+                };
+            };
+            let Ok(target_bus) = parse_bus(&bus) else {
+                return IpcResponse::Error {
+                    message: format!("unknown bus '{bus}'; expected \"Monitor\" or \"Stream\""),
+                };
+            };
+            let mut bridge = bridge.lock();
+            if bridge.trigger_on(clip.as_str(), target_bus, volume) {
+                IpcResponse::Ok
+            } else {
+                IpcResponse::Error {
+                    message: bridge.status().to_owned(),
+                }
+            }
+        }
+        IpcCommand::StopSoundboard => {
+            let mut bridge = bridge.lock();
+            if bridge.stop_all() {
+                IpcResponse::Ok
+            } else {
+                IpcResponse::Error {
+                    message: bridge.status().to_owned(),
+                }
+            }
+        }
+        other => handle_ipc_request(state, other),
+    }
+}
+
+/// Parses a bus name from the IPC protocol (`"Monitor"` / `"Stream"`, case
+/// insensitive).
+#[cfg(all(feature = "ipc-api", feature = "soundboard"))]
+fn parse_bus(bus: &str) -> Result<rm_audio::types::BusKind, ()> {
+    if bus.eq_ignore_ascii_case("monitor") {
+        Ok(rm_audio::types::BusKind::Monitor)
+    } else if bus.eq_ignore_ascii_case("stream") {
+        Ok(rm_audio::types::BusKind::Stream)
+    } else {
+        Err(())
     }
 }
 
@@ -691,6 +782,24 @@ mod ipc_tests {
     }
 
     #[test]
+    fn soundboard_commands_report_the_feature_is_disabled_without_soundboard() {
+        let mut state = state_with_channel("sb-off");
+        let trigger = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Monitor".to_owned(),
+            volume: 1.0,
+        };
+        match handle_ipc_request(&mut state, trigger) {
+            IpcResponse::Error { message } => assert!(message.contains("soundboard"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+        match handle_ipc_request(&mut state, IpcCommand::StopSoundboard) {
+            IpcResponse::Error { message } => assert!(message.contains("soundboard"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn mute_session_applies_the_requested_mute_state() {
         let mut state = state_with_channel("mute");
         let mute = IpcCommand::MuteSession {
@@ -810,5 +919,197 @@ mod ui_tests {
         // An out-of-range channel index is ignored.
         ui.invoke_channel_dsp_requested(7);
         assert!(!ui.get_dsp_active());
+    }
+}
+
+#[cfg(all(test, feature = "ipc-api", feature = "soundboard"))]
+// Test code relaxes the production lint policy for readability (§6.2 allows
+// local `#[allow]` with a justification).
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::missing_docs_in_private_items,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+mod ipc_soundboard_tests {
+    use super::handle_ipc_request_with_soundboard;
+    use crate::app::{AppState, DEFAULT_PROFILE_NAME};
+    use crate::soundboard::SoundboardBridge;
+    use crate::ui::MainWindow;
+    use parking_lot::Mutex;
+    use rm_audio::{encode_wav_pcm16, Soundboard, SoundboardPlayer};
+    use rm_config::types::RustMixerPaths;
+    use rm_ipc::types::{IpcCommand, IpcResponse};
+    use std::sync::Arc;
+
+    /// Builds a state + soundboard bridge with one clip (`airhorn`) and a
+    /// player consuming the trigger queue.
+    fn setup(
+        tag: &str,
+    ) -> (
+        AppState,
+        Arc<Mutex<SoundboardBridge>>,
+        Arc<Soundboard>,
+        SoundboardPlayer,
+        std::path::PathBuf,
+    ) {
+        let root = std::env::temp_dir().join(format!(
+            "rm-ui-ipc-sb-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let clip_dir = root.join(crate::soundboard::SOUNDBOARD_DIR);
+        std::fs::create_dir_all(&clip_dir).expect("clip dir");
+        // 2400 stereo frames = five 480-frame render blocks, so the voice is
+        // still sounding after one mix.
+        let bytes = encode_wav_pcm16(&[0.5_f32; 4800], 2);
+        std::fs::write(clip_dir.join("airhorn.wav"), bytes).expect("clip file");
+
+        let state = AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true)
+            .expect("state");
+        let mut bridge = SoundboardBridge::for_base_path(&root);
+        let handle = Arc::new(Soundboard::new());
+        let player = SoundboardPlayer::new(Arc::clone(&handle));
+        bridge.attach(Arc::clone(&handle));
+        (state, Arc::new(Mutex::new(bridge)), handle, player, root)
+    }
+
+    #[test]
+    fn trigger_soundboard_plays_the_named_clip_on_the_requested_bus() {
+        let (mut state, bridge, handle, mut player, root) = setup("trigger");
+        let command = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Stream".to_owned(),
+            volume: 0.5,
+        };
+        assert_eq!(
+            handle_ipc_request_with_soundboard(&mut state, &bridge, command),
+            IpcResponse::Ok
+        );
+        assert_eq!(bridge.lock().status(), "playing 'airhorn'");
+
+        // The engine player picks the trigger up on its next block and mixes
+        // it into the Stream Bus only.
+        let mut monitor = vec![0.0_f32; 960];
+        let mut stream = vec![0.0_f32; 960];
+        player.mix(&mut monitor, &mut stream, 480);
+        assert!(monitor.iter().all(|sample| *sample == 0.0));
+        // 0.5 * 0.5 = 0.25 on the first stream sample.
+        assert!((stream[0] - 0.25).abs() < 2e-3, "stream[0] = {}", stream[0]);
+        assert_eq!(handle.active_voices(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stop_soundboard_and_error_responses() {
+        let (mut state, bridge, _handle, mut player, root) = setup("errors");
+        let trigger = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Monitor".to_owned(),
+            volume: 1.0,
+        };
+        assert_eq!(
+            handle_ipc_request_with_soundboard(&mut state, &bridge, trigger),
+            IpcResponse::Ok
+        );
+        let mut monitor = vec![0.0_f32; 960];
+        let mut stream = vec![0.0_f32; 960];
+        player.mix(&mut monitor, &mut stream, 480);
+        assert_eq!(player.active_voices(), 1);
+
+        assert_eq!(
+            handle_ipc_request_with_soundboard(
+                &mut state,
+                &bridge,
+                IpcCommand::StopSoundboard
+            ),
+            IpcResponse::Ok
+        );
+        monitor.fill(0.0);
+        player.mix(&mut monitor, &mut stream, 480);
+        assert!(monitor.iter().all(|sample| *sample == 0.0));
+
+        let unknown = IpcCommand::TriggerSoundboard {
+            clip: "nope".to_owned(),
+            bus: "Monitor".to_owned(),
+            volume: 1.0,
+        };
+        match handle_ipc_request_with_soundboard(&mut state, &bridge, unknown) {
+            IpcResponse::Error { message } => assert!(message.contains("nope"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+        let bad_bus = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Rear".to_owned(),
+            volume: 1.0,
+        };
+        match handle_ipc_request_with_soundboard(&mut state, &bridge, bad_bus) {
+            IpcResponse::Error { message } => assert!(message.contains("Rear"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+        let nan = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Monitor".to_owned(),
+            volume: f32::NAN,
+        };
+        match handle_ipc_request_with_soundboard(&mut state, &bridge, nan) {
+            IpcResponse::Error { message } => assert!(message.contains("finite"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+        // A finite volume outside 0..1 is clamped rather than rejected.
+        let loud = IpcCommand::TriggerSoundboard {
+            clip: "airhorn".to_owned(),
+            bus: "Monitor".to_owned(),
+            volume: 3.5,
+        };
+        assert_eq!(
+            handle_ipc_request_with_soundboard(&mut state, &bridge, loud),
+            IpcResponse::Ok
+        );
+        monitor.fill(0.0);
+        stream.fill(0.0);
+        player.mix(&mut monitor, &mut stream, 480);
+        assert!(monitor.iter().any(|sample| *sample > 0.45), "clamped to full scale");
+        assert!(monitor.iter().all(|sample| *sample <= 1.0));
+        // Non-soundboard commands still reach the normal handler.
+        assert_eq!(
+            handle_ipc_request_with_soundboard(&mut state, &bridge, IpcCommand::Ping),
+            IpcResponse::Pong
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn soundboard_callbacks_trigger_and_stop_through_the_window() {
+        let (_state, bridge, handle, mut player, root) = setup("window");
+        let ui = MainWindow::new().expect("window");
+        crate::app::wire_soundboard_callbacks(&ui, Arc::clone(&bridge));
+        assert!(ui.get_soundboard_enabled());
+        assert_eq!(ui.get_soundboard_clips().len(), 1);
+        assert_eq!(ui.get_soundboard_clips()[0].id.as_str(), "airhorn");
+        assert!(ui.get_soundboard_clips()[0].label.as_str().contains("airhorn"));
+        assert_eq!(ui.get_soundboard_clips()[0].bus.as_str(), "Monitor");
+
+        ui.invoke_soundboard_triggered("airhorn");
+        assert_eq!(ui.get_soundboard_status().as_str(), "playing 'airhorn'");
+        let mut monitor = vec![0.0_f32; 960];
+        let mut stream = vec![0.0_f32; 960];
+        player.mix(&mut monitor, &mut stream, 480);
+        assert!(monitor.iter().any(|sample| *sample > 0.4));
+        assert_eq!(handle.active_voices(), 1);
+
+        ui.invoke_soundboard_triggered("missing");
+        assert!(ui.get_soundboard_status().as_str().contains("missing"));
+
+        ui.invoke_soundboard_stop_requested();
+        assert_eq!(ui.get_soundboard_status().as_str(), "soundboard stopped");
+        monitor.fill(0.0);
+        player.mix(&mut monitor, &mut stream, 480);
+        assert_eq!(player.active_voices(), 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

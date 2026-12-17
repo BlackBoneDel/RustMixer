@@ -242,6 +242,9 @@ pub struct MonitorMixer {
     /// Per-channel DSP configurations written by the UI/config layer. The
     /// mixer rebuilds a channel's chain when its configuration changes.
     dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
+    /// Product 3 soundboard player (render thread only; `None` until attached
+    /// through [`MonitorMixer::with_soundboard`]).
+    soundboard: Option<crate::soundboard::SoundboardPlayer>,
 }
 
 impl MonitorMixer {
@@ -308,7 +311,18 @@ impl MonitorMixer {
             stream_producer,
             meters,
             dsp_configs,
+            soundboard: None,
         })
+    }
+
+    /// Attaches the Product 3 soundboard player to the mixer.
+    ///
+    /// The player's voices are mixed into the bus blocks before the master
+    /// gain, so the Monitor/Stream master fader and mute also control them.
+    #[must_use]
+    pub fn with_soundboard(mut self, soundboard: crate::soundboard::SoundboardPlayer) -> Self {
+        self.soundboard = Some(soundboard);
+        self
     }
 
     /// Ensures every active session has a [`ChannelProcessor`] and drops the
@@ -406,6 +420,12 @@ impl RenderSource for MonitorMixer {
             processor.update_meters(state, frames);
         }
 
+        // Product 3 soundboard: mix queued clips into both buses before the
+        // master gain so the bus fader/mute also govern the soundboard.
+        if let Some(soundboard) = &mut self.soundboard {
+            soundboard.mix(block, stream_block, frames);
+        }
+
         // Master pass (Monitor Bus): one click-free ramp shared by both channels.
         let master_volume = self.master_volume.load(Ordering::Acquire).clamp(0.0, 1.0);
         let master_muted = self.master_muted.load(Ordering::Acquire) != 0;
@@ -459,6 +479,8 @@ pub struct AudioEngine {
     dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
     /// Shared master meters written by the mixer and read by the UI.
     meters: Arc<MasterMeters>,
+    /// Product 3 soundboard handle shared with the UI/IPC threads.
+    soundboard: Arc<crate::soundboard::Soundboard>,
     /// Consumer half of the Stream Bus block queue (thread #4 reads it).
     stream_consumer: Mutex<Option<crate::mixer::CaptureConsumer>>,
     /// Sender of the `SessionEvent` channel (`bounded(64)`), installed by the
@@ -530,6 +552,7 @@ impl AudioEngine {
             captures: Arc::new(CaptureHub::new()),
             dsp_configs: Arc::new(Mutex::new(std::collections::HashMap::new())),
             meters: Arc::new(MasterMeters::default()),
+            soundboard: Arc::new(crate::soundboard::Soundboard::new()),
             stream_consumer: Mutex::new(None),
             session_events: Mutex::new(None),
             stop_flag: Arc::new(AtomicU32::new(1)),
@@ -578,6 +601,15 @@ impl AudioEngine {
     #[must_use]
     pub fn master_meters(&self) -> Arc<MasterMeters> {
         Arc::clone(&self.meters)
+    }
+
+    /// Returns the Product 3 soundboard handle (clip bank + trigger queue).
+    ///
+    /// The render thread owns the queue consumer; UI and IPC code register
+    /// clips and queue triggers through this handle.
+    #[must_use]
+    pub fn soundboard(&self) -> Arc<crate::soundboard::Soundboard> {
+        Arc::clone(&self.soundboard)
     }
 
     /// Returns the capture hub shared by the capture threads and the engine.
@@ -689,7 +721,10 @@ impl AudioEngine {
             Some(stream_producer),
             Arc::clone(&self.dsp_configs),
             Arc::clone(&self.meters),
-        )?;
+        )?
+        .with_soundboard(crate::soundboard::SoundboardPlayer::new(Arc::clone(
+            &self.soundboard,
+        )));
         let stop_flag = Arc::clone(&self.stop_flag);
         stop_flag.store(0, Ordering::Release);
 
@@ -894,6 +929,56 @@ mod tests {
         assert_eq!(channel.vu_peak_r.load(Ordering::Acquire), 1.0);
         assert_eq!(channel.vu_rms_l.load(Ordering::Acquire), 1.0);
         assert_eq!(channel.vu_rms_r.load(Ordering::Acquire), 1.0);
+    }
+
+    #[test]
+    fn soundboard_voices_mix_into_the_bus_before_the_master_gain() {
+        use crate::soundboard::{encode_wav_pcm16, Soundboard, SoundboardPlayer};
+
+        let registry = Arc::new(SessionRegistry::new());
+        let master_volume = Arc::new(atomic_float::AtomicF32::new(0.5));
+        let master_muted = Arc::new(AtomicU32::new(0));
+        let soundboard = Arc::new(Soundboard::new());
+        let bytes = encode_wav_pcm16(&[0.5_f32; 8 * 480], 2);
+        soundboard.register("beep", &bytes).expect("register clip");
+        let player = SoundboardPlayer::new(Arc::clone(&soundboard));
+
+        let mut mixer = MonitorMixer::new(
+            Arc::clone(&registry),
+            Arc::clone(&master_volume),
+            Arc::clone(&master_muted),
+        )
+        .expect("mixer")
+        .with_soundboard(player);
+
+        assert!(soundboard.trigger("beep", BusKind::Monitor, 1.0));
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        // Two renders: the 10 ms master gain ramp settles on the second one.
+        mixer.render_block(&mut out, 480);
+        mixer.render_block(&mut out, 480);
+        // Soundboard sample 0.5 through the 0.5 master fader -> 0.25.
+        let tail = out[BLOCK_SAMPLES - 1].abs();
+        assert!((tail - 0.25).abs() < 1e-3, "soundboard tail {tail}");
+        assert_eq!(soundboard.active_voices(), 1);
+
+        // Master mute also silences the soundboard (it sits before the gain).
+        master_muted.store(1, Ordering::Release);
+        mixer.render_block(&mut out, 480);
+        mixer.render_block(&mut out, 480);
+        assert!(out.iter().all(|sample| sample.abs() < 1e-6));
+
+        // A Stream Bus clip does not leak into the Monitor Bus (fresh player
+        // so the mixer's player does not consume the trigger first).
+        let stream_board = Arc::new(Soundboard::new());
+        stream_board.register("beep", &bytes).expect("register clip");
+        let mut solo = SoundboardPlayer::new(Arc::clone(&stream_board));
+        assert!(stream_board.trigger("beep", BusKind::Stream, 1.0));
+        let mut monitor = vec![0.0_f32; BLOCK_SAMPLES];
+        let mut stream = vec![0.0_f32; BLOCK_SAMPLES];
+        solo.mix(&mut monitor, &mut stream, 480);
+        assert!(monitor.iter().all(|sample| *sample == 0.0));
+        assert!(stream.iter().any(|sample| sample.abs() > 0.4));
+        let _ = &mut mixer;
     }
 
     #[test]

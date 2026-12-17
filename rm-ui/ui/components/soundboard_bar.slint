@@ -1,0 +1,94 @@
+#[edition = "1.19"]
+// soundboard_bar.slint — Product 3 soundboard strip.
+//
+// One button per clip loaded from the soundboard folder, plus a stop button.
+// Clicking a clip emits `clip-triggered` with the clip id; Rust forwards the
+// request to the engine's soundboard handle on the clip's configured bus.
+
+export component SoundboardBar inherits Rectangle {
+    in property <[ClipModel]> clips: [];
+    in property <string> status-text: "";
+    in property <color> surface: #2a2a3c;
+    in property <color> text: #cdd6f4;
+    in property <color> muted-text: #a6adc8;
+    in property <color> accent: #61afef;
+    in property <color> border: #45475a;
+
+    callback clip-triggered(string);
+    callback stop-requested();
+
+    height: 44px;
+    background: root.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.border;
+
+    Text {
+        x: 10px;
+        y: 4px;
+        width: 70px;
+        height: 36px;
+        text: "Board";
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+
+    for clip[idx] in root.clips : Rectangle {
+        x: 84px + idx * 92px;
+        y: 8px;
+        width: 86px;
+        height: 28px;
+        background: clip.bus == "Stream" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: clip.label;
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        TouchArea {
+            clicked => { root.clip-triggered(clip.id); }
+        }
+    }
+
+    if root.clips.length == 0 : Text {
+        x: 84px;
+        y: 8px;
+        width: 300px;
+        height: 28px;
+        text: "No clips in the soundboard folder";
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: parent.width - 74px;
+        y: 8px;
+        width: 64px;
+        height: 28px;
+        background: root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Stop";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.stop-requested(); }
+        }
+    }
+}

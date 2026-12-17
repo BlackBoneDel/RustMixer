@@ -1259,6 +1259,49 @@ pub fn wire_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
     });
 }
 
+/// Wires the Product 3 soundboard strip to the shared soundboard bridge.
+///
+/// Publishes the clip list and status line to the window and forwards the
+/// `clip-triggered` / `stop-requested` callbacks to the bridge (which queues
+/// the request on the engine's bounded soundboard channel).
+#[cfg(feature = "soundboard")]
+pub fn wire_soundboard_callbacks(
+    ui: &MainWindow,
+    bridge: Arc<Mutex<crate::soundboard::SoundboardBridge>>,
+) {
+    refresh_soundboard_window(ui, &bridge.lock());
+
+    let weak_ui = ui.as_weak();
+    let bridge_for_trigger = Arc::clone(&bridge);
+    ui.on_soundboard_triggered(move |clip_id| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut guard = bridge_for_trigger.lock();
+        let _ = guard.trigger(clip_id.as_str());
+        refresh_soundboard_window(&ui, &guard);
+    });
+
+    let weak_ui = ui.as_weak();
+    let bridge_for_stop = Arc::clone(&bridge);
+    ui.on_soundboard_stop_requested(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut guard = bridge_for_stop.lock();
+        let _ = guard.stop_all();
+        refresh_soundboard_window(&ui, &guard);
+    });
+}
+
+/// Publishes the soundboard clip list and status line to the window.
+#[cfg(feature = "soundboard")]
+pub fn refresh_soundboard_window(ui: &MainWindow, bridge: &crate::soundboard::SoundboardBridge) {
+    ui.set_soundboard_enabled(true);
+    ui.set_soundboard_clips(slint::ModelRc::new(slint::VecModel::from(bridge.ui_model())));
+    ui.set_soundboard_status(bridge.status().into());
+}
+
 /// Resolves the default [`RustMixerPaths`] from `%LOCALAPPDATA%`.
 ///
 /// # Errors
