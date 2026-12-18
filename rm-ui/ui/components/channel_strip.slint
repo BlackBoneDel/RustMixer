@@ -18,6 +18,9 @@ export component ChannelStrip inherits Rectangle {
     in property <string> bus: "Monitor";
     // Product 3 exclusive mode: true while this channel owns the output.
     in property <bool> exclusive: false;
+    // Product 3 plugin slot: selected plugin id (empty = none) and bypass.
+    in property <string> plugin-id: "";
+    in property <bool> plugin-bypassed: false;
 
     in property <color> surface: #2a2a3c;
     in property <color> text: #cdd6f4;
@@ -33,6 +36,8 @@ export component ChannelStrip inherits Rectangle {
     callback move-right();
     callback dsp-requested();
     callback exclusive-toggled();
+    callback plugin-toggled();
+    callback plugin-bypass-toggled();
 
     width: 96px;
     height: 260px;
@@ -192,6 +197,60 @@ export component ChannelStrip inherits Rectangle {
 
         TouchArea {
             clicked => { root.exclusive-toggled(); }
+        }
+    }
+
+    // Plugin badge (Product 3, feature `clap-plugins`): shows the loaded
+    // plugin id, dimmed while bypassed. Click cycles the plugin picker
+    // (none -> each plugin offered by the host -> none).
+    Rectangle {
+        x: 8px;
+        y: 146px;
+        width: parent.width - 16px;
+        height: 22px;
+        background: root.plugin-id == "" ? root.border : (root.plugin-bypassed ? root.border : root.accent);
+        border-radius: 4px;
+
+        Text {
+            x: 2px;
+            y: 1px;
+            width: parent.width - 4px;
+            height: parent.height - 2px;
+            text: root.plugin-id == "" ? "fx: none" : root.plugin-id;
+            color: root.text;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        TouchArea {
+            clicked => { root.plugin-toggled(); }
+        }
+    }
+
+    // Plugin bypass toggle (Product 3): green while the plugin runs, grey
+    // while it is bypassed or when the slot is empty.
+    Rectangle {
+        x: 8px;
+        y: 172px;
+        width: parent.width - 16px;
+        height: 16px;
+        background: (root.plugin-id != "" && !root.plugin-bypassed) ? root.accent : root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.plugin-bypassed ? "bypassed" : "on";
+            color: root.text;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.plugin-bypass-toggled(); }
         }
     }
 

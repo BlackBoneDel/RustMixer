@@ -74,6 +74,21 @@ pub enum IpcCommand {
         /// Twitch channel login name, or `""` to disconnect.
         channel: String,
     },
+
+    /// Product 3 channel plugin (feature `clap-plugins`): select, bypass or
+    /// clear the plugin on one channel. `plugin_id` is the host plugin id
+    /// (e.g. `"native:gain-trim"`) and an empty `plugin_id` clears the slot;
+    /// `bypassed` toggles the loaded plugin. The handler answers
+    /// `IpcResponse::Error` when the `clap-plugins` feature is not compiled
+    /// in, the session is unknown or the host rejects the plugin.
+    SetChannelPlugin {
+        /// SessionInstanceIdentifier GUID string of the target session.
+        session_guid: String,
+        /// Host plugin id, or `""` to clear the slot.
+        plugin_id: String,
+        /// `true` to bypass the plugin, `false` to run it.
+        bypassed: bool,
+    },
 }
 
 /// Response from the `RustMixerControl` pipe server.
@@ -149,6 +164,16 @@ mod tests {
             },
             IpcCommand::SetChatChannel {
                 channel: String::new(),
+            },
+            IpcCommand::SetChannelPlugin {
+                session_guid: "{guid}".to_owned(),
+                plugin_id: "native:gain-trim".to_owned(),
+                bypassed: false,
+            },
+            IpcCommand::SetChannelPlugin {
+                session_guid: "{guid}".to_owned(),
+                plugin_id: String::new(),
+                bypassed: true,
             },
         ];
 

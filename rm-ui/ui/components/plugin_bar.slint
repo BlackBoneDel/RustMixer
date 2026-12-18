@@ -1,0 +1,48 @@
+#[edition = "1.19"]
+// plugin_bar.slint — Product 3 channel plugin strip (feature `clap-plugins`).
+//
+// The bar shows the plugins the host offers and where the channel controls
+// live. Rust owns the host (`PluginManager`), scans the descriptors and ships
+// instances to the audio thread through the channel mailbox; the per-channel
+// controls are the `fx` and bypass buttons on each ChannelStrip. A build
+// without the feature shows the strip dimmed with a "disabled" status line.
+
+export component PluginBar inherits Rectangle {
+    in property <bool> plugins-enabled: false;
+    in property <string> status-text: "plugins disabled in this build";
+    in property <color> surface: #2a2a3c;
+    in property <color> text: #cdd6f4;
+    in property <color> muted-text: #a6adc8;
+    in property <color> accent: #61afef;
+    in property <color> border: #45475a;
+
+    height: 32px;
+    background: root.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.border;
+    opacity: root.plugins-enabled ? 1.0 : 0.55;
+
+    Text {
+        x: 10px;
+        y: 0px;
+        width: 70px;
+        height: parent.height;
+        text: "Plugins";
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+
+    Text {
+        x: 84px;
+        y: 0px;
+        width: parent.width - 94px;
+        height: parent.height;
+        text: root.status-text;
+        color: root.text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

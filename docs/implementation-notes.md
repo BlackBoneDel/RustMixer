@@ -77,12 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **738 tests unitarios en 15 ejecuciones**
-   (rm-dsp 63, rm-audio 100, rm-config 33, rm-ipc 23, rm-chat 2 sin feature /
-   36 con `chat`, rm-watchdog 3, rm-ui 51 base, 58 con `ipc-api`, 55 con
-   `soundboard`, 65 con `soundboard,ipc-api`, 51 con `exclusive-mode`, 59 con
-   `exclusive-mode,ipc-api`, 66 con `chat`, 73 con `chat,ipc-api`) y
-   **227/227 mutantes muertos** en `mutate.py`, en siete oleadas: constantes de spec, clamps, signos,
+   `atomic_float`). Cobertura actual: **994 tests unitarios en 18 ejecuciones**
+   (rm-dsp 63, rm-audio 100, rm-audio con `clap-plugins` 115, rm-config 33,
+   rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
+   base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
+   con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
+   `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
+   **287/287 mutantes muertos** en `mutate.py`, en ocho oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -150,7 +151,7 @@ Todas están justificadas y son reversibles en una línea:
 | :--- | :--- | :--- |
 | Editor de DSP (M1) | Completo | `rm-ui/src/dsp_editor.rs`, `dsp_panel.slint`/`dsp_slider.slint`, `AppState::dsp_*`, `DspSink` → `AudioEngine::set_channel_dsp_config`, persistencia en el perfil. |
 | Soundboard (M2, feature `soundboard`) | Completo | `rm-audio::soundboard` (`Soundboard`, `SoundboardPlayer`, `decode_wav`, `encode_wav_pcm16`, WAV PCM16/float32 48 kHz mono/estéreo, máx. 60 s, 64 disparos en cola, 16 voces), mezcla en `MonitorMixer` antes del máster (`AudioEngine::soundboard()`), `rm-ipc::{TriggerSoundboard, StopSoundboard}`, `rm-ui/src/soundboard.rs` (`SoundboardBridge`), `soundboard_bar.slint` en `main.slint` (botones por clip + Stop), `app::wire_soundboard_callbacks`/`refresh_soundboard_window`, `IpcCommand` drenado en el timer UI. |
-| Plugins VST3/CLAP (feature `clap-plugins`) | Pendiente | `clack-host`, frontera de trait aislada del motor. |
+| Plugins VST3/CLAP (M5, feature `clap-plugins`) | Completo | `rm-audio::plugins`: `PluginFormat` (`Clap`/`Vst3`/`Native`, `as_str`/`parse`), `PluginDescriptor` + `validate()` (id 1..=96 sin espacios, nombre no vacío), `PluginError` (`InvalidDescriptor`, `UnknownPlugin`, `LoadFailed{id,reason}`, `NotAnEffect`, `SlotsFull`), traits `PluginInstance` (proceso in-place de un bloque estéreo, `reset`, `descriptor`, bypass) y `PluginHost` (`scan`, `instantiate`), efectos nativos integrados `NativeGainInstance` (`native:gain-trim`, ganancia 0..=2 con rampa por muestra de 0.002) y `NativePassthroughInstance` (`native:passthrough`) + `NativePluginHost`; buzón por canal `PluginMailbox`/`PluginSlotHandle` (`PLUGIN_MAILBOX_CAPACITY = 64`, `push` no bloqueante, `try_pop` con `try_lock` en el lado de audio) y `PluginSlot` (`drain_commands`, `process`, `reset`, `loaded_id`, `is_active`); `PluginManager` (dueño del host, `scan` ordenado, `select`/`set_bypassed`/`clear`/`selection`/`slot_handle`/`retain_sessions`, instancia en el hilo de UI y envía `PluginCommand::{Load, SetBypassed, Clear}`). Integración: `ChannelProcessor::{set_plugin_slot, plugin_slot, plugin_slot_mut}` y `process()` ejecuta el slot **después** de la cadena DSP y **antes** de la mezcla al bus (el fader entra por debajo); `MonitorMixer::with_plugin_manager`/`channel_plugin_active`, `AudioEngine::plugin_manager()` + adjunta el buzón al crear cada `ChannelProcessor`; `rm-ipc::SetChannelPlugin{session_guid, plugin_id, bypassed}` (vacío = limpiar, `bypassed` aplicado tras seleccionar); `rm-ui`: `AppState::{attach_plugin_manager, plugin_choices, set_channel_plugin, set_channel_plugin_bypassed, toggle_channel_plugin_bypass, clear_channel_plugin, cycle_channel_plugin, channel_has_plugin, plugin_status_label, plugin_feature_enabled}`, campos `plugin_id`/`plugin_bypassed` en `ChannelViewModel`/`ChannelModel`, `plugin_bar.slint` + badge `fx`/bypass en `channel_strip.slint`, callbacks `channel-plugin-requested`/`channel-plugin-bypass-toggled` vía `app::wire_plugin_callbacks`; builds sin la feature muestran `"plugins disabled in this build"` y el comando IPC responde `Error`. |
 | Modo exclusivo (M3, feature `exclusive-mode`) | Completo | `rm-audio::exclusive::{ExclusiveMode, ExclusiveOwner}` (flag `AtomicU32` + dueño `AtomicU64`, etiqueta en mutex fuera del hilo de audio), `MonitorMixer::with_exclusive_mode` (solo el dueño se mezcla, al Monitor; resto silenciado; Stream Bus en silencio; soundboard en pausa; sin ducking de canales suspendidos), `AudioEngine::exclusive_mode()`/`build_mixer`, `rm-ipc::SetExclusiveMode{session_guid}`, `AppState::{attach_exclusive_mode,enter_exclusive,leave_exclusive,toggle_channel_exclusive,exclusive_active,exclusive_owner_label}`, botón `EX` en `channel_strip.slint` + banner `exclusive-active/exclusive-owner` en `main.slint`, `app::wire_exclusive_callbacks`/`refresh_exclusive_window`. |
 | Chat de Twitch (M4, feature `chat`) | Completo | `rm-chat`: `error.rs` (`ChatError`), `config.rs` (`ChatConfig`, validación de host/port/nick/token/canales, `pass_command_value`, `is_anonymous`, canales normalizados `#lowercase`), `irc.rs` (parser IRCv3 puro: tags con desescape `\s \: \r \n \\`, prefijo, `PRIVMSG`/`PING`/`PONG`/`001`/`JOIN`/`ERROR`, tope `MAX_LINE_BYTES = 8 KiB`), `transport.rs` (`ChatTransport` + `LineRead::{Line,Eof,WouldBlock}` + `MemoryTransport`), `client.rs` (`ChatClient`: handshake `CAP REQ`/`PASS`/`NICK`/`JOIN`, presupuesto `HANDSHAKE_MAX_LINES = 32`, respuesta `PONG`, eventos en cola acotada `CHAT_EVENT_CHANNEL_CAPACITY = 64`, `drain_events`, `say()` con sanitizado y `MAX_OUTGOING_CHARS = 500`), `tcp.rs` (`TcpTransport` con timeouts de lectura/escritura, framing CRLF y `TcpTransportFactory`), `runtime.rs` (`ChatRuntime`: hilo dedicado `rm-chat` con runtime Tokio multi-hilo propio — hilo #7 de §0.5 — y `stop()` con join). `rm-ipc::SetChatChannel{channel}`; `rm-ui/src/chat.rs` (`ChatBridge`, tope `MAX_VISIBLE_MESSAGES = 8`, variables `RUSTMIXER_TWITCH_{TOKEN,NICK,HOST,PORT}`), `AppState::{attach_chat_bridge, chat_bridge, poll_chat, connect_chat, disconnect_chat, set_chat_transport}`, `ChatTransportProvider`, `chat_bar.slint` en `main.slint` (`chat-enabled`/`chat-status`/`chat-transcript`/`chat-channel`, callbacks `chat-connect-requested`/`chat-disconnect-requested`), `app::{wire_chat_callbacks, refresh_chat_window, refresh_chat_disabled}`. En builds sin `chat` la barra queda deshabilitada y el comando IPC responde `Error`. |
 
@@ -195,7 +196,7 @@ Todas están justificadas y son reversibles en una línea:
     manifests de `serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
     `indexmap`, `winnow`, `crossbeam-*`, etc. para usar rutas locales y
     eliminar herencia de workspace/`[lints]`), `bootstrap.sh`, `run-tests.sh`
-    y `mutate.py` (227 mutantes, informe JSON en
+    y `mutate.py` (287 mutantes, informe JSON en
     `tools/linux-verify/mutants-report.json`, ignorado por git). No es miembro
     del workspace principal y no entra en el producto.
 14. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta
@@ -280,6 +281,32 @@ Todas están justificadas y son reversibles en una línea:
     abre sockets en tests. El bridge recorta el transcript a 8 líneas
     (`MAX_VISIBLE_MESSAGES`) y se desconecta solo si llega
     `ChatEvent::Disconnected`.
+26. **Host de plugins como frontera de traits (feature `clap-plugins`):** el
+    documento canónico nombra `clack-host` (y el wrapper CLAP-VST3) para
+    Windows, pero `clack-host` y el SDK de VST3 no son vendorizables en este
+    entorno offline y crates.io/red no están disponibles. `rm-audio::plugins`
+    define la **frontera** exacta que consume el mezclador: `PluginHost`
+    (`scan` → `Vec<PluginDescriptor>`, `instantiate` → `Box<dyn PluginInstance>`)
+    y `PluginInstance` (`process(&mut [f32], frames)` in-place, `reset`,
+    `descriptor`, `is_bypassed`/`set_bypassed`). Un host `clack-host` o VST3
+    real sólo implementa esos dos traits; no cambian el mezclador, el protocolo
+    IPC ni la UI. Para ejercitar el camino completo sin archivos dinámicos se
+    incluyen dos **efectos nativos** (`native:gain-trim`, `native:passthrough`)
+    y `NativePluginHost`; el formato `Native` los distingue de `Clap`/`Vst3`
+    (todos los formatos comparten `PluginDescriptor`, validación y buzón).
+    Orden en el canal: la cadena DSP integrada (ganancia → puerta → de-esser →
+    EQ → compresor → limitador → ducking) y **después** el plugin, **antes** de
+    la mezcla al bus, de modo que el fader/mute del canal y los másteres siguen
+    gobernando la salida del plugin. Sin bloqueo en el hilo de audio: el slot
+    sólo usa `try_lock` sobre el buzón (si está contendido, el comando espera
+    al siguiente bloque) y el host se consulta **únicamente** en el hilo de UI
+    (que instancia el plugin y envía `Box<dyn PluginInstance>` por el buzón).
+    Un solo slot por canal (`MAX_PLUGINS_PER_CHANNEL = 1`); los instrumentos se
+    rechazan con `PluginError::NotAnEffect` (`is_effect == false`) y el
+    identificador se limita a 96 caracteres sin espacios. Los plugins no
+    participan en el modo exclusivo distinto del resto del canal (el canal
+    suspendido no se procesa, así que su plugin tampoco suena) y no se
+    persisten en el perfil (selección efímera de sesión).
 
 ---
 
@@ -322,4 +349,11 @@ Todas están justificadas y son reversibles en una línea:
      `ChatRuntime` sobre Tokio en hilo dedicado), `rm-ui/src/chat.rs`
      (`ChatBridge`), `ChatBar` en `main.slint`, `SetChatChannel` en el API IPC
      y `app::{wire_chat_callbacks, refresh_chat_window, refresh_chat_disabled}`.
-   - **Pendiente:** plugins VST3/CLAP (`clack-host`, feature `clap-plugins`).
+   - **Plugins VST3/CLAP (hecho):** `rm-audio/src/plugins.rs` (frontera
+     `PluginHost`/`PluginInstance`, efectos nativos `native:gain-trim` y
+     `native:passthrough`, buzón por canal `PluginMailbox`/`PluginSlot`,
+     `PluginManager`), integración en `ChannelProcessor`/`MonitorMixer`/
+     `AudioEngine`, comando IPC `set_channel_plugin`, `PluginBar` + badge `fx`
+     y bypass en `channel_strip.slint`, y `app::{wire_plugin_callbacks}`.
+     Queda como trabajo de host real implementar `PluginHost` sobre
+     `clack-host`/VST3 (desviación 26).

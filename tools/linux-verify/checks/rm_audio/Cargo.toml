@@ -8,6 +8,7 @@ default = ["audio-core"]
 audio-core = []
 process-loopback = []
 diagnostics = []
+clap-plugins = []
 
 [lib]
 path = "../../../../crates/rm-audio/src/lib.rs"

@@ -42,6 +42,7 @@ run() {
 cd "$HERE"
 run rm-dsp     rm-dsp --lib
 run rm-audio   rm-audio --lib
+run rm-audio-plugins rm-audio --lib --features clap-plugins
 run rm-config  rm-config --lib
 run rm-ipc     rm-ipc --lib
 run rm-chat    rm-chat --lib
@@ -55,5 +56,7 @@ run rm-ui-ex   rm-ui --bin rustmixer --features exclusive-mode
 run rm-ui-exipc rm-ui --bin rustmixer --features exclusive-mode,ipc-api
 run rm-ui-chat rm-ui --bin rustmixer --features chat
 run rm-ui-chatipc rm-ui --bin rustmixer --features chat,ipc-api
+run rm-ui-plugins rm-ui --bin rustmixer --features clap-plugins
+run rm-ui-pluginsipc rm-ui --bin rustmixer --features clap-plugins,ipc-api
 
 exit $status

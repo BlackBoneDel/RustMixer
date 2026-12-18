@@ -36,6 +36,8 @@ use parking_lot::Mutex;
 use rm_dsp::chain::DspChain;
 use rm_dsp::gain::Gain;
 use rm_dsp::types::DspConfig;
+#[cfg(feature = "clap-plugins")]
+use crate::plugins::PluginSlot;
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -392,6 +394,10 @@ pub struct ChannelProcessor {
     bus: BusKind,
     /// Frames remaining in the 500 ms clip-flag hold (§3.1).
     clip_hold_frames: u32,
+    /// Product 3 plugin slot (feature `clap-plugins`), drained once per block
+    /// and processed after the built-in DSP chain.
+    #[cfg(feature = "clap-plugins")]
+    plugin_slot: Option<PluginSlot>,
 }
 
 impl ChannelProcessor {
@@ -424,7 +430,28 @@ impl ChannelProcessor {
             scratch: vec![0.0_f32; scratch_frames.saturating_mul(STEREO_CHANNELS)],
             bus: state.bus,
             clip_hold_frames: 0,
+            #[cfg(feature = "clap-plugins")]
+            plugin_slot: None,
         })
+    }
+
+    /// Attaches the channel's plugin slot (feature `clap-plugins`).
+    #[cfg(feature = "clap-plugins")]
+    pub fn set_plugin_slot(&mut self, slot: PluginSlot) {
+        self.plugin_slot = Some(slot);
+    }
+
+    /// Returns the channel's plugin slot, when attached.
+    #[cfg(feature = "clap-plugins")]
+    #[must_use]
+    pub fn plugin_slot(&self) -> Option<&PluginSlot> {
+        self.plugin_slot.as_ref()
+    }
+
+    /// Returns the channel's plugin slot mutably, when attached.
+    #[cfg(feature = "clap-plugins")]
+    pub fn plugin_slot_mut(&mut self) -> Option<&mut PluginSlot> {
+        self.plugin_slot.as_mut()
     }
 
     /// Rebuilds the DSP chain from a new [`DspConfig`].
@@ -511,6 +538,14 @@ impl ChannelProcessor {
         // DSP chain: gain -> gate -> de-esser -> EQ -> compressor -> limiter
         // -> ducking target.
         self.chain.process_interleaved(block, ducking_active);
+
+        // Product 3 plugin slot (feature `clap-plugins`): runs after the
+        // built-in chain and before the bus mixdown, so the channel fader,
+        // ducking and master gain still apply on top of the plugin output.
+        #[cfg(feature = "clap-plugins")]
+        if let Some(slot) = self.plugin_slot.as_mut() {
+            slot.process(block, frames);
+        }
     }
 
     /// Compares two blocks for residual signal (used to skip silent channels).
@@ -890,6 +925,66 @@ mod tests {
         // The mute ramp also takes a full block to reach silence.
         let last = proc.contribution(480)[2 * 479];
         assert!(last.abs() < 1e-3, "muted tail {last}");
+    }
+
+    #[cfg(feature = "clap-plugins")]
+    #[test]
+    fn a_channel_plugin_slot_runs_after_the_dsp_chain_before_the_bus() {
+        use crate::plugins::{NativeGainInstance, PluginCommand, PluginSlot, PluginSlotHandle};
+        let registry = SessionRegistry::new();
+        let desc = SessionDescriptor::from_com("guid-plugin", 13, "Plugged", "");
+        let state = registry.insert(&desc, BusKind::Monitor);
+        let (tx, rx) = capture_ring(2_048);
+        let mut proc = ChannelProcessor::new(&state, Some(rx), 480).expect("proc");
+        // The channel fader is at unity so the plugin's effect is measurable.
+        state.fader_volume.store(1.0, Ordering::Release);
+        let handle = PluginSlotHandle::new();
+        proc.set_plugin_slot(PluginSlot::new(handle.mailbox()));
+        assert!(proc.plugin_slot().is_some());
+
+        // No plugin loaded: the block passes through untouched.
+        tx.push_interleaved(&vec![0.5_f32; 2 * 480]);
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        assert!((proc.contribution(480)[2 * 479] - 0.5).abs() < 1e-3);
+
+        // A gain-0.25 plugin attenuates the channel output.
+        assert!(handle.send(PluginCommand::Load(Box::new(NativeGainInstance::new(0.25)))));
+        tx.push_interleaved(&vec![0.5_f32; 2 * 480]);
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        let tail = proc.contribution(480)[2 * 479];
+        assert!((tail - 0.125).abs() < 1e-3, "plugin tail {tail}");
+        assert!(proc.plugin_slot().expect("slot").is_active());
+
+        // Bypassing the plugin restores the dry signal.
+        assert!(handle.send(PluginCommand::SetBypassed(true)));
+        tx.push_interleaved(&vec![0.5_f32; 2 * 480]);
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        let tail = proc.contribution(480)[2 * 479];
+        assert!((tail - 0.5).abs() < 1e-3, "bypassed tail {tail}");
+
+        // The fader still applies on top of the plugin output.
+        assert!(handle.send(PluginCommand::SetBypassed(false)));
+        state.fader_volume.store(0.5, Ordering::Release);
+        tx.push_interleaved(&vec![0.5_f32; 2 * 480]);
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        let tail = proc.contribution(480)[2 * 479];
+        assert!((tail - 0.0625).abs() < 1e-3, "fader plus plugin tail {tail}");
+        assert!(proc.plugin_slot_mut().is_some());
+
+        // Attaching a second slot replaces the first.
+        let other = PluginSlotHandle::new();
+        assert!(other.send(PluginCommand::Load(Box::new(NativeGainInstance::new(2.0)))));
+        proc.set_plugin_slot(PluginSlot::new(other.mailbox()));
+        tx.push_interleaved(&vec![0.5_f32; 2 * 480]);
+        let _ = proc.pull_input(480);
+        proc.process(&state, 480, false);
+        // 0.5 input * 0.5 fader * 2.0 new plugin gain = 0.5.
+        let tail = proc.contribution(480)[2 * 479];
+        assert!((tail - 0.5).abs() < 1e-3, "replaced slot tail {tail}");
     }
 
     #[test]

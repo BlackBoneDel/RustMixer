@@ -172,6 +172,8 @@ pub struct ChannelModel {
     pub has_error: bool,
     pub bus: SharedString,
     pub exclusive: bool,
+    pub plugin_id: SharedString,
+    pub plugin_bypassed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -247,6 +249,8 @@ struct MainWindowProps {
     chat_status: SharedString,
     chat_transcript: SharedString,
     chat_channel: SharedString,
+    plugin_enabled: bool,
+    plugin_status: SharedString,
 }
 
 #[allow(clippy::type_complexity)]
@@ -272,6 +276,8 @@ struct MainWindowCallbacks {
     exclusive_leave_requested: Option<Box<dyn FnMut()>>,
     chat_connect_requested: Option<Box<dyn FnMut(SharedString)>>,
     chat_disconnect_requested: Option<Box<dyn FnMut()>>,
+    channel_plugin_requested: Option<Box<dyn FnMut(i32)>>,
+    channel_plugin_bypass_toggled: Option<Box<dyn FnMut(i32)>>,
 }
 
 struct WindowData {
@@ -437,6 +443,20 @@ impl MainWindow {
     pub fn set_chat_channel(&self, value: SharedString) {
         self.data.props.borrow_mut().chat_channel = value;
     }
+    pub fn set_plugin_enabled(&self, value: bool) {
+        self.data.props.borrow_mut().plugin_enabled = value;
+    }
+    pub fn set_plugin_status(&self, value: SharedString) {
+        self.data.props.borrow_mut().plugin_status = value;
+    }
+    #[must_use]
+    pub fn get_plugin_enabled(&self) -> bool {
+        self.data.props.borrow().plugin_enabled
+    }
+    #[must_use]
+    pub fn get_plugin_status(&self) -> SharedString {
+        self.data.props.borrow().plugin_status.clone()
+    }
     #[must_use]
     pub fn get_chat_enabled(&self) -> bool {
         self.data.props.borrow().chat_enabled
@@ -588,6 +608,12 @@ impl MainWindow {
     pub fn on_chat_disconnect_requested(&self, callback: impl FnMut() + 'static) {
         self.data.callbacks.borrow_mut().chat_disconnect_requested = Some(Box::new(callback));
     }
+    pub fn on_channel_plugin_requested(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_plugin_requested = Some(Box::new(callback));
+    }
+    pub fn on_channel_plugin_bypass_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_plugin_bypass_toggled = Some(Box::new(callback));
+    }
 
     // -- test invokers ---------------------------------------------------
     pub fn invoke_channel_volume_changed(&self, index: i32, volume: f32) {
@@ -688,6 +714,16 @@ impl MainWindow {
     pub fn invoke_chat_disconnect_requested(&self) {
         if let Some(cb) = self.data.callbacks.borrow_mut().chat_disconnect_requested.as_mut() {
             cb();
+        }
+    }
+    pub fn invoke_channel_plugin_requested(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_plugin_requested.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_channel_plugin_bypass_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_plugin_bypass_toggled.as_mut() {
+            cb(index);
         }
     }
 }

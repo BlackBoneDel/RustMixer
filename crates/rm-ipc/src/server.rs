@@ -194,7 +194,8 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
         }
         IpcCommand::StopSoundboard
         | IpcCommand::SetExclusiveMode { .. }
-        | IpcCommand::SetChatChannel { .. } => Ok(()),
+        | IpcCommand::SetChatChannel { .. }
+        | IpcCommand::SetChannelPlugin { .. } => Ok(()),
         IpcCommand::GetState | IpcCommand::Ping => Ok(()),
     }
 }
@@ -612,6 +613,36 @@ mod tests {
         validate_command, MAX_MESSAGE_BYTES, REPLY_TIMEOUT_MS, REQUEST_CHANNEL_CAPACITY,
     };
     use crate::types::{IpcCommand, IpcResponse};
+
+    #[test]
+    fn set_channel_plugin_wire_format_is_tagged_snake_case() {
+        let json = serde_json::to_string(&IpcCommand::SetChannelPlugin {
+            session_guid: "{guid}".to_owned(),
+            plugin_id: "native:gain-trim".to_owned(),
+            bypassed: true,
+        })
+        .expect("serialize set_channel_plugin");
+        assert_eq!(
+            json,
+            "{\"command\":\"set_channel_plugin\",\"session_guid\":\"{guid}\",\"plugin_id\":\"native:gain-trim\",\"bypassed\":true}"
+        );
+        let clear = serde_json::to_string(&IpcCommand::SetChannelPlugin {
+            session_guid: "{guid}".to_owned(),
+            plugin_id: String::new(),
+            bypassed: false,
+        })
+        .expect("serialize set_channel_plugin clear");
+        assert_eq!(
+            clear,
+            "{\"command\":\"set_channel_plugin\",\"session_guid\":\"{guid}\",\"plugin_id\":\"\",\"bypassed\":false}"
+        );
+        assert!(validate_command(&IpcCommand::SetChannelPlugin {
+            session_guid: "{guid}".to_owned(),
+            plugin_id: "native:gain-trim".to_owned(),
+            bypassed: true,
+        })
+        .is_ok());
+    }
 
     #[test]
     fn set_chat_channel_wire_format_is_tagged_snake_case() {

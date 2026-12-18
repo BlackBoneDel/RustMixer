@@ -11,6 +11,7 @@ default          = ["audio-core"]
 audio-core       = []
 process-loopback = [] # ActivateAudioInterfaceAsync + IAgileObject (Product 2)
 diagnostics      = [] # WAV recorder, extended stats
+clap-plugins     = [] # Product 3: VST3/CLAP plugin hosting boundary
 
 [dependencies]
 windows           = { workspace = true }

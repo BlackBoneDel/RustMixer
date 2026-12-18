@@ -57,6 +57,8 @@ mod process;
 pub mod session;
 pub mod soundboard;
 pub mod stream;
+#[cfg(feature = "clap-plugins")]
+pub mod plugins;
 mod system;
 pub mod watchdog;
 mod wasapi;
@@ -72,4 +74,9 @@ pub use session::is_obs_executable;
 pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
 pub use watchdog::WatchdogState;
 pub use stream::{StreamBusThread, StreamRenderSource};
+#[cfg(feature = "clap-plugins")]
+pub use plugins::{
+    NativeGainInstance, NativePluginHost, PluginCommand, PluginDescriptor, PluginError,
+    PluginFormat, PluginHost, PluginInstance, PluginMailbox, PluginSlot, PluginSlotHandle,
+};
 pub use system::detect_windows_capabilities;

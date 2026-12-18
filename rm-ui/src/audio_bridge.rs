@@ -44,6 +44,8 @@ pub fn pending_channel_from_event(event: &SessionEvent) -> Option<(SessionId, Ch
                 has_error: false,
                 bus: rm_audio::types::BusKind::Monitor,
                 exclusive: false,
+                plugin_id: String::new(),
+                plugin_bypassed: false,
             },
         )),
         _ => None,

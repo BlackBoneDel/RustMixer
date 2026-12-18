@@ -58,6 +58,11 @@ pub struct ChannelViewModel {
     pub bus: BusKind,
     /// True while this channel owns exclusive mode (Product 3).
     pub exclusive: bool,
+    /// Plugin slot summary for the channel strip: the selected plugin id
+    /// (empty when none) and whether it is bypassed (feature `clap-plugins`).
+    pub plugin_id: String,
+    /// True when the channel's plugin is bypassed.
+    pub plugin_bypassed: bool,
 }
 
 impl ChannelViewModel {
@@ -82,6 +87,8 @@ impl ChannelViewModel {
             has_error: false,
             bus: profile.bus,
             exclusive: false,
+            plugin_id: String::new(),
+            plugin_bypassed: false,
         }
     }
 }
@@ -112,6 +119,11 @@ impl DspSink {
         (self.0)(id, config);
     }
 }
+
+/// Engine-side plugin manager handle (feature `clap-plugins`): `Some` once
+/// the engine is attached in a build with the feature.
+#[cfg(feature = "clap-plugins")]
+pub type PluginManagerHandle = Arc<rm_audio::plugins::PluginManager>;
 
 /// Provider of chat transports (feature `chat`): production uses
 /// [`rm_chat::TcpTransportFactory`]; tests inject a scripted factory so the
@@ -242,6 +254,10 @@ pub struct AppState {
     /// Mirror of the exclusive owner for the view model (`None` when normal
     /// mixing is active).
     exclusive_owner: Option<rm_audio::ExclusiveOwner>,
+    /// Product 3 plugin manager shared with the mixer (feature `clap-plugins`,
+    /// `None` until [`AppState::attach_plugin_manager`]).
+    #[cfg(feature = "clap-plugins")]
+    live_plugins: Option<PluginManagerHandle>,
     /// Product 3 chat bridge (feature `chat`; `None` in default builds).
     #[cfg(feature = "chat")]
     chat_bridge: Option<Arc<Mutex<crate::chat::ChatBridge>>>,
@@ -312,6 +328,8 @@ impl AppState {
             live_dsp_sink: None,
             live_exclusive: None,
             exclusive_owner: None,
+            #[cfg(feature = "clap-plugins")]
+            live_plugins: None,
             #[cfg(feature = "chat")]
             chat_bridge: None,
             #[cfg(feature = "chat")]
@@ -510,6 +528,8 @@ impl AppState {
                 has_error: channel.has_error,
                 bus: bus_label(channel.bus).into(),
                 exclusive: channel.exclusive,
+                plugin_id: channel.plugin_id.as_str().into(),
+                plugin_bypassed: channel.plugin_bypassed,
             })
             .collect()
     }
@@ -610,6 +630,242 @@ impl AppState {
         let owner_id = self.exclusive_owner.as_ref().map(|owner| owner.session_id);
         for channel in &mut self.channels {
             channel.exclusive = owner_id.is_some() && channel.session_id == owner_id;
+        }
+    }
+
+    // ======================================================================
+    // PRODUCT 3 — CHANNEL PLUGINS (feature `clap-plugins`)
+    // ======================================================================
+
+    /// Attaches the engine's plugin manager so the UI plugin controls reach
+    /// the channel mailboxes (`AudioEngine::plugin_manager`).
+    #[cfg(feature = "clap-plugins")]
+    pub fn attach_plugin_manager(&mut self, manager: PluginManagerHandle) {
+        self.live_plugins = Some(manager);
+    }
+
+    /// Returns the plugin ids the host offers, as `(id, label)` pairs in the
+    /// manager's scan order. Empty when no plugin manager is attached.
+    #[must_use]
+    pub fn plugin_choices(&self) -> Vec<(String, String)> {
+        #[cfg(not(feature = "clap-plugins"))]
+        {
+            return Vec::new();
+        }
+        #[cfg(feature = "clap-plugins")]
+        self.live_plugins
+            .as_ref()
+            .map(|manager| {
+                manager
+                    .scan()
+                    .into_iter()
+                    .map(|descriptor| {
+                        let label =
+                            format!("{} ({})", descriptor.name, descriptor.format.as_str());
+                        (descriptor.id, label)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Selects `plugin_id` for the channel at `index` (empty clears the slot).
+    ///
+    /// Returns `true` when the request was applied. The plugin is instantiated
+    /// on this (UI) thread and shipped to the audio thread through the
+    /// channel's mailbox, so the render loop never calls the host.
+    pub fn set_channel_plugin(&mut self, index: usize, plugin_id: &str) -> bool {
+        #[cfg(not(feature = "clap-plugins"))]
+        {
+            let _ = (index, plugin_id);
+            false
+        }
+        #[cfg(feature = "clap-plugins")]
+        {
+            let Some(manager) = self.live_plugins.clone() else {
+                self.status_text = "plugin manager unavailable".to_owned();
+                return false;
+            };
+            let Some(channel) = self.channels.get_mut(index) else {
+                return false;
+            };
+            let Some(session_id) = channel.session_id else {
+                self.status_text = "channel has no live session".to_owned();
+                return false;
+            };
+            match manager.select(session_id, plugin_id) {
+                Ok(Some(descriptor)) => {
+                    channel.plugin_id = descriptor.id.clone();
+                    channel.plugin_bypassed = false;
+                    self.status_text = format!("plugin: {}", descriptor.name);
+                    true
+                }
+                Ok(None) => {
+                    channel.plugin_id.clear();
+                    channel.plugin_bypassed = false;
+                    self.status_text = "plugin cleared".to_owned();
+                    true
+                }
+                Err(error) => {
+                    self.status_text = format!("plugin error: {error}");
+                    false
+                }
+            }
+        }
+    }
+
+    /// Returns `true` when the channel at `index` has a plugin selected.
+    #[must_use]
+    pub fn channel_has_plugin(&self, index: usize) -> bool {
+        self.channels
+            .get(index)
+            .is_some_and(|channel| !channel.plugin_id.is_empty())
+    }
+
+    /// Bypasses (`true`) or re-enables (`false`) the plugin on the channel at
+    /// `index`. Returns `true` when a plugin is loaded and the flag was posted
+    /// to the channel mailbox.
+    pub fn set_channel_plugin_bypassed(&mut self, index: usize, bypassed: bool) -> bool {
+        #[cfg(not(feature = "clap-plugins"))]
+        {
+            let _ = (index, bypassed);
+            false
+        }
+        #[cfg(feature = "clap-plugins")]
+        {
+            let Some(manager) = self.live_plugins.clone() else {
+                return false;
+            };
+            let Some(channel) = self.channels.get_mut(index) else {
+                return false;
+            };
+            if channel.plugin_id.is_empty() {
+                return false;
+            }
+            let Some(session_id) = channel.session_id else {
+                return false;
+            };
+            if !manager.set_bypassed(session_id, bypassed) {
+                return false;
+            }
+            channel.plugin_bypassed = bypassed;
+            self.status_text = if bypassed {
+                "plugin bypassed".to_owned()
+            } else {
+                "plugin enabled".to_owned()
+            };
+            true
+        }
+    }
+
+    /// Cycles the channel's plugin slot: no plugin -> each plugin the host
+    /// offers -> clear. This is the action behind the channel strip's plugin
+    /// badge (a click has no room for a picker in the strip).
+    pub fn cycle_channel_plugin(&mut self, index: usize) -> bool {
+        let choices = self.plugin_choices();
+        let current = self
+            .channels
+            .get(index)
+            .map(|channel| channel.plugin_id.clone())
+            .unwrap_or_default();
+        let next = if current.is_empty() {
+            choices
+                .first()
+                .map(|(id, _)| Some(id.clone()))
+                .unwrap_or(None)
+        } else {
+            choices
+                .iter()
+                .position(|(id, _)| *id == current)
+                .and_then(|position| choices.get(position + 1).map(|(id, _)| id.clone()))
+        };
+        if !self.plugin_feature_enabled() {
+            return false;
+        }
+        match next {
+            Some(id) => self.set_channel_plugin(index, id.as_str()),
+            None => {
+                let had = self.clear_channel_plugin(index);
+                if had {
+                    true
+                } else {
+                    self.status_text = "no plugins available".to_owned();
+                    false
+                }
+            }
+        }
+    }
+
+    /// Toggles the bypass flag of the plugin on the channel at `index`.
+    pub fn toggle_channel_plugin_bypass(&mut self, index: usize) -> bool {
+        let target = self
+            .channels
+            .get(index)
+            .is_some_and(|channel| !channel.plugin_bypassed);
+        self.set_channel_plugin_bypassed(index, target)
+    }
+
+    /// Clears the plugin on the channel at `index`.
+    ///
+    /// Returns `true` when a plugin was selected before the call.
+    pub fn clear_channel_plugin(&mut self, index: usize) -> bool {
+        #[cfg(not(feature = "clap-plugins"))]
+        {
+            let _ = index;
+            false
+        }
+        #[cfg(feature = "clap-plugins")]
+        {
+            let Some(channel) = self.channels.get_mut(index) else {
+                return false;
+            };
+            if channel.plugin_id.is_empty() {
+                return false;
+            }
+            let session_id = channel.session_id;
+            if let (Some(manager), Some(session_id)) = (self.live_plugins.clone(), session_id) {
+                let _ = manager.clear(session_id);
+            }
+            channel.plugin_id.clear();
+            channel.plugin_bypassed = false;
+            self.status_text = "plugin cleared".to_owned();
+            true
+        }
+    }
+
+    /// Returns the plugin ids offered by the host joined as a display string.
+    /// Without the `clap-plugins` feature the label says so, so a default
+    /// build's plugin strip is visibly disabled.
+    #[must_use]
+    pub fn plugin_status_label(&self) -> String {
+        #[cfg(not(feature = "clap-plugins"))]
+        {
+            "plugins disabled in this build".to_owned()
+        }
+        #[cfg(feature = "clap-plugins")]
+        {
+            let choices = self.plugin_choices();
+            if choices.is_empty() {
+                return "no plugins".to_owned();
+            }
+            choices
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    }
+
+    /// Returns `true` when the build includes the `clap-plugins` feature.
+    #[must_use]
+    pub fn plugin_feature_enabled(&self) -> bool {
+        #[cfg(feature = "clap-plugins")]
+        {
+            true
+        }
+        #[cfg(not(feature = "clap-plugins"))]
+        {
+            false
         }
     }
 
@@ -1073,6 +1329,8 @@ impl AppState {
         }
         ui.set_exclusive_active(self.exclusive_active());
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
+        ui.set_plugin_enabled(self.plugin_feature_enabled());
+        ui.set_plugin_status(self.plugin_status_label().as_str().into());
     }
 
     /// Copies the whole view state into the Slint window properties.
@@ -1096,6 +1354,8 @@ impl AppState {
         )));
         ui.set_exclusive_active(self.exclusive_active());
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
+        ui.set_plugin_enabled(self.plugin_feature_enabled());
+        ui.set_plugin_status(self.plugin_status_label().as_str().into());
     }
 
     /// Applies one [`rm_audio::types::SessionEvent`] from the engine's bounded
@@ -1134,6 +1394,8 @@ impl AppState {
                     has_error: false,
                     bus: BusKind::Monitor,
                     exclusive: false,
+                    plugin_id: String::new(),
+                    plugin_bypassed: false,
                 });
                 let key = guid.0.clone();
                 let entry = self.profile.channels.entry(key.clone()).or_insert_with(|| {
@@ -1550,6 +1812,49 @@ pub fn refresh_exclusive_window(ui: &MainWindow, state: &AppState) {
     ui.set_exclusive_owner(state.exclusive_owner_label().as_str().into());
 }
 
+/// Wires the Product 3 plugin strip and the per-channel plugin controls.
+///
+/// The plugin strip stays visible in every build: the channel badge cycles the
+/// picker and the bypass button toggles the loaded plugin. In a build without
+/// the `clap-plugins` feature the callbacks are no-ops and the strip shows the
+/// "plugins disabled in this build" status (see [`AppState::plugin_status_label`]).
+pub fn wire_plugin_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
+    let weak_ui = ui.as_weak();
+    let state_for_request = Arc::clone(&state);
+    ui.on_channel_plugin_requested(move |index| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let mut state = state_for_request.lock();
+        let _ = state.cycle_channel_plugin(idx);
+        ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+            state.channel_model(),
+        )));
+        ui.set_status_text(state.status_text.as_str().into());
+        ui.set_plugin_status(state.plugin_status_label().as_str().into());
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_bypass = Arc::clone(&state);
+    ui.on_channel_plugin_bypass_toggled(move |index| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let mut state = state_for_bypass.lock();
+        let _ = state.toggle_channel_plugin_bypass(idx);
+        ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+            state.channel_model(),
+        )));
+        ui.set_status_text(state.status_text.as_str().into());
+    });
+}
+
 /// Wires the Product 3 chat strip to the shared chat bridge (feature `chat`).
 ///
 /// The bar is enabled only when the `chat` feature is compiled in; the
@@ -1725,6 +2030,8 @@ mod tests {
                 has_error: false,
                 bus,
                 exclusive: false,
+                plugin_id: String::new(),
+                plugin_bypassed: false,
             });
         }
         let mode = Arc::new(rm_audio::exclusive::ExclusiveMode::new());
@@ -1929,6 +2236,8 @@ mod tests {
             has_error: false,
             bus: BusKind::Monitor,
             exclusive: false,
+            plugin_id: String::new(),
+            plugin_bypassed: false,
         });
         assert!(!fresh.enter_exclusive(0));
         assert!(!fresh.leave_exclusive());
@@ -2053,6 +2362,8 @@ mod tests {
             has_error: false,
             bus: BusKind::Monitor,
             exclusive: false,
+            plugin_id: String::new(),
+            plugin_bypassed: false,
         });
 
         assert!(state.set_channel_volume(0, 0.25));
@@ -2259,6 +2570,8 @@ mod tests {
             has_error: false,
             bus: BusKind::Monitor,
             exclusive: false,
+            plugin_id: String::new(),
+            plugin_bypassed: false,
         });
         state.channels.push(ChannelViewModel {
             session_id: None,
@@ -2274,6 +2587,8 @@ mod tests {
             has_error: false,
             bus: BusKind::Monitor,
             exclusive: false,
+            plugin_id: String::new(),
+            plugin_bypassed: false,
         });
         assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Stream));
         assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Monitor));
@@ -2655,6 +2970,289 @@ mod tests {
         state.refresh_dsp_panel(&ui);
         assert!(!ui.get_dsp_active());
         assert_eq!(ui.get_dsp_channel_name().as_str(), "");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ======================================================================
+    // PRODUCT 3 — CHANNEL PLUGINS
+    // ======================================================================
+
+    /// Builds a state with one live channel and the engine's native plugin
+    /// manager attached.
+    #[cfg(feature = "clap-plugins")]
+    fn plugin_state(tag: &str) -> (AppState, Arc<rm_audio::plugins::PluginManager>, std::path::PathBuf) {
+        let root = temp_root(tag);
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        state.channels.push(ChannelViewModel {
+            session_id: Some(SessionId::from_guid_str("g-plugin")),
+            session_guid: Some("g-plugin".to_owned()),
+            name: "Spotify".to_owned(),
+            volume: 1.0,
+            peak_l: 0.0,
+            peak_r: 0.0,
+            muted: false,
+            clipped: false,
+            pending: false,
+            loop_warning: false,
+            has_error: false,
+            bus: BusKind::Monitor,
+            exclusive: false,
+            plugin_id: String::new(),
+            plugin_bypassed: false,
+        });
+        let manager = Arc::new(rm_audio::plugins::PluginManager::native());
+        state.attach_plugin_manager(Arc::clone(&manager));
+        (state, manager, root)
+    }
+
+    #[cfg(not(feature = "clap-plugins"))]
+    #[test]
+    fn plugin_controls_are_inert_without_the_clap_plugins_feature() {
+        let root = temp_root("plugin-off");
+        let mut state = AppState::new(
+            RustMixerPaths::under(&root),
+            DEFAULT_PROFILE_NAME,
+            true,
+        )
+        .expect("state");
+        let profile = ChannelProfile::for_session(SessionGuid("g-off".to_owned()));
+        state
+            .channels
+            .push(ChannelViewModel::from_profile(&profile, "Spotify"));
+        // The status label and feature flag report the disabled build.
+        assert!(!state.plugin_feature_enabled());
+        assert_eq!(state.plugin_status_label(), "plugins disabled in this build");
+        assert!(state.plugin_choices().is_empty());
+        // Every plugin action is a safe no-op and leaves the status line alone.
+        assert!(!state.set_channel_plugin(0, "native:gain-trim"));
+        assert!(!state.clear_channel_plugin(0));
+        assert!(!state.toggle_channel_plugin_bypass(0));
+        assert!(!state.cycle_channel_plugin(0));
+        assert!(!state.channel_has_plugin(0));
+        assert_eq!(state.status_text, "ready");
+        assert!(state.channels[0].plugin_id.is_empty());
+        // The window properties reflect the disabled build.
+        let ui = MainWindow::new().expect("window");
+        state.sync_to_window(&ui);
+        assert!(!ui.get_plugin_enabled());
+        assert_eq!(ui.get_plugin_status().as_str(), "plugins disabled in this build");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(feature = "clap-plugins"))]
+    #[test]
+    fn plugin_badge_cycles_are_inert_without_the_feature() {
+        let root = temp_root("plugin-cycle-off");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let profile = ChannelProfile::for_session(SessionGuid("g-off2".to_owned()));
+        state
+            .channels
+            .push(ChannelViewModel::from_profile(&profile, "Discord"));
+        state.channels[0].plugin_id = "native:gain-trim".to_owned();
+        assert!(!state.cycle_channel_plugin(0));
+        assert_eq!(state.channels[0].plugin_id, "native:gain-trim");
+        assert!(!state.set_channel_plugin_bypassed(0, true));
+        assert!(!state.channels[0].plugin_bypassed);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "clap-plugins")]
+    #[test]
+    fn plugin_controls_with_no_manager_attached_report_the_reason() {
+        let root = temp_root("plugin-nomgr");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let mut profile = ChannelProfile::for_session(SessionGuid("g-nomgr".to_owned()));
+        profile.custom_name = Some("Spotify".to_owned());
+        let mut channel = ChannelViewModel::from_profile(&profile, "Spotify");
+        channel.session_id = Some(SessionId::from_guid_str("g-nomgr"));
+        state.channels.push(channel);
+        // A channel without a live session id cannot take a plugin even with
+        // the manager attached.
+        assert!(state.plugin_feature_enabled());
+        assert!(!state.set_channel_plugin(0, rm_audio::plugins::NATIVE_GAIN_ID));
+        assert_eq!(state.status_text, "plugin manager unavailable");
+
+        let manager = Arc::new(rm_audio::plugins::PluginManager::native());
+        state.attach_plugin_manager(manager);
+        // Now the manager is present, but the second channel has no session.
+        let mut offline = ChannelProfile::for_session(SessionGuid("g-offline".to_owned()));
+        offline.custom_name = Some("Offline".to_owned());
+        state
+            .channels
+            .push(ChannelViewModel::from_profile(&offline, "Offline"));
+        assert!(!state.set_channel_plugin(1, rm_audio::plugins::NATIVE_GAIN_ID));
+        assert_eq!(state.status_text, "channel has no live session");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "clap-plugins")]
+    #[test]
+    fn plugin_choices_list_the_native_host_effects() {
+        let (mut state, _manager, root) = plugin_state("plugin-choices");
+        assert!(state.plugin_feature_enabled());
+        let choices = state.plugin_choices();
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].0, rm_audio::plugins::NATIVE_GAIN_ID);
+        assert!(choices[0].1.contains("Gain Trim"), "{}", choices[0].1);
+        assert!(choices[0].1.contains("native"), "{}", choices[0].1);
+        assert_eq!(choices[1].0, rm_audio::plugins::NATIVE_PASSTHROUGH_ID);
+        assert_eq!(
+            state.plugin_status_label(),
+            "native:gain-trim, native:passthrough"
+        );
+        // Without an attached manager the picker is empty and says so.
+        let root2 = temp_root("plugin-none");
+        let state = AppState::new(
+            RustMixerPaths::under(&root2),
+            DEFAULT_PROFILE_NAME,
+            true,
+        )
+        .expect("state");
+        assert_eq!(state.plugin_status_label(), "no plugins");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[cfg(feature = "clap-plugins")]
+    #[test]
+    fn selecting_bypassing_and_clearing_a_channel_plugin_updates_the_model() {
+        let (mut state, manager, root) = plugin_state("plugin-select");
+        let session = SessionId::from_guid_str("g-plugin");
+
+        // Unknown plugins and unknown channels are rejected with a status line.
+        assert!(!state.set_channel_plugin(0, "com.missing.fx"));
+        assert!(state.status_text.contains("unknown plugin"), "{}", state.status_text);
+        assert!(!state.set_channel_plugin(5, rm_audio::plugins::NATIVE_GAIN_ID));
+        assert!(!state.channel_has_plugin(0));
+
+        // Selecting a valid plugin updates the channel view and the manager.
+        assert!(state.set_channel_plugin(0, rm_audio::plugins::NATIVE_GAIN_ID));
+        assert!(state.channel_has_plugin(0));
+        assert_eq!(state.channels[0].plugin_id, rm_audio::plugins::NATIVE_GAIN_ID);
+        assert!(!state.channels[0].plugin_bypassed);
+        assert!(state.status_text.starts_with("plugin: "), "{}", state.status_text);
+        assert!(manager.has_plugin(session));
+        assert_eq!(
+            manager.selection(session).plugin_id.as_deref(),
+            Some(rm_audio::plugins::NATIVE_GAIN_ID)
+        );
+
+        // The instance was shipped to the channel mailbox: a slot built on the
+        // same mailbox loads it.
+        let handle = manager.slot_handle(session);
+        let mut slot = rm_audio::plugins::PluginSlot::new(handle.mailbox());
+        let mut block = vec![0.5_f32; 4];
+        slot.process(&mut block, 2);
+        assert_eq!(
+            slot.loaded_id(),
+            Some(rm_audio::plugins::NATIVE_GAIN_ID)
+        );
+
+        // Bypass through the toggle and through the explicit setter.
+        assert!(state.toggle_channel_plugin_bypass(0));
+        assert!(state.channels[0].plugin_bypassed);
+        assert_eq!(state.status_text, "plugin bypassed");
+        assert!(manager.selection(session).bypassed);
+        assert!(!state.toggle_channel_plugin_bypass(0) == false);
+        assert!(!state.channels[0].plugin_bypassed);
+        assert_eq!(state.status_text, "plugin enabled");
+        assert!(state.set_channel_plugin_bypassed(0, true));
+        assert!(state.channels[0].plugin_bypassed);
+        assert!(state.set_channel_plugin_bypassed(0, false));
+        assert!(!state.channels[0].plugin_bypassed);
+
+        // Clearing removes the plugin from the model and the manager.
+        assert!(state.clear_channel_plugin(0));
+        assert!(!state.channel_has_plugin(0));
+        assert!(state.channels[0].plugin_id.is_empty());
+        assert!(!manager.has_plugin(session));
+        assert!(!state.clear_channel_plugin(0), "nothing left to clear");
+        assert!(!state.toggle_channel_plugin_bypass(0), "nothing to bypass");
+        assert!(!state.toggle_channel_plugin_bypass(7), "unknown channel");
+
+        // Selecting through set_channel_plugin with an empty id clears too.
+        assert!(state.set_channel_plugin(0, rm_audio::plugins::NATIVE_PASSTHROUGH_ID));
+        assert!(state.channel_has_plugin(0));
+        assert!(state.set_channel_plugin(0, "   "));
+        assert!(!state.channel_has_plugin(0));
+        assert_eq!(state.status_text, "plugin cleared");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "clap-plugins")]
+    #[test]
+    fn the_plugin_badge_cycles_none_through_each_effect_and_back() {
+        let (mut state, _manager, root) = plugin_state("plugin-cycle");
+        assert!(state.cycle_channel_plugin(0));
+        assert_eq!(state.channels[0].plugin_id, rm_audio::plugins::NATIVE_GAIN_ID);
+        assert!(state.cycle_channel_plugin(0));
+        assert_eq!(
+            state.channels[0].plugin_id,
+            rm_audio::plugins::NATIVE_PASSTHROUGH_ID
+        );
+        assert!(state.cycle_channel_plugin(0));
+        assert!(state.channels[0].plugin_id.is_empty());
+        assert_eq!(state.status_text, "plugin cleared");
+        // With no manager attached the cycle reports that nothing is offered.
+        let root2 = temp_root("plugin-cycle-none");
+        let paths = RustMixerPaths::under(&root2);
+        let mut bare = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let profile = ChannelProfile::for_session(SessionGuid("g-bare".to_owned()));
+        bare.channels
+            .push(ChannelViewModel::from_profile(&profile, "Bare"));
+        assert!(!bare.cycle_channel_plugin(0));
+        assert_eq!(bare.status_text, "no plugins available");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[cfg(feature = "clap-plugins")]
+    #[test]
+    fn plugin_callbacks_reach_the_window_and_the_window_mirrors_the_model() {
+        let (state, _manager, root) = plugin_state("plugin-window");
+        let ui = MainWindow::new().expect("window");
+        state.sync_to_window(&ui);
+        assert!(ui.get_plugin_enabled());
+        assert_eq!(
+            ui.get_plugin_status().as_str(),
+            "native:gain-trim, native:passthrough"
+        );
+        assert_eq!(ui.get_channels()[0].plugin_id.as_str(), "");
+        assert!(!ui.get_channels()[0].plugin_bypassed);
+
+        let state = Arc::new(Mutex::new(state));
+        super::wire_plugin_callbacks(&ui, Arc::clone(&state));
+
+        // Clicking the plugin badge loads the first effect.
+        ui.invoke_channel_plugin_requested(0);
+        assert_eq!(
+            ui.get_channels()[0].plugin_id.as_str(),
+            rm_audio::plugins::NATIVE_GAIN_ID
+        );
+        assert!(ui.get_status_text().as_str().starts_with("plugin: "));
+        // A second click moves to the next effect.
+        ui.invoke_channel_plugin_requested(0);
+        assert_eq!(
+            ui.get_channels()[0].plugin_id.as_str(),
+            rm_audio::plugins::NATIVE_PASSTHROUGH_ID
+        );
+        // The bypass button flips the flag on the model.
+        ui.invoke_channel_plugin_bypass_toggled(0);
+        assert!(ui.get_channels()[0].plugin_bypassed);
+        assert_eq!(ui.get_status_text().as_str(), "plugin bypassed");
+        ui.invoke_channel_plugin_bypass_toggled(0);
+        assert!(!ui.get_channels()[0].plugin_bypassed);
+        assert_eq!(ui.get_status_text().as_str(), "plugin enabled");
+        // A negative index is ignored.
+        ui.invoke_channel_plugin_requested(-1);
+        ui.invoke_channel_plugin_bypass_toggled(-1);
+        assert_eq!(
+            ui.get_channels()[0].plugin_id.as_str(),
+            rm_audio::plugins::NATIVE_PASSTHROUGH_ID
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

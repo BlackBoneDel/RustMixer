@@ -162,6 +162,10 @@ fn main() -> anyhow::Result<()> {
         // engine's shared handle.
         #[cfg(feature = "exclusive-mode")]
         state_guard.attach_exclusive_mode(engine.exclusive_mode());
+        // Product 3 channel plugins: the UI plugin controls write to the
+        // channel mailboxes through the engine's shared manager.
+        #[cfg(feature = "clap-plugins")]
+        state_guard.attach_plugin_manager(engine.plugin_manager());
     }
 
     // Starting the render loop is degradable (§9.2): a missing endpoint is
@@ -213,6 +217,7 @@ fn main() -> anyhow::Result<()> {
     app::refresh_chat_disabled(&ui);
 
     app::wire_callbacks(&ui, Arc::clone(&state));
+    app::wire_plugin_callbacks(&ui, Arc::clone(&state));
     app::wire_exclusive_callbacks(&ui, Arc::clone(&state));
     #[cfg(feature = "soundboard")]
     app::wire_soundboard_callbacks(&ui, Arc::clone(&soundboard_bridge));
@@ -565,6 +570,54 @@ fn handle_chat_command(state: &mut app::AppState, channel: &str) -> rm_ipc::type
     }
 }
 
+/// Applies an `IpcCommand::SetChannelPlugin` request.
+///
+/// With the `clap-plugins` feature compiled in, an empty `plugin_id` clears
+/// the channel's slot, otherwise the plugin is selected and the `bypassed`
+/// flag applied. Builds without the feature answer `IpcResponse::Error` so
+/// automation sees that the command did nothing.
+#[cfg(feature = "ipc-api")]
+fn handle_plugin_command(
+    state: &mut app::AppState,
+    session_guid: &str,
+    plugin_id: &str,
+    bypassed: bool,
+) -> rm_ipc::types::IpcResponse {
+    use rm_ipc::types::IpcResponse;
+    #[cfg(not(feature = "clap-plugins"))]
+    {
+        let _ = (state, session_guid, plugin_id, bypassed);
+        IpcResponse::Error {
+            message: "clap-plugins feature is disabled in this build".to_owned(),
+        }
+    }
+    #[cfg(feature = "clap-plugins")]
+    {
+        let Some(index) = state
+            .channels
+            .iter()
+            .position(|c| c.session_guid.as_deref() == Some(session_guid))
+        else {
+            return IpcResponse::Error {
+                message: format!("unknown session '{session_guid}'"),
+            };
+        };
+        if plugin_id.trim().is_empty() {
+            let _ = state.clear_channel_plugin(index);
+            return IpcResponse::Ok;
+        }
+        if !state.set_channel_plugin(index, plugin_id) {
+            return IpcResponse::Error {
+                message: state.status_text.clone(),
+            };
+        }
+        if bypassed {
+            let _ = state.set_channel_plugin_bypassed(index, true);
+        }
+        IpcResponse::Ok
+    }
+}
+
 /// Applies one IPC command to the UI state and builds the response.
 ///
 /// Compiled only with the `ipc-api` feature (Product 3 surface). The handler
@@ -586,6 +639,11 @@ fn handle_ipc_request(
         IpcCommand::SetChatChannel { channel } => {
             handle_chat_command(state, channel.as_str())
         }
+        IpcCommand::SetChannelPlugin {
+            session_guid,
+            plugin_id,
+            bypassed,
+        } => handle_plugin_command(state, session_guid.as_str(), plugin_id.as_str(), bypassed),
         IpcCommand::Ping => IpcResponse::Pong,
         IpcCommand::GetState => IpcResponse::StateSnapshot {
             json: serde_json::json!({
@@ -597,6 +655,8 @@ fn handle_ipc_request(
                     "volume": c.volume,
                     "muted": c.muted,
                     "bus": app::bus_label(c.bus),
+                    "plugin": c.plugin_id,
+                    "plugin_bypassed": c.plugin_bypassed,
                 })).collect::<Vec<_>>(),
             })
             .to_string(),
@@ -1119,7 +1179,99 @@ mod ipc_tests {
         assert!(!bridge.lock().is_connected());
     }
 
-}
+    #[cfg(not(feature = "clap-plugins"))]
+    #[test]
+    fn set_channel_plugin_reports_the_feature_is_disabled_without_clap_plugins() {
+        let mut state = state_with_channel("plugin-off");
+        let set = IpcCommand::SetChannelPlugin {
+            session_guid: "g-1".to_owned(),
+            plugin_id: "native:gain-trim".to_owned(),
+            bypassed: false,
+        };
+        match handle_ipc_request(&mut state, set) {
+            IpcResponse::Error { message } => {
+                assert!(message.contains("clap-plugins feature is disabled"), "{message}");
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "clap-plugins")]
+    #[test]
+    fn set_channel_plugin_selects_bypasses_and_clears_through_ipc() {
+        let mut state = state_with_channel("plugin-ipc");
+        state.channels[0].session_id = Some(rm_audio::types::SessionId::from_guid_str("g-1"));
+        let manager = std::sync::Arc::new(rm_audio::plugins::PluginManager::native());
+        state.attach_plugin_manager(std::sync::Arc::clone(&manager));
+
+        // Unknown session is rejected.
+        let unknown = IpcCommand::SetChannelPlugin {
+            session_guid: "nope".to_owned(),
+            plugin_id: rm_audio::plugins::NATIVE_GAIN_ID.to_owned(),
+            bypassed: false,
+        };
+        match handle_ipc_request(&mut state, unknown) {
+            IpcResponse::Error { message } => assert!(message.contains("unknown session"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+
+        // Unknown plugin is rejected with the manager's message.
+        let bad = IpcCommand::SetChannelPlugin {
+            session_guid: "g-1".to_owned(),
+            plugin_id: "com.missing.fx".to_owned(),
+            bypassed: false,
+        };
+        match handle_ipc_request(&mut state, bad) {
+            IpcResponse::Error { message } => assert!(message.contains("unknown plugin"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+        assert!(state.channels[0].plugin_id.is_empty());
+
+        // Selecting a valid plugin succeeds and shows up in the snapshot.
+        let select = IpcCommand::SetChannelPlugin {
+            session_guid: "g-1".to_owned(),
+            plugin_id: rm_audio::plugins::NATIVE_GAIN_ID.to_owned(),
+            bypassed: false,
+        };
+        assert_eq!(handle_ipc_request(&mut state, select), IpcResponse::Ok);
+        assert_eq!(state.channels[0].plugin_id, rm_audio::plugins::NATIVE_GAIN_ID);
+        assert!(!state.channels[0].plugin_bypassed);
+        match handle_ipc_request(&mut state, IpcCommand::GetState) {
+            IpcResponse::StateSnapshot { json } => {
+                let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+                assert_eq!(
+                    value["channels"][0]["plugin"].as_str(),
+                    Some(rm_audio::plugins::NATIVE_GAIN_ID)
+                );
+                assert_eq!(value["channels"][0]["plugin_bypassed"].as_bool(), Some(false));
+            }
+            other => panic!("expected snapshot, got {other:?}"),
+        }
+
+        // The `bypassed` flag is applied right after selecting.
+        let select_bypassed = IpcCommand::SetChannelPlugin {
+            session_guid: "g-1".to_owned(),
+            plugin_id: rm_audio::plugins::NATIVE_PASSTHROUGH_ID.to_owned(),
+            bypassed: true,
+        };
+        assert_eq!(handle_ipc_request(&mut state, select_bypassed), IpcResponse::Ok);
+        assert_eq!(
+            state.channels[0].plugin_id,
+            rm_audio::plugins::NATIVE_PASSTHROUGH_ID
+        );
+        assert!(state.channels[0].plugin_bypassed);
+
+        // An empty plugin id clears the slot.
+        let clear = IpcCommand::SetChannelPlugin {
+            session_guid: "g-1".to_owned(),
+            plugin_id: String::new(),
+            bypassed: false,
+        };
+        assert_eq!(handle_ipc_request(&mut state, clear), IpcResponse::Ok);
+        assert!(state.channels[0].plugin_id.is_empty());
+        assert!(!state.channels[0].plugin_bypassed);
+        assert!(!manager.has_plugin(rm_audio::types::SessionId::from_guid_str("g-1")));
+    }}
 
 #[cfg(test)]
 // Test code relaxes the production lint policy for readability (§6.2 allows
@@ -1397,6 +1549,7 @@ mod ipc_soundboard_tests {
         assert_eq!(player.active_voices(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
+
 
 
 

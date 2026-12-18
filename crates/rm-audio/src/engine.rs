@@ -248,6 +248,10 @@ pub struct MonitorMixer {
     /// Product 3 exclusive-mode handle shared with the UI/IPC threads
     /// (`None` until attached through [`MonitorMixer::with_exclusive_mode`]).
     exclusive: Option<Arc<crate::exclusive::ExclusiveMode>>,
+    /// Product 3 plugin manager (feature `clap-plugins`): consulted when a
+    /// processor is created or re-synced to attach its mailbox slot.
+    #[cfg(feature = "clap-plugins")]
+    plugins: Option<Arc<crate::plugins::PluginManager>>,
 }
 
 impl MonitorMixer {
@@ -316,7 +320,18 @@ impl MonitorMixer {
             dsp_configs,
             soundboard: None,
             exclusive: None,
+            #[cfg(feature = "clap-plugins")]
+            plugins: None,
         })
+    }
+
+    /// Attaches the Product 3 plugin manager to the mixer (feature
+    /// `clap-plugins`). Channels pick up their mailbox slot on the next sync.
+    #[cfg(feature = "clap-plugins")]
+    #[must_use]
+    pub fn with_plugin_manager(mut self, plugins: Arc<crate::plugins::PluginManager>) -> Self {
+        self.plugins = Some(plugins);
+        self
     }
 
     /// Attaches the Product 3 soundboard player to the mixer.
@@ -338,6 +353,21 @@ impl MonitorMixer {
     pub fn with_exclusive_mode(mut self, exclusive: Arc<crate::exclusive::ExclusiveMode>) -> Self {
         self.exclusive = Some(exclusive);
         self
+    }
+
+    /// Returns `true` when `session_id`'s channel currently runs an active
+    /// (loaded and not bypassed) plugin (feature `clap-plugins`).
+    ///
+    /// The channel must have been rendered at least once so its processor and
+    /// mailbox slot exist.
+    #[cfg(feature = "clap-plugins")]
+    #[must_use]
+    pub fn channel_plugin_active(&self, session_id: crate::types::SessionId) -> bool {
+        self.processors
+            .iter()
+            .find(|proc| proc.session_id == session_id)
+            .and_then(ChannelProcessor::plugin_slot)
+            .is_some_and(crate::plugins::PluginSlot::is_active)
     }
 
     /// Ensures every active session has a [`ChannelProcessor`] and drops the
@@ -370,6 +400,11 @@ impl MonitorMixer {
                                 if let Err(error) = processor.rebuild_chain(&cfg) {
                                     tracing::warn!(%error, session = ?state.session_id, "DSP config rejected");
                                 }
+                            }
+                            #[cfg(feature = "clap-plugins")]
+                            if let Some(plugins) = &self.plugins {
+                                let handle = plugins.slot_handle(state.session_id);
+                                processor.set_plugin_slot(crate::plugins::PluginSlot::new(handle.mailbox()));
                             }
                             self.processors.push(processor);
                         }
@@ -519,6 +554,10 @@ pub struct AudioEngine {
     soundboard: Arc<crate::soundboard::Soundboard>,
     /// Product 3 exclusive-mode handle shared with the UI/IPC threads.
     exclusive: Arc<crate::exclusive::ExclusiveMode>,
+    /// Product 3 plugin manager shared with the UI/IPC threads (feature
+    /// `clap-plugins`).
+    #[cfg(feature = "clap-plugins")]
+    plugins: Arc<crate::plugins::PluginManager>,
     /// Consumer half of the Stream Bus block queue (thread #4 reads it).
     stream_consumer: Mutex<Option<crate::mixer::CaptureConsumer>>,
     /// Sender of the `SessionEvent` channel (`bounded(64)`), installed by the
@@ -592,6 +631,8 @@ impl AudioEngine {
             meters: Arc::new(MasterMeters::default()),
             soundboard: Arc::new(crate::soundboard::Soundboard::new()),
             exclusive: Arc::new(crate::exclusive::ExclusiveMode::new()),
+            #[cfg(feature = "clap-plugins")]
+            plugins: Arc::new(crate::plugins::PluginManager::native()),
             stream_consumer: Mutex::new(None),
             session_events: Mutex::new(None),
             stop_flag: Arc::new(AtomicU32::new(1)),
@@ -655,6 +696,14 @@ impl AudioEngine {
     #[must_use]
     pub fn exclusive_mode(&self) -> Arc<crate::exclusive::ExclusiveMode> {
         Arc::clone(&self.exclusive)
+    }
+
+    /// Returns the Product 3 plugin manager shared with the mixer (feature
+    /// `clap-plugins`).
+    #[cfg(feature = "clap-plugins")]
+    #[must_use]
+    pub fn plugin_manager(&self) -> Arc<crate::plugins::PluginManager> {
+        Arc::clone(&self.plugins)
     }
 
     /// Returns the capture hub shared by the capture threads and the engine.
@@ -811,11 +860,14 @@ impl AudioEngine {
             Arc::clone(&self.meters),
         )
         .map(|mixer| {
-            mixer
+            let mixer = mixer
                 .with_soundboard(crate::soundboard::SoundboardPlayer::new(Arc::clone(
                     &self.soundboard,
                 )))
-                .with_exclusive_mode(Arc::clone(&self.exclusive))
+                .with_exclusive_mode(Arc::clone(&self.exclusive));
+            #[cfg(feature = "clap-plugins")]
+            let mixer = mixer.with_plugin_manager(Arc::clone(&self.plugins));
+            mixer
         })
     }
 
@@ -1728,6 +1780,90 @@ mod tests {
         assert!((out[BLOCK_SAMPLES - 1].abs() - 0.5).abs() < 1e-3);
         let _ = ExclusiveMode::new();
         let _ = CaptureHub::new();
+    }
+
+    #[cfg(feature = "clap-plugins")]
+    #[test]
+    fn engine_plugin_manager_reaches_the_mixer_channel_slot() {
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        let manager = engine.plugin_manager();
+        let descriptor =
+            crate::session::SessionDescriptor::from_com("guid-plug-handle", 52, "Plugged", "");
+        let state = engine.registry().insert(&descriptor, BusKind::Monitor);
+        state.fader_volume.store(1.0, Ordering::Release);
+        let producer = engine.capture_hub().register(state.session_id, 52, 16_384);
+        producer.push_interleaved(&vec![0.5_f32; 64 * BLOCK_SAMPLES]);
+
+        let mut mixer = engine.build_mixer(None).expect("mixer");
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        for _ in 0..2 {
+            mixer.render_block(&mut out, 480);
+        }
+        // No plugin selected: the channel renders dry and the slot is idle.
+        assert!(!mixer.channel_plugin_active(state.session_id));
+        assert!((out[BLOCK_SAMPLES - 1].abs() - 0.5).abs() < 1e-3);
+
+        // Selecting a plugin through the engine's manager posts the load to
+        // the channel's mailbox; the mixer drains it on its next block.
+        manager
+            .select(state.session_id, crate::plugins::NATIVE_GAIN_ID)
+            .expect("select")
+            .expect("descriptor");
+        for _ in 0..2 {
+            mixer.render_block(&mut out, 480);
+        }
+        assert!(mixer.channel_plugin_active(state.session_id));
+        // The native gain-trim defaults to unity, so the level stays at 0.5.
+        assert!((out[BLOCK_SAMPLES - 1].abs() - 0.5).abs() < 1e-3);
+
+        // Bypassing through the manager stops the plugin on the same mailbox.
+        assert!(manager.set_bypassed(state.session_id, true));
+        mixer.render_block(&mut out, 480);
+        assert!(!mixer.channel_plugin_active(state.session_id));
+
+        // Clearing through the manager unloads it entirely.
+        assert!(manager.set_bypassed(state.session_id, false));
+        mixer.render_block(&mut out, 480);
+        assert!(mixer.channel_plugin_active(state.session_id));
+        assert!(manager.clear(state.session_id));
+        mixer.render_block(&mut out, 480);
+        assert!(!mixer.channel_plugin_active(state.session_id));
+
+        // A mixer built without the manager and given one afterwards picks up
+        // the slot on its next render (the processor already existed).
+        let late_manager = Arc::new(crate::plugins::PluginManager::native());
+        let mut late = MonitorMixer::new(
+            Arc::clone(&engine.registry()),
+            Arc::clone(&engine.master_volume()),
+            Arc::clone(&engine.master_muted()),
+        )
+        .expect("late mixer")
+        .with_plugin_manager(Arc::clone(&late_manager));
+        let producer = engine.capture_hub().register(state.session_id, 53, 16_384);
+        let _ = producer;
+        let late_state =
+            crate::session::SessionDescriptor::from_com("guid-plug-late", 53, "Late", "");
+        let late_channel = engine.registry().insert(&late_state, BusKind::Monitor);
+        let mut late_out = vec![0.0_f32; BLOCK_SAMPLES];
+        // First render creates the processor (manager already attached).
+        late.render_block(&mut late_out, 480);
+        assert!(!late.channel_plugin_active(late_channel.session_id));
+        late_manager
+            .select(late_channel.session_id, crate::plugins::NATIVE_GAIN_ID)
+            .expect("select")
+            .expect("descriptor");
+        late.render_block(&mut late_out, 480);
+        assert!(late.channel_plugin_active(late_channel.session_id));
+
+        // A channel with no plugin slot attached (built without the manager)
+        // stays inactive.
+        let bare = MonitorMixer::new(
+            Arc::clone(&engine.registry()),
+            Arc::clone(&engine.master_volume()),
+            Arc::clone(&engine.master_muted()),
+        )
+        .expect("bare mixer");
+        assert!(!bare.channel_plugin_active(state.session_id));
     }
 
     #[test]
