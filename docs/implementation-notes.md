@@ -1,4 +1,4 @@
-# RustMixer — Notas de implementación (Products 1 y 2)
+# RustMixer — Notas de implementación (Products 1, 2 y 3)
 
 > Documento de apoyo al implementador. Complementa a
 > [`pre-code-package-v2.0.md`](pre-code-package-v2.0.md) (documento canónico) y
@@ -143,7 +143,7 @@ Todas están justificadas y son reversibles en una línea:
 | Captura (`capture.rs`) | Implementado (compilación Windows pendiente) | `CaptureWorker` (hilo #5 por proceso, `ActivateAudioInterfaceAsync` + `IAgileObject` vía `wasapi/capture.rs`, loopback shared, MMCSS `"Audio"`, gating por build ≥ 20348), `CaptureController` (arranque/parada/reconciliación de workers por sesión, degradado con `last_error`). |
 | Stream Bus (`stream.rs`, `wasapi/render.rs`) | Implementado (compilación Windows pendiente) | Hilo #4 `StreamBusThread` con `StreamRenderSource` sobre la cola de bloques; `RenderClient::open_device_by_id` para el dispositivo virtual `"RustMixer Stream"` o `stream_device_id`; degradado a silencio si el endpoint no abre. |
 | Watchdog (`watchdog.rs`) | Completo | `WatchdogState` (marcador `runtime.marker` en `logs/`: si existe al arrancar ⇒ `CrashRecovered`, se borra en cierre limpio), integrado en `main.rs`. |
-| IPC (feature `ipc-api`) | Parcial (feature-gated) | `main.rs` arranca `IpcServer`, drena peticiones en el timer y responde `handle_ipc_request` (Ping/GetState/SetMasterVol/SetVolume/MuteSession). No incluido en `default`. |
+| IPC (feature `ipc-api`) | Completo (feature-gated, no en `default`) | `main.rs` arranca `IpcServer`, drena peticiones en el timer y responde `handle_ipc_request`: `Ping`, `GetState` (incluye `plugin`/`plugin_bypassed` por canal), `SetMasterVol`, `SetVolume`, `MuteSession`, `TriggerSoundboard`/`StopSoundboard`, `SetExclusiveMode`, `SetChatChannel`, `SetChannelPlugin`; cada comando de Product 3 responde `Error` en builds sin su feature. |
 
 ### Tabla Product 3 (features opcionales)
 
@@ -301,6 +301,9 @@ Todas están justificadas y son reversibles en una línea:
     sólo usa `try_lock` sobre el buzón (si está contendido, el comando espera
     al siguiente bloque) y el host se consulta **únicamente** en el hilo de UI
     (que instancia el plugin y envía `Box<dyn PluginInstance>` por el buzón).
+    La feature de `rm-ui` (`clap-plugins = ["rm-audio/clap-plugins"]`) activa
+    la de `rm-audio` para que la frontera viva en el crate de audio y la UI no
+    duplique tipos; sigue sin estar en `default`.
     Un solo slot por canal (`MAX_PLUGINS_PER_CHANNEL = 1`); los instrumentos se
     rechazan con `PluginError::NotAnEffect` (`is_effect == false`) y el
     identificador se limita a 96 caracteres sin espacios. Los plugins no
@@ -357,3 +360,36 @@ Todas están justificadas y son reversibles en una línea:
      y bypass en `channel_strip.slint`, y `app::{wire_plugin_callbacks}`.
      Queda como trabajo de host real implementar `PluginHost` sobre
      `clack-host`/VST3 (desviación 26).
+
+---
+
+## 5. Cierre del proyecto (hitos M1–M6)
+
+Los cinco hitos de Product 3 y el cierre se completaron en la rama
+`arena/37e8c166-rustmixer`, cada uno con harness offline verde, 100 % de
+mutantes muertos y notas actualizadas:
+
+| Hito | Commit | Contenido | Tests (hasta ese hito) | Mutantes |
+| :--- | :--- | :--- | :---: | :---: |
+| M1 | `4ba4505` | Editor de DSP por canal (`dsp_editor.rs`, `dsp_panel.slint`, `DspSink` → `set_channel_dsp_config`, persistencia en el perfil) | acumulado hasta el hito | acumulado hasta el hito |
+| M2 | `bb7bfd8` | Soundboard (`rm-audio::soundboard`, `SoundboardBridge`, `soundboard_bar.slint`, IPC `trigger_soundboard`/`stop_soundboard`) | ↑ | ↑ |
+| M3 | `82497cb` | Modo exclusivo (`rm-audio::exclusive`, suspensión en el mezclador, IPC `set_exclusive_mode`, botón `EX` + banner) | ↑ | ↑ |
+| M4 | `3871fd9` | Chat de Twitch (`rm-chat`, `ChatBridge`, `chat_bar.slint`, IPC `set_chat_channel`, hilo Tokio #7 aislado) | 15 ejecuciones / 738 tests | 227/227 |
+| M5 | `b8e2a0d` | Host de plugins (`rm-audio::plugins`, efectos nativos, buzón por canal, `PluginManager`, IPC `set_channel_plugin`, `plugin_bar.slint` + badge `fx`/bypass) | 18 ejecuciones / 994 tests | 287/287 |
+| M6 | este commit | Cierre: README, notas, fila IPC actualizada y resumen de hitos (sin cambios de código) | 18 ejecuciones / 994 tests | 287/287 |
+
+### Estado final de verificación
+
+- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 994 tests, todas
+  verdes** (rm-dsp 63, rm-audio 100, rm-audio+`clap-plugins` 115, rm-config 33,
+  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 53/61/57/68/53/62/68/76/56/64).
+- `python3 tools/linux-verify/mutate.py` → **287/287 mutantes muertos**, sin
+  patrones perdidos.
+- `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
+  `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son
+  feature-gated y ninguno entra en `default`.
+- Pendiente fuera de este entorno (documentado en §4): compilación y QA en un
+  host Windows real (`cargo clippy --workspace --all-features`, `cargo fmt
+  --check`, `Cargo.lock`, validación de WASAPI/pipe/Slint reales y las métricas
+  de §9.3), y el host `clack-host`/VST3 real sobre la frontera de traits
+  (desviación 26).
