@@ -146,7 +146,7 @@ Todas están justificadas y son reversibles en una línea:
 | Editor de DSP (M1) | Completo | `rm-ui/src/dsp_editor.rs`, `dsp_panel.slint`/`dsp_slider.slint`, `AppState::dsp_*`, `DspSink` → `AudioEngine::set_channel_dsp_config`, persistencia en el perfil. |
 | Soundboard (M2, feature `soundboard`) | Completo | `rm-audio::soundboard` (`Soundboard`, `SoundboardPlayer`, `decode_wav`, `encode_wav_pcm16`, WAV PCM16/float32 48 kHz mono/estéreo, máx. 60 s, 64 disparos en cola, 16 voces), mezcla en `MonitorMixer` antes del máster (`AudioEngine::soundboard()`), `rm-ipc::{TriggerSoundboard, StopSoundboard}`, `rm-ui/src/soundboard.rs` (`SoundboardBridge`), `soundboard_bar.slint` en `main.slint` (botones por clip + Stop), `app::wire_soundboard_callbacks`/`refresh_soundboard_window`, `IpcCommand` drenado en el timer UI. |
 | Plugins VST3/CLAP (feature `clap-plugins`) | Pendiente | `clack-host`, frontera de trait aislada del motor. |
-| Modo exclusivo (feature `exclusive-mode`) | Pendiente | Suspensión del resto de sesiones y del Stream Bus mientras una app suena en exclusiva. |
+| Modo exclusivo (M3, feature `exclusive-mode`) | Completo | `rm-audio::exclusive::{ExclusiveMode, ExclusiveOwner}` (flag `AtomicU32` + dueño `AtomicU64`, etiqueta en mutex fuera del hilo de audio), `MonitorMixer::with_exclusive_mode` (solo el dueño se mezcla, al Monitor; resto silenciado; Stream Bus en silencio; soundboard en pausa; sin ducking de canales suspendidos), `AudioEngine::exclusive_mode()`/`build_mixer`, `rm-ipc::SetExclusiveMode{session_guid}`, `AppState::{attach_exclusive_mode,enter_exclusive,leave_exclusive,toggle_channel_exclusive,exclusive_active,exclusive_owner_label}`, botón `EX` en `channel_strip.slint` + banner `exclusive-active/exclusive-owner` en `main.slint`, `app::wire_exclusive_callbacks`/`refresh_exclusive_window`. |
 | Chat de Twitch (feature `chat`) | Pendiente | `rm-chat` con `tokio` solo bajo esta feature. |
 
 ### Notas de diseño de lo implementado
@@ -190,7 +190,7 @@ Todas están justificadas y son reversibles en una línea:
     manifests de `serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
     `indexmap`, `winnow`, `crossbeam-*`, etc. para usar rutas locales y
     eliminar herencia de workspace/`[lints]`), `bootstrap.sh`, `run-tests.sh`
-    y `mutate.py` (129 mutantes, informe JSON en
+    y `mutate.py` (167 mutantes, informe JSON en
     `tools/linux-verify/mutants-report.json`, ignorado por git). No es miembro
     del workspace principal y no entra en el producto.
 14. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta
@@ -213,7 +213,27 @@ Todas están justificadas y son reversibles en una línea:
     `reload()`; no se persisten en el perfil en este hito. El comando IPC
     `trigger_soundboard` ignora esos ajustes y usa el bus/volumen explícitos de
     la petición (validados con `clamp_volume` sobre `0.0..=1.0`).
-18. **Cola de disparos acotada:** `Soundboard::trigger` usa un canal
+19. **Modo exclusivo sin endpoints exclusivos reales (feature `exclusive-mode`):**
+    el documento canónico solo nombra la feature. Decisión: el modo exclusivo es
+    una **suspensión lógica** del mix — `rm-audio::exclusive::ExclusiveMode`
+    (flag `AtomicU32` + id de dueño `AtomicU64` + etiqueta tras un mutex que el
+    hilo de audio nunca toma). Mientras hay dueño, `MonitorMixer` solo procesa
+    ese canal (enrutado al **Monitor Bus** aunque su bus normal sea Stream), el
+    resto de canales se drena pero no se mezcla, sus medidores y su
+    *clip hold* se ponen a cero, el soundboard queda en pausa (los disparos
+    encolados no se consumen hasta salir) y el bloque del **Stream Bus es
+    silencio**. No se abre el endpoint en `AUDCLNT_SHAREMODE_EXCLUSIVE`.
+20. **Duckings en modo exclusivo:** los canales suspendidos no contribuyen al
+    OR de disparadores de ducking; el dueño sí. Así una app callada puede
+    sonar sin que un canal suspendido la atenúe.
+21. **Control del modo exclusivo:** botón `EX` por canal en
+    `channel_strip.slint`, banner con botón `Release` en `main.slint`
+    (`exclusive-active` / `exclusive-owner`), `AppState::{attach_exclusive_mode,
+    enter_exclusive, leave_exclusive, toggle_channel_exclusive}`, y comando IPC
+    `set_exclusive_mode { session_guid }` (`""` = salir). El dueño se libera
+    solo cuando su sesión desaparece (`SessionEvent::Disappeared`). En builds
+    sin `exclusive-mode` el comando IPC responde `Error`.
+22. **Cola de disparos acotada:** `Soundboard::trigger` usa un canal
     `bounded(64)` con `try_send`, de modo que un burst nunca bloquea al hilo de
     UI ni al hilo de audio (§3.1); con la cola llena devuelve `false`
     ("soundboard queue full"). El render tiene como máximo **16 voces**
@@ -253,6 +273,9 @@ Todas están justificadas y son reversibles en una línea:
      `%LOCALAPPDATA%\RustMixer\soundboard\*.wav`), `soundboard_bar.slint` y
      `AppState`/`app.rs` (`wire_soundboard_callbacks`, `refresh_soundboard_window`).
      Builds sin la feature responden `Error` a ambos comandos IPC.
-   - **Pendiente:** plugins VST3/CLAP (`clack-host`, feature `clap-plugins`),
-     modo exclusivo (feature `exclusive-mode`) y chat de Twitch (`rm-chat`,
-     feature `chat`).
+   - **Modo exclusivo (hecho):** `rm-audio/src/exclusive.rs` (handle
+     compartido), suspensión en `MonitorMixer::render_block`, comando IPC
+     `set_exclusive_mode`, botón `EX` por canal y banner con `Release`, con
+     liberación automática si la sesión dueña desaparece.
+   - **Pendiente:** plugins VST3/CLAP (`clack-host`, feature `clap-plugins`)
+     y chat de Twitch (`rm-chat`, feature `chat`).

@@ -50,5 +50,7 @@ run rm-ui      rm-ui --bin rustmixer
 run rm-ui-ipc  rm-ui --bin rustmixer --features ipc-api
 run rm-ui-sb   rm-ui --bin rustmixer --features soundboard
 run rm-ui-sbipc rm-ui --bin rustmixer --features soundboard,ipc-api
+run rm-ui-ex   rm-ui --bin rustmixer --features exclusive-mode
+run rm-ui-exipc rm-ui --bin rustmixer --features exclusive-mode,ipc-api
 
 exit $status

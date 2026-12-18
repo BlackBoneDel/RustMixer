@@ -171,6 +171,7 @@ pub struct ChannelModel {
     pub loop_warning: bool,
     pub has_error: bool,
     pub bus: SharedString,
+    pub exclusive: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -240,6 +241,8 @@ struct MainWindowProps {
     soundboard_enabled: bool,
     soundboard_clips: Option<ModelRc<ClipModel>>,
     soundboard_status: SharedString,
+    exclusive_active: bool,
+    exclusive_owner: SharedString,
 }
 
 #[allow(clippy::type_complexity)]
@@ -261,6 +264,8 @@ struct MainWindowCallbacks {
     dsp_closed: Option<Box<dyn FnMut()>>,
     soundboard_triggered: Option<Box<dyn FnMut(SharedString)>>,
     soundboard_stop_requested: Option<Box<dyn FnMut()>>,
+    channel_exclusive_toggled: Option<Box<dyn FnMut(i32)>>,
+    exclusive_leave_requested: Option<Box<dyn FnMut()>>,
 }
 
 struct WindowData {
@@ -402,6 +407,18 @@ impl MainWindow {
     pub fn set_soundboard_status(&self, value: SharedString) {
         self.data.props.borrow_mut().soundboard_status = value;
     }
+    pub fn set_exclusive_active(&self, value: bool) {
+        self.data.props.borrow_mut().exclusive_active = value;
+    }
+    pub fn set_exclusive_owner(&self, value: SharedString) {
+        self.data.props.borrow_mut().exclusive_owner = value;
+    }
+    pub fn get_exclusive_active(&self) -> bool {
+        self.data.props.borrow().exclusive_active
+    }
+    pub fn get_exclusive_owner(&self) -> SharedString {
+        self.data.props.borrow().exclusive_owner.clone()
+    }
     #[must_use]
     pub fn get_soundboard_enabled(&self) -> bool {
         self.data.props.borrow().soundboard_enabled
@@ -525,6 +542,12 @@ impl MainWindow {
     pub fn on_soundboard_stop_requested(&self, callback: impl FnMut() + 'static) {
         self.data.callbacks.borrow_mut().soundboard_stop_requested = Some(Box::new(callback));
     }
+    pub fn on_channel_exclusive_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_exclusive_toggled = Some(Box::new(callback));
+    }
+    pub fn on_exclusive_leave_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().exclusive_leave_requested = Some(Box::new(callback));
+    }
 
     // -- test invokers ---------------------------------------------------
     pub fn invoke_channel_volume_changed(&self, index: i32, volume: f32) {
@@ -604,6 +627,16 @@ impl MainWindow {
     }
     pub fn invoke_soundboard_stop_requested(&self) {
         if let Some(cb) = self.data.callbacks.borrow_mut().soundboard_stop_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_channel_exclusive_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_exclusive_toggled.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_exclusive_leave_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().exclusive_leave_requested.as_mut() {
             cb();
         }
     }

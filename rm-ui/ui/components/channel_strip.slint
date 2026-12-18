@@ -16,6 +16,8 @@ export component ChannelStrip inherits Rectangle {
     in property <bool> loop-warning: false;
     in property <bool> has-error: false;
     in property <string> bus: "Monitor";
+    // Product 3 exclusive mode: true while this channel owns the output.
+    in property <bool> exclusive: false;
 
     in property <color> surface: #2a2a3c;
     in property <color> text: #cdd6f4;
@@ -30,6 +32,7 @@ export component ChannelStrip inherits Rectangle {
     callback move-left();
     callback move-right();
     callback dsp-requested();
+    callback exclusive-toggled();
 
     width: 96px;
     height: 260px;
@@ -165,6 +168,30 @@ export component ChannelStrip inherits Rectangle {
 
         TouchArea {
             clicked => { root.dsp-requested(); }
+        }
+    }
+
+    // Exclusive-mode button (Product 3): hands the output to this channel.
+    Rectangle {
+        x: 64px;
+        y: 120px;
+        width: 24px;
+        height: 22px;
+        background: root.exclusive ? root.error : root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "EX";
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.exclusive-toggled(); }
         }
     }
 

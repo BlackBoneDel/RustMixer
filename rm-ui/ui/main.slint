@@ -51,6 +51,10 @@ export component MainWindow inherits Window {
     in property <[ClipModel]> soundboard-clips: [];
     in property <string> soundboard-status: "";
 
+    // Product 3 exclusive mode: visible while one session owns the output.
+    in property <bool> exclusive-active: false;
+    in property <string> exclusive-owner: "";
+
     // --- Callbacks to Rust ------------------------------------------------
     callback channel-volume-changed(int, float);
     callback channel-mute-toggled(int);
@@ -68,6 +72,8 @@ export component MainWindow inherits Window {
     callback dsp-closed();
     callback soundboard-triggered(string);
     callback soundboard-stop-requested();
+    callback channel-exclusive-toggled(int);
+    callback exclusive-leave-requested();
 
     // --- Layout -----------------------------------------------------------
     VerticalLayout {
@@ -120,6 +126,7 @@ export component MainWindow inherits Window {
                 loop-warning: channel.loop-warning;
                 has-error: channel.has-error;
                 bus: channel.bus;
+                exclusive: channel.exclusive;
                 surface: ThemeDark.surface;
                 text: ThemeDark.text;
                 muted-text: ThemeDark.text-muted;
@@ -132,6 +139,7 @@ export component MainWindow inherits Window {
                 move-left => { root.channel-moved(idx, idx - 1); }
                 move-right => { root.channel-moved(idx, idx + 1); }
                 dsp-requested => { root.channel-dsp-requested(idx); }
+                exclusive-toggled => { root.channel-exclusive-toggled(idx); }
             }
         }
 
@@ -194,6 +202,49 @@ export component MainWindow inherits Window {
             }
         }
 
+        // Product 3 exclusive-mode banner: replaces the hint that every other
+        // session and the Stream Bus are suspended while one app plays.
+        if root.exclusive-active : Rectangle {
+            height: 22px;
+            background: ThemeDark.error;
+            border-radius: 4px;
+
+            Text {
+                x: 8px;
+                y: 0px;
+                width: parent.width - 90px;
+                height: 22px;
+                text: "Exclusive mode: " + root.exclusive-owner;
+                color: ThemeDark.text;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                x: parent.width - 80px;
+                y: 2px;
+                width: 72px;
+                height: 18px;
+                background: ThemeDark.surface;
+                border-radius: 3px;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "Release";
+                    color: ThemeDark.text;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                TouchArea {
+                    clicked => { root.exclusive-leave-requested(); }
+                }
+            }
+        }
+
         // Product 3 soundboard strip
         SoundboardBar {
             width: parent.width;
@@ -236,6 +287,7 @@ export struct ChannelModel {
     loop-warning: bool,
     has-error: bool,
     bus: string,
+    exclusive: bool,
 }
 
 // View-model for one DSP stage toggle.

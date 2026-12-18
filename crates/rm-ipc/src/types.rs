@@ -56,6 +56,15 @@ pub enum IpcCommand {
 
     /// Product 3 soundboard stop: silences every active soundboard voice.
     StopSoundboard,
+
+    /// Product 3 exclusive mode (feature `exclusive-mode`): hand the output to
+    /// one session (or take it back). `session_guid` is the
+    /// `SessionInstanceIdentifier` GUID string of the session that should own
+    /// the output; an empty `session_guid` leaves exclusive mode.
+    SetExclusiveMode {
+        /// Session GUID that should own the output, or `""` to leave.
+        session_guid: String,
+    },
 }
 
 /// Response from the `RustMixerControl` pipe server.
@@ -120,6 +129,12 @@ mod tests {
                 volume: 0.8,
             },
             IpcCommand::StopSoundboard,
+            IpcCommand::SetExclusiveMode {
+                session_guid: "{guid}".to_owned(),
+            },
+            IpcCommand::SetExclusiveMode {
+                session_guid: String::new(),
+            },
         ];
 
         for command in &commands {

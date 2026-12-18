@@ -51,6 +51,7 @@ pub use types::{
 
 pub mod capture;
 mod engine;
+pub mod exclusive;
 pub mod mixer;
 mod process;
 pub mod session;
@@ -62,6 +63,7 @@ mod wasapi;
 
 pub use capture::{CaptureController, CaptureWorker};
 pub use engine::{AudioEngine, MasterMeters};
+pub use exclusive::{ExclusiveMode, ExclusiveOwner};
 pub use mixer::{capture_ring, CaptureConsumer, CaptureHub, CaptureProducer, ChannelProcessor, StreamBlockQueue};
 pub use process::{
     display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of,

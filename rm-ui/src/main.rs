@@ -156,6 +156,10 @@ fn main() -> anyhow::Result<()> {
         state_guard.attach_dsp_sink(app::DspSink::new(move |id, config| {
             dsp_engine.set_channel_dsp_config(id, config);
         }));
+        // Product 3 exclusive mode: the UI toggles reach the mixer through the
+        // engine's shared handle.
+        #[cfg(feature = "exclusive-mode")]
+        state_guard.attach_exclusive_mode(engine.exclusive_mode());
     }
 
     // Starting the render loop is degradable (§9.2): a missing endpoint is
@@ -195,6 +199,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     app::wire_callbacks(&ui, Arc::clone(&state));
+    app::wire_exclusive_callbacks(&ui, Arc::clone(&state));
     #[cfg(feature = "soundboard")]
     app::wire_soundboard_callbacks(&ui, Arc::clone(&soundboard_bridge));
 
@@ -453,6 +458,51 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Applies an `IpcCommand::SetExclusiveMode` request.
+///
+/// With the `exclusive-mode` feature compiled in, an empty `session_guid`
+/// leaves exclusive mode and any other GUID hands the output to that channel.
+/// Builds without the feature answer `IpcResponse::Error` so automation sees
+/// that the command did nothing.
+#[cfg(feature = "ipc-api")]
+fn handle_exclusive_command(state: &mut app::AppState, session_guid: &str) -> rm_ipc::types::IpcResponse {
+    use rm_ipc::types::IpcResponse;
+    #[cfg(feature = "exclusive-mode")]
+    {
+        if session_guid.is_empty() {
+            if state.leave_exclusive() {
+                return IpcResponse::Ok;
+            }
+            return IpcResponse::Error {
+                message: "exclusive mode is not active".to_owned(),
+            };
+        }
+        let Some(index) = state
+            .channels
+            .iter()
+            .position(|c| c.session_guid.as_deref() == Some(session_guid))
+        else {
+            return IpcResponse::Error {
+                message: format!("unknown session '{session_guid}'"),
+            };
+        };
+        if state.enter_exclusive(index) {
+            IpcResponse::Ok
+        } else {
+            IpcResponse::Error {
+                message: "session is not live; exclusive mode unavailable".to_owned(),
+            }
+        }
+    }
+    #[cfg(not(feature = "exclusive-mode"))]
+    {
+        let _ = (state, session_guid);
+        IpcResponse::Error {
+            message: "exclusive-mode feature is disabled in this build".to_owned(),
+        }
+    }
+}
+
 /// Applies one IPC command to the UI state and builds the response.
 ///
 /// Compiled only with the `ipc-api` feature (Product 3 surface). The handler
@@ -468,6 +518,9 @@ fn handle_ipc_request(
         IpcCommand::TriggerSoundboard { .. } | IpcCommand::StopSoundboard => IpcResponse::Error {
             message: "soundboard feature is disabled in this build".to_owned(),
         },
+        IpcCommand::SetExclusiveMode { session_guid } => {
+            handle_exclusive_command(state, session_guid.as_str())
+        }
         IpcCommand::Ping => IpcResponse::Pong,
         IpcCommand::GetState => IpcResponse::StateSnapshot {
             json: serde_json::json!({
@@ -779,6 +832,94 @@ mod ipc_tests {
         assert_eq!(handle_ipc_request(&mut state, target_second), IpcResponse::Ok);
         assert!((state.channels[1].volume - 0.75).abs() < 1e-6);
         assert!((state.channels[0].volume - 0.25).abs() < 1e-6);
+    }
+
+    /// Builds a state with one live channel (`g-1`, session id derived from it)
+    /// and an attached exclusive-mode handle.
+    #[cfg(feature = "exclusive-mode")]
+    fn state_with_exclusive(tag: &str) -> (AppState, std::sync::Arc<rm_audio::exclusive::ExclusiveMode>) {
+        let mut state = state_with_channel(tag);
+        state.channels[0].session_id = Some(rm_audio::types::SessionId::from_guid_str("g-1"));
+        let mode = std::sync::Arc::new(rm_audio::exclusive::ExclusiveMode::new());
+        state.attach_exclusive_mode(std::sync::Arc::clone(&mode));
+        (state, mode)
+    }
+
+    #[cfg(feature = "exclusive-mode")]
+    #[test]
+    fn set_exclusive_mode_enters_switches_and_leaves_through_ipc() {
+        let (mut state, mode) = state_with_exclusive("exclusive-ipc");
+        let enter = IpcCommand::SetExclusiveMode {
+            session_guid: "g-1".to_owned(),
+        };
+        assert_eq!(handle_ipc_request(&mut state, enter), IpcResponse::Ok);
+        assert!(mode.owns(rm_audio::types::SessionId::from_guid_str("g-1")));
+        assert!(state.channels[0].exclusive);
+        assert_eq!(state.exclusive_owner_label(), "Spotify");
+
+        let leave = IpcCommand::SetExclusiveMode {
+            session_guid: String::new(),
+        };
+        assert_eq!(handle_ipc_request(&mut state, leave), IpcResponse::Ok);
+        assert!(!mode.is_active());
+        assert!(!state.channels[0].exclusive);
+
+        // Leaving again reports that nothing was active.
+        let leave_again = IpcCommand::SetExclusiveMode {
+            session_guid: String::new(),
+        };
+        match handle_ipc_request(&mut state, leave_again) {
+            IpcResponse::Error { message } => assert!(message.contains("not active"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+
+        // An unknown session cannot take the output.
+        let unknown = IpcCommand::SetExclusiveMode {
+            session_guid: "nope".to_owned(),
+        };
+        match handle_ipc_request(&mut state, unknown) {
+            IpcResponse::Error { message } => assert!(message.contains("nope"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+        assert!(!mode.is_active());
+    }
+
+    #[cfg(feature = "exclusive-mode")]
+    #[test]
+    fn set_exclusive_mode_rejects_a_channel_without_a_live_session() {
+        let mut state = state_with_channel("exclusive-offline");
+        let mode = std::sync::Arc::new(rm_audio::exclusive::ExclusiveMode::new());
+        state.attach_exclusive_mode(std::sync::Arc::clone(&mode));
+        // `state_with_channel` leaves `session_id = None` (profile-only).
+        let enter = IpcCommand::SetExclusiveMode {
+            session_guid: "g-1".to_owned(),
+        };
+        match handle_ipc_request(&mut state, enter) {
+            IpcResponse::Error { message } => assert!(message.contains("not live"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+        assert!(!mode.is_active());
+        assert!(!state.exclusive_active());
+    }
+
+    #[cfg(not(feature = "exclusive-mode"))]
+    #[test]
+    fn set_exclusive_mode_reports_the_feature_is_disabled_without_exclusive_mode() {
+        let mut state = state_with_channel("exclusive-off");
+        let enter = IpcCommand::SetExclusiveMode {
+            session_guid: "g-1".to_owned(),
+        };
+        match handle_ipc_request(&mut state, enter) {
+            IpcResponse::Error { message } => assert!(message.contains("exclusive-mode"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
+        let leave = IpcCommand::SetExclusiveMode {
+            session_guid: String::new(),
+        };
+        match handle_ipc_request(&mut state, leave) {
+            IpcResponse::Error { message } => assert!(message.contains("exclusive-mode"), "{message}"),
+            other => panic!("expected error, got {other:?}"),
+        }
     }
 
     #[test]

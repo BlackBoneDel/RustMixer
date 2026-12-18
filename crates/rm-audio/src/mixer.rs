@@ -555,6 +555,34 @@ impl ChannelProcessor {
         }
     }
 
+    /// Mixes the current contribution into `monitor` regardless of the
+    /// channel's bus assignment.
+    ///
+    /// Used by exclusive mode: while one session owns the output, only that
+    /// channel sounds and it is heard on the Monitor Bus even if it is routed
+    /// to the Stream Bus (which is suspended).
+    pub fn mix_into_monitor_only(&self, frames: usize, monitor: &mut [f32]) -> bool {
+        let sample_count = frames.saturating_mul(STEREO_CHANNELS);
+        if sample_count == 0 || sample_count > self.scratch.len() {
+            return false;
+        }
+        let block = &self.scratch[..sample_count];
+        if !Self::has_signal(block) {
+            return false;
+        }
+        for (dst, src) in monitor.iter_mut().zip(block.iter()) {
+            *dst += *src;
+        }
+        true
+    }
+
+    /// Zeroes the channel's meters and clip flag (state suspended by exclusive
+    /// mode: the channel contributes silence).
+    pub fn silence_meters(&mut self, state: &ChannelState) {
+        crate::engine::update_meters(state, &[]);
+        self.clip_hold_frames = 0;
+    }
+
     /// Returns the scratch buffer (the channel's current contribution).
     #[must_use]
     pub fn contribution(&self, frames: usize) -> &[f32] {

@@ -245,6 +245,9 @@ pub struct MonitorMixer {
     /// Product 3 soundboard player (render thread only; `None` until attached
     /// through [`MonitorMixer::with_soundboard`]).
     soundboard: Option<crate::soundboard::SoundboardPlayer>,
+    /// Product 3 exclusive-mode handle shared with the UI/IPC threads
+    /// (`None` until attached through [`MonitorMixer::with_exclusive_mode`]).
+    exclusive: Option<Arc<crate::exclusive::ExclusiveMode>>,
 }
 
 impl MonitorMixer {
@@ -312,6 +315,7 @@ impl MonitorMixer {
             meters,
             dsp_configs,
             soundboard: None,
+            exclusive: None,
         })
     }
 
@@ -322,6 +326,17 @@ impl MonitorMixer {
     #[must_use]
     pub fn with_soundboard(mut self, soundboard: crate::soundboard::SoundboardPlayer) -> Self {
         self.soundboard = Some(soundboard);
+        self
+    }
+
+    /// Attaches the Product 3 exclusive-mode handle to the mixer.
+    ///
+    /// While the handle names an owner session, only that channel is mixed
+    /// (into the Monitor Bus) and the Stream Bus plus the soundboard stay
+    /// silent.
+    #[must_use]
+    pub fn with_exclusive_mode(mut self, exclusive: Arc<crate::exclusive::ExclusiveMode>) -> Self {
+        self.exclusive = Some(exclusive);
         self
     }
 
@@ -386,8 +401,15 @@ impl RenderSource for MonitorMixer {
         let stream_block = &mut self.stream_scratch[..sample_count];
         stream_block.fill(0.0);
 
+        // Product 3 exclusive mode: while a session owns the output, only that
+        // channel is heard (on the Monitor Bus) and every other channel, the
+        // soundboard and the Stream Bus stay silent.
+        let exclusive_owner = self.exclusive.as_ref().and_then(|mode| mode.owner_id_of());
+
         // Pass 1: pull every channel's capture input and collect the OR of
         // their ducking triggers, so every target sees the global state.
+        // Non-owner channels are still drained so their capture rings do not
+        // back up, but in exclusive mode their triggers are ignored.
         let mut ducking_active = false;
         for state in &channels {
             let Some(processor) = self
@@ -397,7 +419,8 @@ impl RenderSource for MonitorMixer {
             else {
                 continue;
             };
-            if processor.pull_input(frames) {
+            let triggers = processor.pull_input(frames);
+            if triggers && (exclusive_owner.is_none() || exclusive_owner == Some(state.session_id)) {
                 ducking_active = true;
             }
         }
@@ -415,15 +438,28 @@ impl RenderSource for MonitorMixer {
                 self.processors[position].set_bus(state.bus);
             }
             let processor = &mut self.processors[position];
+            if exclusive_owner.is_some() && exclusive_owner != Some(state.session_id) {
+                processor.silence_meters(state);
+                continue;
+            }
             processor.process(state, frames, ducking_active);
-            let _ = processor.mix_into(state, frames, block, stream_block);
+            if exclusive_owner.is_some() {
+                // The exclusive owner plays on the Monitor Bus only; the Stream
+                // Bus block stays silent for the whole exclusive session.
+                let _ = processor.mix_into_monitor_only(frames, block);
+            } else {
+                let _ = processor.mix_into(state, frames, block, stream_block);
+            }
             processor.update_meters(state, frames);
         }
 
         // Product 3 soundboard: mix queued clips into both buses before the
-        // master gain so the bus fader/mute also govern the soundboard.
-        if let Some(soundboard) = &mut self.soundboard {
-            soundboard.mix(block, stream_block, frames);
+        // master gain so the bus fader/mute also govern the soundboard. The
+        // soundboard is paused while an exclusive owner is active.
+        if exclusive_owner.is_none() {
+            if let Some(soundboard) = &mut self.soundboard {
+                soundboard.mix(block, stream_block, frames);
+            }
         }
 
         // Master pass (Monitor Bus): one click-free ramp shared by both channels.
@@ -481,6 +517,8 @@ pub struct AudioEngine {
     meters: Arc<MasterMeters>,
     /// Product 3 soundboard handle shared with the UI/IPC threads.
     soundboard: Arc<crate::soundboard::Soundboard>,
+    /// Product 3 exclusive-mode handle shared with the UI/IPC threads.
+    exclusive: Arc<crate::exclusive::ExclusiveMode>,
     /// Consumer half of the Stream Bus block queue (thread #4 reads it).
     stream_consumer: Mutex<Option<crate::mixer::CaptureConsumer>>,
     /// Sender of the `SessionEvent` channel (`bounded(64)`), installed by the
@@ -553,6 +591,7 @@ impl AudioEngine {
             dsp_configs: Arc::new(Mutex::new(std::collections::HashMap::new())),
             meters: Arc::new(MasterMeters::default()),
             soundboard: Arc::new(crate::soundboard::Soundboard::new()),
+            exclusive: Arc::new(crate::exclusive::ExclusiveMode::new()),
             stream_consumer: Mutex::new(None),
             session_events: Mutex::new(None),
             stop_flag: Arc::new(AtomicU32::new(1)),
@@ -610,6 +649,12 @@ impl AudioEngine {
     #[must_use]
     pub fn soundboard(&self) -> Arc<crate::soundboard::Soundboard> {
         Arc::clone(&self.soundboard)
+    }
+
+    /// Returns the Product 3 exclusive-mode handle shared with the mixer.
+    #[must_use]
+    pub fn exclusive_mode(&self) -> Arc<crate::exclusive::ExclusiveMode> {
+        Arc::clone(&self.exclusive)
     }
 
     /// Returns the capture hub shared by the capture threads and the engine.
@@ -711,20 +756,7 @@ impl AudioEngine {
 
         // Build the mixer on the caller side so a construction failure is
         // reported synchronously.
-        let mixer = MonitorMixer::with_stream_state(
-            Arc::clone(&self.registry),
-            Arc::clone(&self.master_volume),
-            Arc::clone(&self.master_muted),
-            Arc::clone(&self.stream_volume),
-            Arc::clone(&self.stream_muted),
-            Arc::clone(&self.captures),
-            Some(stream_producer),
-            Arc::clone(&self.dsp_configs),
-            Arc::clone(&self.meters),
-        )?
-        .with_soundboard(crate::soundboard::SoundboardPlayer::new(Arc::clone(
-            &self.soundboard,
-        )));
+        let mixer = self.build_mixer(Some(stream_producer))?;
         let stop_flag = Arc::clone(&self.stop_flag);
         stop_flag.store(0, Ordering::Release);
 
@@ -753,6 +785,38 @@ impl AudioEngine {
             }
         }
         Ok(())
+    }
+
+    /// Builds the [`MonitorMixer`] wired to this engine's shared handles
+    /// (master volumes, capture hub, DSP configs, meters, soundboard and
+    /// exclusive mode).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError::Unexpected`] when the internal DSP ramps cannot
+    /// be constructed at the canonical sample rate.
+    pub fn build_mixer(
+        &self,
+        stream_producer: Option<crate::mixer::CaptureProducer>,
+    ) -> Result<MonitorMixer, AudioError> {
+        MonitorMixer::with_stream_state(
+            Arc::clone(&self.registry),
+            Arc::clone(&self.master_volume),
+            Arc::clone(&self.master_muted),
+            Arc::clone(&self.stream_volume),
+            Arc::clone(&self.stream_muted),
+            Arc::clone(&self.captures),
+            stream_producer,
+            Arc::clone(&self.dsp_configs),
+            Arc::clone(&self.meters),
+        )
+        .map(|mixer| {
+            mixer
+                .with_soundboard(crate::soundboard::SoundboardPlayer::new(Arc::clone(
+                    &self.soundboard,
+                )))
+                .with_exclusive_mode(Arc::clone(&self.exclusive))
+        })
     }
 
     /// Signals the render thread to stop and waits for it to finish.
@@ -1349,6 +1413,321 @@ mod tests {
             "stale samples leaked into the next Stream block: {:?}",
             &silent[..4]
         );
+    }
+
+    #[test]
+    fn exclusive_mode_suspends_every_other_channel_and_the_stream_bus() {
+        use crate::exclusive::ExclusiveMode;
+        use crate::mixer::{CaptureHub, StreamBlockQueue, STREAM_BLOCK_FRAMES};
+
+        // Two healthy channels: one on each bus.
+        let registry = Arc::new(SessionRegistry::new());
+        let monitor_descriptor = crate::session::SessionDescriptor::from_com("guid-ex-m", 21, "Music", "");
+        let stream_descriptor = crate::session::SessionDescriptor::from_com("guid-ex-s", 22, "Voice", "");
+        let monitor_state = registry.insert(&monitor_descriptor, BusKind::Monitor);
+        let stream_state = registry.insert(&stream_descriptor, BusKind::Stream);
+        let hub = Arc::new(CaptureHub::new());
+        let monitor_producer = hub.register(monitor_state.session_id, 21, 16_384);
+        let stream_producer = hub.register(stream_state.session_id, 22, 16_384);
+        monitor_producer.push_interleaved(&vec![0.5_f32; 8 * BLOCK_SAMPLES]);
+        stream_producer.push_interleaved(&vec![0.25_f32; 8 * BLOCK_SAMPLES]);
+
+        let (queue_producer, queue_consumer) = StreamBlockQueue::new().split();
+        let exclusive = Arc::new(ExclusiveMode::new());
+        let mut mixer = MonitorMixer::with_stream_state(
+            Arc::clone(&registry),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            hub,
+            Some(queue_producer),
+            Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            Arc::new(super::MasterMeters::default()),
+        )
+        .expect("mixer")
+        .with_exclusive_mode(Arc::clone(&exclusive));
+
+        // Pops every block queued so far and returns the tail of the last one.
+        let mut last_stream_tail = |queue_consumer: &crate::mixer::CaptureConsumer| -> f32 {
+            let mut block = vec![0.0_f32; STREAM_BLOCK_FRAMES * 2];
+            let mut tail = 0.0_f32;
+            while queue_consumer.available_frames() >= STREAM_BLOCK_FRAMES {
+                assert_eq!(queue_consumer.pop_interleaved(&mut block), STREAM_BLOCK_FRAMES);
+                tail = block[STREAM_BLOCK_FRAMES * 2 - 1].abs();
+            }
+            tail
+        };
+        let mut pump = |mixer: &mut MonitorMixer, out: &mut Vec<f32>, blocks: usize| -> f32 {
+            for _ in 0..blocks {
+                mixer.render_block(out, 480);
+            }
+            out[BLOCK_SAMPLES - 1].abs()
+        };
+
+        // Baseline: both channels sound on their buses.
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        let baseline_monitor = pump(&mut mixer, &mut out, 2);
+        assert!((baseline_monitor - 0.5).abs() < 1e-3, "monitor baseline {baseline_monitor}");
+        let baseline_stream = last_stream_tail(&queue_consumer);
+        assert!((baseline_stream - 0.25).abs() < 1e-3, "stream baseline {baseline_stream}");
+
+
+        // Enter exclusive mode on the Stream-routed channel: it must play on
+        // the Monitor Bus, the Monitor-routed channel must be silenced and the
+        // Stream Bus block must be silent.
+        assert!(exclusive.enter(stream_state.session_id, "Voice"));
+        let tail = pump(&mut mixer, &mut out, 3);
+        assert!((tail - 0.25).abs() < 1e-3, "exclusive monitor tail {tail}");
+        let exclusive_stream = last_stream_tail(&queue_consumer);
+        assert!(
+            exclusive_stream == 0.0,
+            "stream bus must be silent in exclusive mode, tail {exclusive_stream}"
+        );
+        // The suspended channel's meters drop to zero.
+        assert_eq!(monitor_state.vu_peak_l.load(Ordering::Acquire), 0.0);
+        assert_eq!(monitor_state.vu_peak_r.load(Ordering::Acquire), 0.0);
+        // The owner's meters still move.
+        assert!(stream_state.vu_peak_l.load(Ordering::Acquire) > 0.2);
+        assert!(stream_state.clip_flag.load(Ordering::Acquire) == 0);
+
+        // Leaving exclusive mode restores both buses on the next block.
+        assert!(exclusive.leave());
+        let restored_monitor = pump(&mut mixer, &mut out, 3);
+        assert!((restored_monitor - 0.5).abs() < 1e-3, "restored monitor {restored_monitor}");
+        let restored_stream = last_stream_tail(&queue_consumer);
+        assert!((restored_stream - 0.25).abs() < 1e-3, "restored stream {restored_stream}");
+    }
+
+    #[test]
+    fn exclusive_mode_pauses_the_soundboard() {
+        use crate::exclusive::ExclusiveMode;
+        use crate::soundboard::{encode_wav_pcm16, Soundboard, SoundboardPlayer};
+
+        let registry = Arc::new(SessionRegistry::new());
+        let descriptor = crate::session::SessionDescriptor::from_com("guid-ex-sb", 31, "Game", "");
+        let state = registry.insert(&descriptor, BusKind::Monitor);
+        let hub = Arc::new(crate::mixer::CaptureHub::new());
+        let producer = hub.register(state.session_id, 31, 4_096);
+        producer.push_interleaved(&vec![0.5_f32; 8 * BLOCK_SAMPLES]);
+
+        let soundboard = Arc::new(Soundboard::new());
+        let bytes = encode_wav_pcm16(&[0.5_f32; 8 * 480], 2);
+        soundboard.register("beep", &bytes).expect("register clip");
+        let player = SoundboardPlayer::new(Arc::clone(&soundboard));
+        let exclusive = Arc::new(ExclusiveMode::new());
+
+        let mut mixer = MonitorMixer::with_stream_state(
+            Arc::clone(&registry),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            hub,
+            None,
+            Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            Arc::new(super::MasterMeters::default()),
+        )
+        .expect("mixer")
+        .with_soundboard(player)
+        .with_exclusive_mode(Arc::clone(&exclusive));
+
+        // With the owner active, a queued soundboard trigger must not sound.
+        assert!(exclusive.toggle(state.session_id, "Game"));
+        assert!(soundboard.trigger("beep", BusKind::Monitor, 1.0));
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        for _ in 0..2 {
+            mixer.render_block(&mut out, 480);
+        }
+        let tail = out[BLOCK_SAMPLES - 1].abs();
+        // Only the owner's 0.5 channel is mixed; the 0.5 clip is paused.
+        assert!((tail - 0.5).abs() < 1e-3, "soundboard leaked through: {tail}");
+        assert_eq!(soundboard.active_voices(), 0, "queued trigger consumed while paused?");
+
+        // Once exclusive mode ends, the queued clip is consumed and mixes on
+        // top of the channel (0.5 + 0.5 = 1.0, clamped to full scale).
+        assert!(exclusive.leave());
+        assert!(soundboard.trigger("beep", BusKind::Monitor, 1.0));
+        for _ in 0..2 {
+            mixer.render_block(&mut out, 480);
+        }
+        let mixed = out[BLOCK_SAMPLES - 1].abs();
+        assert!((mixed - 1.0).abs() < 1e-3, "restored soundboard mix {mixed}");
+    }
+
+    #[test]
+    fn exclusive_suspension_clears_a_latched_clip_hold() {
+        use crate::exclusive::ExclusiveMode;
+
+        let registry = Arc::new(SessionRegistry::new());
+        let owner = registry.insert(
+            &crate::session::SessionDescriptor::from_com("guid-hold-owner", 61, "Game", ""),
+            BusKind::Monitor,
+        );
+        let hot = registry.insert(
+            &crate::session::SessionDescriptor::from_com("guid-hold-hot", 62, "Loud", ""),
+            BusKind::Monitor,
+        );
+        let hub = Arc::new(crate::mixer::CaptureHub::new());
+        let owner_producer = hub.register(owner.session_id, 61, 16_384);
+        let hot_producer = hub.register(hot.session_id, 62, 16_384);
+        owner_producer.push_interleaved(&vec![0.25_f32; 64 * BLOCK_SAMPLES]);
+        // One clipping block followed by quiet blocks: the clip flag stays
+        // latched by the 500 ms hold (50 blocks at 10 ms).
+        hot_producer.push_interleaved(&vec![0.995_f32; BLOCK_SAMPLES]);
+        for _ in 0..20 {
+            hot_producer.push_interleaved(&vec![0.1_f32; BLOCK_SAMPLES]);
+        }
+
+        let exclusive = Arc::new(ExclusiveMode::new());
+        let mut mixer = MonitorMixer::with_stream_state(
+            Arc::clone(&registry),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            hub,
+            None,
+            Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+            Arc::new(super::MasterMeters::default()),
+        )
+        .expect("mixer")
+        .with_exclusive_mode(Arc::clone(&exclusive));
+
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        mixer.render_block(&mut out, 480);
+        // The hot block latched the flag; the follow-up quiet block keeps it
+        // via the hold window rather than the live peak.
+        mixer.render_block(&mut out, 480);
+        assert_eq!(hot.clip_flag.load(Ordering::Acquire), 1, "clip flag should be held");
+
+        // Suspension zeroes the meters and drops the hold, so resuming with
+        // quiet audio leaves the flag clear on the very first block.
+        assert!(exclusive.enter(owner.session_id, "Game"));
+        mixer.render_block(&mut out, 480);
+        assert_eq!(hot.clip_flag.load(Ordering::Acquire), 0, "suspension must clear the clip flag");
+        assert_eq!(hot.vu_peak_l.load(Ordering::Acquire), 0.0);
+
+        assert!(exclusive.leave());
+        mixer.render_block(&mut out, 480);
+        assert_eq!(
+            hot.clip_flag.load(Ordering::Acquire),
+            0,
+            "a stale clip hold survived exclusive suspension"
+        );
+    }
+
+    #[test]
+    fn suspended_channels_do_not_trigger_ducking_in_exclusive_mode() {
+        use crate::exclusive::ExclusiveMode;
+        use rm_dsp::types::DspConfig;
+
+        // Channel A is a loud ducking trigger, channel B ducks while A sounds.
+        let registry = Arc::new(SessionRegistry::new());
+        let loud = registry.insert(
+            &crate::session::SessionDescriptor::from_com("guid-duck-loud", 41, "Loud", ""),
+            BusKind::Monitor,
+        );
+        let quiet = registry.insert(
+            &crate::session::SessionDescriptor::from_com("guid-duck-quiet", 42, "Music", ""),
+            BusKind::Monitor,
+        );
+        let hub = Arc::new(crate::mixer::CaptureHub::new());
+        let loud_producer = hub.register(loud.session_id, 41, 16_384);
+        let quiet_producer = hub.register(quiet.session_id, 42, 16_384);
+        loud_producer.push_interleaved(&vec![0.8_f32; 64 * BLOCK_SAMPLES]);
+        quiet_producer.push_interleaved(&vec![0.5_f32; 64 * BLOCK_SAMPLES]);
+
+        let dsp_configs = Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
+        let mut loud_cfg = DspConfig::default();
+        loud_cfg.ducking_trigger = true;
+        loud_cfg.ducking_threshold_db = -30.0;
+        let mut quiet_cfg = DspConfig::default();
+        quiet_cfg.ducking_target = true;
+        quiet_cfg.ducking_reduction_db = -30.0;
+        quiet_cfg.ducking_hold_ms = 200.0;
+        quiet_cfg.ducking_attack_ms = 1.0;
+        dsp_configs.lock().insert(loud.session_id, loud_cfg);
+        dsp_configs.lock().insert(quiet.session_id, quiet_cfg);
+
+        let exclusive = Arc::new(ExclusiveMode::new());
+        let mut mixer = MonitorMixer::with_stream_state(
+            Arc::clone(&registry),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(atomic_float::AtomicF32::new(1.0)),
+            Arc::new(AtomicU32::new(0)),
+            hub,
+            None,
+            dsp_configs,
+            Arc::new(super::MasterMeters::default()),
+        )
+        .expect("mixer")
+        .with_exclusive_mode(Arc::clone(&exclusive));
+
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        let mut pump = |mixer: &mut MonitorMixer, blocks: usize| -> f32 {
+            for _ in 0..blocks {
+                mixer.render_block(&mut out, 480);
+            }
+            out[BLOCK_SAMPLES - 1].abs()
+        };
+
+        // Baseline: both channels are mixed (0.8 + 0.5), and the loud one
+        // ducks the quiet one down to about 0.016 (-30 dB), so the tail sits
+        // near 0.816 instead of clipping at 1.0.
+        let ducked = pump(&mut mixer, 8);
+        assert!(ducked > 0.7 && ducked < 0.9, "ducking did not engage: {ducked}");
+
+        // Exclusive mode on the quiet channel: the suspended loud channel must
+        // not trigger ducking. The 200 ms hold from the baseline keeps the
+        // target ducked for 20 blocks, so pump past it before asserting.
+        assert!(exclusive.enter(quiet.session_id, "Music"));
+        let isolated = pump(&mut mixer, 26);
+        assert!((isolated - 0.5).abs() < 1e-2, "suspended trigger still ducked the owner: {isolated}");
+        let _ = loud;
+    }
+
+    #[test]
+    fn engine_handle_reaches_the_mixer_exclusive_mode() {
+        use crate::exclusive::ExclusiveMode;
+        use crate::mixer::CaptureHub;
+
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        let mode = engine.exclusive_mode();
+        // A single channel fed by a capture ring registered on the engine.
+        let descriptor = crate::session::SessionDescriptor::from_com("guid-ex-handle", 51, "Spotify", "");
+        let state = engine.registry().insert(&descriptor, BusKind::Monitor);
+        let producer = engine.capture_hub().register(state.session_id, 51, 16_384);
+        producer.push_interleaved(&vec![0.5_f32; 64 * BLOCK_SAMPLES]);
+
+        let mut mixer = engine.build_mixer(None).expect("mixer");
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        for _ in 0..2 {
+            mixer.render_block(&mut out, 480);
+        }
+        // The channel passes through while the engine's own handle is inactive.
+        assert!((out[BLOCK_SAMPLES - 1].abs() - 0.5).abs() < 1e-3);
+
+        // Giving exclusive output to another session through the engine's own
+        // handle suspends this channel: the mixer shares the handle, so it
+        // observes the change without being rebuilt.
+        assert!(mode.enter(crate::types::SessionId(9_999), "Game"));
+        for _ in 0..3 {
+            mixer.render_block(&mut out, 480);
+        }
+        assert!(
+            out.iter().all(|s| s.abs() < 1e-4),
+            "engine handle did not reach the mixer"
+        );
+        // The engine's own session is still the owner when it is named.
+        assert!(mode.enter(state.session_id, "Spotify"));
+        for _ in 0..3 {
+            mixer.render_block(&mut out, 480);
+        }
+        assert!((out[BLOCK_SAMPLES - 1].abs() - 0.5).abs() < 1e-3);
+        let _ = ExclusiveMode::new();
+        let _ = CaptureHub::new();
     }
 
     #[test]

@@ -56,6 +56,8 @@ pub struct ChannelViewModel {
     pub has_error: bool,
     /// Bus the channel is routed to.
     pub bus: BusKind,
+    /// True while this channel owns exclusive mode (Product 3).
+    pub exclusive: bool,
 }
 
 impl ChannelViewModel {
@@ -79,6 +81,7 @@ impl ChannelViewModel {
             loop_warning: false,
             has_error: false,
             bus: profile.bus,
+            exclusive: false,
         }
     }
 }
@@ -196,6 +199,12 @@ pub struct AppState {
     /// Engine setter used to publish committed DSP configurations (`Some`
     /// once the engine is attached).
     live_dsp_sink: Option<DspSink>,
+    /// Product 3 exclusive-mode handle (`Some` once the engine is attached in
+    /// a build with the `exclusive-mode` feature).
+    live_exclusive: Option<Arc<rm_audio::exclusive::ExclusiveMode>>,
+    /// Mirror of the exclusive owner for the view model (`None` when normal
+    /// mixing is active).
+    exclusive_owner: Option<rm_audio::ExclusiveOwner>,
 }
 
 impl AppState {
@@ -257,6 +266,8 @@ impl AppState {
             dsp_editor: None,
             dsp_error: String::new(),
             live_dsp_sink: None,
+            live_exclusive: None,
+            exclusive_owner: None,
         })
     }
 
@@ -450,8 +461,108 @@ impl AppState {
                 loop_warning: channel.loop_warning,
                 has_error: channel.has_error,
                 bus: bus_label(channel.bus).into(),
+                exclusive: channel.exclusive,
             })
             .collect()
+    }
+
+    // ======================================================================
+    // PRODUCT 3 — EXCLUSIVE MODE
+    // ======================================================================
+
+    /// Attaches the engine's exclusive-mode handle so the UI toggles reach the
+    /// render thread (`AudioEngine::exclusive_mode`).
+    pub fn attach_exclusive_mode(&mut self, mode: Arc<rm_audio::exclusive::ExclusiveMode>) {
+        self.exclusive_owner = mode.owner();
+        self.sync_exclusive_flags();
+        self.live_exclusive = Some(mode);
+    }
+
+    /// Returns `true` while a session owns the output exclusively.
+    #[must_use]
+    pub fn exclusive_active(&self) -> bool {
+        self.exclusive_owner.is_some()
+    }
+
+    /// Returns the display label of the exclusive owner (empty when inactive).
+    #[must_use]
+    pub fn exclusive_owner_label(&self) -> String {
+        self.exclusive_owner
+            .as_ref()
+            .map(|owner| owner.label.clone())
+            .unwrap_or_default()
+    }
+
+    /// Gives exclusive output to the channel at `index`.
+    ///
+    /// Returns `false` when `index` is out of range, the channel has no live
+    /// session, or the engine handle is not attached.
+    pub fn enter_exclusive(&mut self, index: usize) -> bool {
+        let Some(mode) = self
+            .live_exclusive
+            .as_ref()
+            .map(Arc::clone)
+        else {
+            return false;
+        };
+        let Some(channel) = self.channels.get(index) else {
+            return false;
+        };
+        let Some(session_id) = channel.session_id else {
+            return false;
+        };
+        let label = channel.name.clone();
+        let _ = mode.enter(session_id, &label);
+        self.exclusive_owner = mode.owner();
+        self.sync_exclusive_flags();
+        self.status_text = format!("exclusive mode: {label}");
+        true
+    }
+
+    /// Leaves exclusive mode.
+    ///
+    /// Returns `true` when an owner was active before the call (leaving an
+    /// inactive handle is a no-op that still returns `false`).
+    pub fn leave_exclusive(&mut self) -> bool {
+        let Some(mode) = &self.live_exclusive else {
+            return false;
+        };
+        let was_active = mode.leave();
+        self.exclusive_owner = None;
+        self.sync_exclusive_flags();
+        if was_active {
+            self.status_text = "exclusive mode off".to_owned();
+        }
+        was_active
+    }
+
+    /// Toggles exclusive mode for the channel at `index`: a channel that
+    /// already owns the output releases it, any other channel takes it.
+    ///
+    /// Returns `true` when the handle changed.
+    pub fn toggle_channel_exclusive(&mut self, index: usize) -> bool {
+        let owns = self
+            .channels
+            .get(index)
+            .and_then(|channel| channel.session_id)
+            .is_some_and(|id| {
+                self.live_exclusive
+                    .as_ref()
+                    .is_some_and(|mode| mode.owns(id))
+            });
+        if owns {
+            self.leave_exclusive()
+        } else {
+            self.enter_exclusive(index)
+        }
+    }
+
+    /// Mirrors the current exclusive owner into the per-channel view flags.
+    fn sync_exclusive_flags(&mut self) {
+        let owner_id = self.exclusive_owner.as_ref().map(|owner| owner.session_id);
+        for channel in &mut self.channels {
+            channel.exclusive = owner_id.is_some() && channel.session_id == owner_id;
+        }
     }
 
     // ======================================================================
@@ -841,6 +952,8 @@ impl AppState {
                 self.channel_model(),
             )));
         }
+        ui.set_exclusive_active(self.exclusive_active());
+        ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
     }
 
     /// Copies the whole view state into the Slint window properties.
@@ -862,6 +975,8 @@ impl AppState {
         ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
             self.channel_model(),
         )));
+        ui.set_exclusive_active(self.exclusive_active());
+        ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
     }
 
     /// Applies one [`rm_audio::types::SessionEvent`] from the engine's bounded
@@ -899,6 +1014,7 @@ impl AppState {
                     loop_warning,
                     has_error: false,
                     bus: BusKind::Monitor,
+                    exclusive: false,
                 });
                 let key = guid.0.clone();
                 let entry = self.profile.channels.entry(key.clone()).or_insert_with(|| {
@@ -916,6 +1032,16 @@ impl AppState {
             SessionEvent::Disappeared { id } => {
                 let before = self.channels.len();
                 self.channels.retain(|c| c.session_id != Some(*id));
+                // An exclusive owner that disappeared must release the output,
+                // otherwise every other session would stay suspended.
+                if self
+                    .exclusive_owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.session_id == *id)
+                {
+                    let _ = self.leave_exclusive();
+                    self.status_text = "exclusive mode off: owner session ended".to_owned();
+                }
                 self.channels.len() != before
             }
             SessionEvent::ObsLoopWarning { .. } => {
@@ -1259,6 +1385,52 @@ pub fn wire_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
     });
 }
 
+/// Wires the Product 3 exclusive-mode controls (per-channel `EX` button and
+/// the banner stop button) to `AppState`.
+///
+/// The banner and the per-channel flag are refreshed from the state after
+/// every toggle so the window and the engine handle never disagree.
+pub fn wire_exclusive_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
+    let weak_ui = ui.as_weak();
+    let state_for_toggle = Arc::clone(&state);
+    ui.on_channel_exclusive_toggled(move |index| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let mut state = state_for_toggle.lock();
+        let _ = state.toggle_channel_exclusive(idx);
+        refresh_exclusive_window(&ui, &state);
+        ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+            state.channel_model(),
+        )));
+        ui.set_status_text(state.status_text.as_str().into());
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_leave = Arc::clone(&state);
+    ui.on_exclusive_leave_requested(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_leave.lock();
+        let _ = state.leave_exclusive();
+        refresh_exclusive_window(&ui, &state);
+        ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+            state.channel_model(),
+        )));
+        ui.set_status_text(state.status_text.as_str().into());
+    });
+}
+
+/// Publishes the exclusive-mode banner state to the window.
+pub fn refresh_exclusive_window(ui: &MainWindow, state: &AppState) {
+    ui.set_exclusive_active(state.exclusive_active());
+    ui.set_exclusive_owner(state.exclusive_owner_label().as_str().into());
+}
+
 /// Wires the Product 3 soundboard strip to the shared soundboard bridge.
 ///
 /// Publishes the clip list and status line to the window and forwards the
@@ -1345,6 +1517,175 @@ mod tests {
         root
     }
 
+    /// Builds a state with two live channels (one Monitor, one Stream) and an
+    /// attached exclusive-mode handle.
+    fn exclusive_state(tag: &str) -> (AppState, Arc<rm_audio::exclusive::ExclusiveMode>, std::path::PathBuf) {
+        let root = temp_root(tag);
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        for (guid, name, bus) in [
+            ("g-monitor", "Spotify", BusKind::Monitor),
+            ("g-stream", "Discord", BusKind::Stream),
+        ] {
+            let mut profile = ChannelProfile::for_session(SessionGuid(guid.to_owned()));
+            profile.custom_name = Some(name.to_owned());
+            profile.bus = bus;
+            state.channels.push(ChannelViewModel {
+                session_id: Some(SessionId::from_guid_str(guid)),
+                session_guid: Some(guid.to_owned()),
+                name: name.to_owned(),
+                volume: 1.0,
+                peak_l: 0.0,
+                peak_r: 0.0,
+                muted: false,
+                clipped: false,
+                pending: false,
+                loop_warning: false,
+                has_error: false,
+                bus,
+                exclusive: false,
+            });
+        }
+        let mode = Arc::new(rm_audio::exclusive::ExclusiveMode::new());
+        state.attach_exclusive_mode(Arc::clone(&mode));
+        (state, mode, root)
+    }
+
+    #[test]
+    fn exclusive_mode_toggles_the_owner_and_mirrors_it_into_the_channels() {
+        let (mut state, mode, root) = exclusive_state("exclusive");
+        assert!(!state.exclusive_active());
+        assert_eq!(state.exclusive_owner_label(), "");
+
+        // Entering on the first channel hands the output to it.
+        assert!(state.enter_exclusive(0));
+        assert!(state.exclusive_active());
+        assert_eq!(state.exclusive_owner_label(), "Spotify");
+        assert!(state.channels[0].exclusive);
+        assert!(!state.channels[1].exclusive);
+        assert!(mode.owns(SessionId::from_guid_str("g-monitor")));
+        assert_eq!(state.status_text, "exclusive mode: Spotify");
+
+        // Channel 1 takes over from channel 0.
+        assert!(state.toggle_channel_exclusive(1));
+        assert!(mode.owns(SessionId::from_guid_str("g-stream")));
+        assert!(!mode.owns(SessionId::from_guid_str("g-monitor")));
+        assert!(!state.channels[0].exclusive);
+        assert!(state.channels[1].exclusive);
+        assert_eq!(state.exclusive_owner_label(), "Discord");
+
+        // Toggling the current owner releases the output.
+        assert!(state.toggle_channel_exclusive(1));
+        assert!(!state.exclusive_active());
+        assert!(!mode.is_active());
+        assert!(state.channels.iter().all(|channel| !channel.exclusive));
+        assert_eq!(state.status_text, "exclusive mode off");
+        assert!(!state.leave_exclusive(), "nothing left to release");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exclusive_mode_refuses_channels_without_a_live_session_or_handle() {
+        let (mut state, mode, root) = exclusive_state("exclusive-guard");
+        let _ = &mut state;
+        // Out-of-range index.
+        assert!(!state.enter_exclusive(9));
+        assert!(!state.toggle_channel_exclusive(9));
+        assert!(!mode.is_active());
+
+        // A profile-only channel (no session id) cannot own the output.
+        state.channels[0].session_id = None;
+        assert!(!state.enter_exclusive(0));
+        assert!(!state.toggle_channel_exclusive(0));
+        assert!(!state.exclusive_active());
+
+        // Without the attached handle every entry point is a no-op.
+        let root2 = temp_root("exclusive-detached");
+        let paths = RustMixerPaths::under(&root2);
+        let mut fresh = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        fresh.channels.push(ChannelViewModel {
+            session_id: Some(SessionId::from_guid_str("g-x")),
+            session_guid: Some("g-x".to_owned()),
+            name: "App".to_owned(),
+            volume: 1.0,
+            peak_l: 0.0,
+            peak_r: 0.0,
+            muted: false,
+            clipped: false,
+            pending: false,
+            loop_warning: false,
+            has_error: false,
+            bus: BusKind::Monitor,
+            exclusive: false,
+        });
+        assert!(!fresh.enter_exclusive(0));
+        assert!(!fresh.leave_exclusive());
+        assert!(!fresh.toggle_channel_exclusive(0));
+        assert!(!fresh.exclusive_active());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+
+    #[test]
+    fn a_disappearing_exclusive_owner_releases_the_output() {
+        let (mut state, mode, root) = exclusive_state("exclusive-disappear");
+        assert!(state.enter_exclusive(1));
+        let owner = SessionId::from_guid_str("g-stream");
+        assert!(mode.owns(owner));
+
+        // An unrelated session disappearing leaves exclusive mode alone.
+        let changed = state.apply_session_event(&rm_audio::types::SessionEvent::Disappeared {
+            id: SessionId::from_guid_str("g-other"),
+        });
+        assert!(!changed);
+        assert!(state.exclusive_active());
+
+        let changed = state.apply_session_event(&rm_audio::types::SessionEvent::Disappeared {
+            id: owner,
+        });
+        assert!(changed);
+        assert!(!state.exclusive_active());
+        assert!(!mode.is_active());
+        assert_eq!(state.exclusive_owner_label(), "");
+        assert!(state.channels.iter().all(|channel| !channel.exclusive));
+        assert_eq!(state.status_text, "exclusive mode off: owner session ended");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exclusive_window_helpers_publish_and_wire_the_banner() {
+        let (state, mode, root) = exclusive_state("exclusive-window");
+        let ui = MainWindow::new().expect("window");
+        state.sync_to_window(&ui);
+        assert!(!ui.get_exclusive_active());
+        assert_eq!(ui.get_exclusive_owner().as_str(), "");
+
+        let state = Arc::new(Mutex::new(state));
+        super::wire_exclusive_callbacks(&ui, Arc::clone(&state));
+        ui.invoke_channel_exclusive_toggled(0);
+        assert!(ui.get_exclusive_active());
+        assert_eq!(ui.get_exclusive_owner().as_str(), "Spotify");
+        assert!(ui.get_channels()[0].exclusive);
+        assert!(!ui.get_channels()[1].exclusive);
+        assert!(ui.get_status_text().as_str().contains("Spotify"));
+        assert!(mode.owns(SessionId::from_guid_str("g-monitor")));
+        assert!(state.lock().channels[0].exclusive);
+
+        ui.invoke_exclusive_leave_requested();
+        assert!(!ui.get_exclusive_active());
+        assert_eq!(ui.get_exclusive_owner().as_str(), "");
+        assert!(ui.get_channels().iter().all(|channel| !channel.exclusive));
+        assert!(!mode.is_active());
+
+        // A second toggle on channel 1 enters with that channel's label.
+        ui.invoke_channel_exclusive_toggled(1);
+        assert_eq!(ui.get_exclusive_owner().as_str(), "Discord");
+        assert!(ui.get_channels()[1].exclusive);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn fresh_state_uses_defaults() {
         let root = temp_root("fresh");
@@ -1400,6 +1741,7 @@ mod tests {
             loop_warning: false,
             has_error: false,
             bus: BusKind::Monitor,
+            exclusive: false,
         });
 
         assert!(state.set_channel_volume(0, 0.25));
@@ -1605,6 +1947,7 @@ mod tests {
             loop_warning: false,
             has_error: false,
             bus: BusKind::Monitor,
+            exclusive: false,
         });
         state.channels.push(ChannelViewModel {
             session_id: None,
@@ -1619,6 +1962,7 @@ mod tests {
             loop_warning: true,
             has_error: false,
             bus: BusKind::Monitor,
+            exclusive: false,
         });
         assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Stream));
         assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Monitor));

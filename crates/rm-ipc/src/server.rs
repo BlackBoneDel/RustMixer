@@ -192,7 +192,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
             }
             Ok(())
         }
-        IpcCommand::StopSoundboard => Ok(()),
+        IpcCommand::StopSoundboard | IpcCommand::SetExclusiveMode { .. } => Ok(()),
         IpcCommand::GetState | IpcCommand::Ping => Ok(()),
     }
 }
@@ -612,6 +612,23 @@ mod tests {
     use crate::types::{IpcCommand, IpcResponse};
 
     #[test]
+    fn set_exclusive_mode_wire_format_is_tagged_snake_case() {
+        let json = serde_json::to_string(&IpcCommand::SetExclusiveMode {
+            session_guid: "{g}".to_owned(),
+        })
+        .expect("serialize set_exclusive_mode");
+        assert_eq!(
+            json,
+            "{\"command\":\"set_exclusive_mode\",\"session_guid\":\"{g}\"}"
+        );
+        let empty = serde_json::to_string(&IpcCommand::SetExclusiveMode {
+            session_guid: String::new(),
+        })
+        .expect("serialize set_exclusive_mode empty");
+        assert_eq!(empty, "{\"command\":\"set_exclusive_mode\",\"session_guid\":\"\"}");
+    }
+
+    #[test]
     fn command_round_trips_through_json_lines() {
         let command = IpcCommand::SetVolume {
             session_guid: "spotify.exe|1234|{abc}".to_owned(),
@@ -642,6 +659,12 @@ mod tests {
                 volume: 0.5,
             },
             IpcCommand::StopSoundboard,
+            IpcCommand::SetExclusiveMode {
+                session_guid: "g".to_owned(),
+            },
+            IpcCommand::SetExclusiveMode {
+                session_guid: String::new(),
+            },
         ];
         for command in commands {
             let line = encode_command(&command).expect("encode");
@@ -733,6 +756,14 @@ mod tests {
         };
         assert!(validate_command(&good).is_ok());
         assert!(validate_command(&IpcCommand::StopSoundboard).is_ok());
+        assert!(validate_command(&IpcCommand::SetExclusiveMode {
+            session_guid: "g".to_owned(),
+        })
+        .is_ok());
+        assert!(validate_command(&IpcCommand::SetExclusiveMode {
+            session_guid: String::new(),
+        })
+        .is_ok());
 
         let empty_clip = IpcCommand::TriggerSoundboard {
             clip: String::new(),
