@@ -243,6 +243,10 @@ struct MainWindowProps {
     soundboard_status: SharedString,
     exclusive_active: bool,
     exclusive_owner: SharedString,
+    chat_enabled: bool,
+    chat_status: SharedString,
+    chat_transcript: SharedString,
+    chat_channel: SharedString,
 }
 
 #[allow(clippy::type_complexity)]
@@ -266,6 +270,8 @@ struct MainWindowCallbacks {
     soundboard_stop_requested: Option<Box<dyn FnMut()>>,
     channel_exclusive_toggled: Option<Box<dyn FnMut(i32)>>,
     exclusive_leave_requested: Option<Box<dyn FnMut()>>,
+    chat_connect_requested: Option<Box<dyn FnMut(SharedString)>>,
+    chat_disconnect_requested: Option<Box<dyn FnMut()>>,
 }
 
 struct WindowData {
@@ -419,6 +425,34 @@ impl MainWindow {
     pub fn get_exclusive_owner(&self) -> SharedString {
         self.data.props.borrow().exclusive_owner.clone()
     }
+    pub fn set_chat_enabled(&self, value: bool) {
+        self.data.props.borrow_mut().chat_enabled = value;
+    }
+    pub fn set_chat_status(&self, value: SharedString) {
+        self.data.props.borrow_mut().chat_status = value;
+    }
+    pub fn set_chat_transcript(&self, value: SharedString) {
+        self.data.props.borrow_mut().chat_transcript = value;
+    }
+    pub fn set_chat_channel(&self, value: SharedString) {
+        self.data.props.borrow_mut().chat_channel = value;
+    }
+    #[must_use]
+    pub fn get_chat_enabled(&self) -> bool {
+        self.data.props.borrow().chat_enabled
+    }
+    #[must_use]
+    pub fn get_chat_status(&self) -> SharedString {
+        self.data.props.borrow().chat_status.clone()
+    }
+    #[must_use]
+    pub fn get_chat_transcript(&self) -> SharedString {
+        self.data.props.borrow().chat_transcript.clone()
+    }
+    #[must_use]
+    pub fn get_chat_channel(&self) -> SharedString {
+        self.data.props.borrow().chat_channel.clone()
+    }
     #[must_use]
     pub fn get_soundboard_enabled(&self) -> bool {
         self.data.props.borrow().soundboard_enabled
@@ -548,6 +582,12 @@ impl MainWindow {
     pub fn on_exclusive_leave_requested(&self, callback: impl FnMut() + 'static) {
         self.data.callbacks.borrow_mut().exclusive_leave_requested = Some(Box::new(callback));
     }
+    pub fn on_chat_connect_requested(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().chat_connect_requested = Some(Box::new(callback));
+    }
+    pub fn on_chat_disconnect_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().chat_disconnect_requested = Some(Box::new(callback));
+    }
 
     // -- test invokers ---------------------------------------------------
     pub fn invoke_channel_volume_changed(&self, index: i32, volume: f32) {
@@ -637,6 +677,16 @@ impl MainWindow {
     }
     pub fn invoke_exclusive_leave_requested(&self) {
         if let Some(cb) = self.data.callbacks.borrow_mut().exclusive_leave_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_chat_connect_requested(&self, channel: &str) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().chat_connect_requested.as_mut() {
+            cb(SharedString::from(channel));
+        }
+    }
+    pub fn invoke_chat_disconnect_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().chat_disconnect_requested.as_mut() {
             cb();
         }
     }

@@ -65,6 +65,15 @@ pub enum IpcCommand {
         /// Session GUID that should own the output, or `""` to leave.
         session_guid: String,
     },
+
+    /// Product 3 chat (feature `chat`): connect or disconnect the Twitch chat
+    /// reader. `channel` is the login name (with or without `#`); an empty
+    /// `channel` disconnects. The handler answers `IpcResponse::Error` when the
+    /// `chat` feature is not compiled in or the channel is missing.
+    SetChatChannel {
+        /// Twitch channel login name, or `""` to disconnect.
+        channel: String,
+    },
 }
 
 /// Response from the `RustMixerControl` pipe server.
@@ -134,6 +143,12 @@ mod tests {
             },
             IpcCommand::SetExclusiveMode {
                 session_guid: String::new(),
+            },
+            IpcCommand::SetChatChannel {
+                channel: "mixerchannel".to_owned(),
+            },
+            IpcCommand::SetChatChannel {
+                channel: String::new(),
             },
         ];
 

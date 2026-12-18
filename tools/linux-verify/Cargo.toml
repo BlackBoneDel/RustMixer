@@ -39,6 +39,9 @@ windows = { path = "stubs/windows", features = [
   "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_System_ProcessStatus",
   "Win32_Security", "Wdk_System_SystemInformation",
 ] }
+tokio = { path = "/tmp/verify-vendor/tokio", default-features = false, features = [
+  "rt-multi-thread", "sync", "io-util", "fs", "time",
+] }
 ringbuf = { path = "stubs/ringbuf" }
 rubato = { path = "stubs/rubato" }
 # ---- workspace crates under test (source paths point at the real files) -----
@@ -49,6 +52,8 @@ rm-ipc = { path = "checks/rm_ipc" }
 rm-chat = { path = "checks/rm_chat" }
 
 [patch.crates-io]
+bytes = { path = "/tmp/verify-vendor/bytes" }
+tokio = { path = "/tmp/verify-vendor/tokio" }
 thiserror-impl = { path = "/tmp/verify-vendor/thiserror/impl" }
 serde = { path = "/tmp/verify-vendor/serde_219/serde" }
 serde_derive = { path = "/tmp/verify-vendor/serde_219/serde_derive" }

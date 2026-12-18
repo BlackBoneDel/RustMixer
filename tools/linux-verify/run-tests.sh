@@ -45,6 +45,7 @@ run rm-audio   rm-audio --lib
 run rm-config  rm-config --lib
 run rm-ipc     rm-ipc --lib
 run rm-chat    rm-chat --lib
+run rm-chat-chat rm-chat --features chat --lib
 run rm-watchdog rm-watchdog --bin rm-watchdog
 run rm-ui      rm-ui --bin rustmixer
 run rm-ui-ipc  rm-ui --bin rustmixer --features ipc-api
@@ -52,5 +53,7 @@ run rm-ui-sb   rm-ui --bin rustmixer --features soundboard
 run rm-ui-sbipc rm-ui --bin rustmixer --features soundboard,ipc-api
 run rm-ui-ex   rm-ui --bin rustmixer --features exclusive-mode
 run rm-ui-exipc rm-ui --bin rustmixer --features exclusive-mode,ipc-api
+run rm-ui-chat rm-ui --bin rustmixer --features chat
+run rm-ui-chatipc rm-ui --bin rustmixer --features chat,ipc-api
 
 exit $status

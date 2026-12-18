@@ -5,12 +5,13 @@ edition = "2021"
 
 [features]
 default = []
-chat = []
+chat = ["dep:tokio"]
 
 [lib]
 path = "../../../../crates/rm-chat/src/lib.rs"
 
 [dependencies]
+tokio = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }

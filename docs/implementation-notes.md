@@ -77,10 +77,12 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **233 tests unitarios** (rm-dsp 63,
-   rm-audio 77, rm-config 33, rm-ipc 20, rm-chat 2, rm-watchdog 3, rm-ui 35
-   con `--features ipc-api` / 31 sin ella) y **97/97 mutantes muertos** en
-   `mutate.py`, en cinco oleadas: constantes de spec, clamps, signos,
+   `atomic_float`). Cobertura actual: **738 tests unitarios en 15 ejecuciones**
+   (rm-dsp 63, rm-audio 100, rm-config 33, rm-ipc 23, rm-chat 2 sin feature /
+   36 con `chat`, rm-watchdog 3, rm-ui 51 base, 58 con `ipc-api`, 55 con
+   `soundboard`, 65 con `soundboard,ipc-api`, 51 con `exclusive-mode`, 59 con
+   `exclusive-mode,ipc-api`, 66 con `chat`, 73 con `chat,ipc-api`) y
+   **227/227 mutantes muertos** en `mutate.py`, en siete oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -96,7 +98,10 @@ Todas están justificadas y son reversibles en una línea:
    respuestas de error para bus/sesión desconocidos y volúmenes no finitos),
    además del puente de audio, `process.rs`, detección de OBS, longitud máxima
    del nombre de perfil, medidor RMS derecho y entrega única del consumidor de
-   captura. No hay `clippy`, `rustfmt`, ni
+   captura; y la última oleada cubre `rm-chat` (`irc.rs`, `config.rs`,
+   `client.rs`, `transport.rs`, `tcp.rs`, `runtime.rs` con transporte TCP en
+   loopback), el puente `rm-ui/src/chat.rs`, la barra `ChatBar` y el comando
+   IPC `set_chat_channel` (feature `chat` on/off). No hay `clippy`, `rustfmt`, ni
    compilación para target Windows/MSVC, ni `slint`/`windows` reales
    compilados: las ramas `#[cfg(windows)]` y el código `.slint` se revisaron a
    mano contra las firmas documentadas de windows-rs 0.62.2 y Slint 1.19.1.
@@ -147,7 +152,7 @@ Todas están justificadas y son reversibles en una línea:
 | Soundboard (M2, feature `soundboard`) | Completo | `rm-audio::soundboard` (`Soundboard`, `SoundboardPlayer`, `decode_wav`, `encode_wav_pcm16`, WAV PCM16/float32 48 kHz mono/estéreo, máx. 60 s, 64 disparos en cola, 16 voces), mezcla en `MonitorMixer` antes del máster (`AudioEngine::soundboard()`), `rm-ipc::{TriggerSoundboard, StopSoundboard}`, `rm-ui/src/soundboard.rs` (`SoundboardBridge`), `soundboard_bar.slint` en `main.slint` (botones por clip + Stop), `app::wire_soundboard_callbacks`/`refresh_soundboard_window`, `IpcCommand` drenado en el timer UI. |
 | Plugins VST3/CLAP (feature `clap-plugins`) | Pendiente | `clack-host`, frontera de trait aislada del motor. |
 | Modo exclusivo (M3, feature `exclusive-mode`) | Completo | `rm-audio::exclusive::{ExclusiveMode, ExclusiveOwner}` (flag `AtomicU32` + dueño `AtomicU64`, etiqueta en mutex fuera del hilo de audio), `MonitorMixer::with_exclusive_mode` (solo el dueño se mezcla, al Monitor; resto silenciado; Stream Bus en silencio; soundboard en pausa; sin ducking de canales suspendidos), `AudioEngine::exclusive_mode()`/`build_mixer`, `rm-ipc::SetExclusiveMode{session_guid}`, `AppState::{attach_exclusive_mode,enter_exclusive,leave_exclusive,toggle_channel_exclusive,exclusive_active,exclusive_owner_label}`, botón `EX` en `channel_strip.slint` + banner `exclusive-active/exclusive-owner` en `main.slint`, `app::wire_exclusive_callbacks`/`refresh_exclusive_window`. |
-| Chat de Twitch (feature `chat`) | Pendiente | `rm-chat` con `tokio` solo bajo esta feature. |
+| Chat de Twitch (M4, feature `chat`) | Completo | `rm-chat`: `error.rs` (`ChatError`), `config.rs` (`ChatConfig`, validación de host/port/nick/token/canales, `pass_command_value`, `is_anonymous`, canales normalizados `#lowercase`), `irc.rs` (parser IRCv3 puro: tags con desescape `\s \: \r \n \\`, prefijo, `PRIVMSG`/`PING`/`PONG`/`001`/`JOIN`/`ERROR`, tope `MAX_LINE_BYTES = 8 KiB`), `transport.rs` (`ChatTransport` + `LineRead::{Line,Eof,WouldBlock}` + `MemoryTransport`), `client.rs` (`ChatClient`: handshake `CAP REQ`/`PASS`/`NICK`/`JOIN`, presupuesto `HANDSHAKE_MAX_LINES = 32`, respuesta `PONG`, eventos en cola acotada `CHAT_EVENT_CHANNEL_CAPACITY = 64`, `drain_events`, `say()` con sanitizado y `MAX_OUTGOING_CHARS = 500`), `tcp.rs` (`TcpTransport` con timeouts de lectura/escritura, framing CRLF y `TcpTransportFactory`), `runtime.rs` (`ChatRuntime`: hilo dedicado `rm-chat` con runtime Tokio multi-hilo propio — hilo #7 de §0.5 — y `stop()` con join). `rm-ipc::SetChatChannel{channel}`; `rm-ui/src/chat.rs` (`ChatBridge`, tope `MAX_VISIBLE_MESSAGES = 8`, variables `RUSTMIXER_TWITCH_{TOKEN,NICK,HOST,PORT}`), `AppState::{attach_chat_bridge, chat_bridge, poll_chat, connect_chat, disconnect_chat, set_chat_transport}`, `ChatTransportProvider`, `chat_bar.slint` en `main.slint` (`chat-enabled`/`chat-status`/`chat-transcript`/`chat-channel`, callbacks `chat-connect-requested`/`chat-disconnect-requested`), `app::{wire_chat_callbacks, refresh_chat_window, refresh_chat_disabled}`. En builds sin `chat` la barra queda deshabilitada y el comando IPC responde `Error`. |
 
 ### Notas de diseño de lo implementado
 
@@ -190,7 +195,7 @@ Todas están justificadas y son reversibles en una línea:
     manifests de `serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
     `indexmap`, `winnow`, `crossbeam-*`, etc. para usar rutas locales y
     eliminar herencia de workspace/`[lints]`), `bootstrap.sh`, `run-tests.sh`
-    y `mutate.py` (167 mutantes, informe JSON en
+    y `mutate.py` (227 mutantes, informe JSON en
     `tools/linux-verify/mutants-report.json`, ignorado por git). No es miembro
     del workspace principal y no entra en el producto.
 14. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta
@@ -240,6 +245,41 @@ Todas están justificadas y son reversibles en una línea:
     simultáneas y descarta la más antigua (`SOUNDBOARD_MAX_VOICES`). Las voces
     se mezclan en el bloque del bus **antes** de la ganancia de máster, de modo
     que el mute/volumen del máster las afecta igual que al resto del bus.
+23. **Chat de Twitch sobre IRC/TCP sin TLS (feature `chat`):** el documento
+    canónico fija Twitch IRC con `tokio` aislado, pero no incluye una crate TLS
+    (y crates.io no es alcanzable aquí). `rm-chat` implementa el protocolo IRC
+    completo sobre una abstracción de líneas (`ChatTransport`/`LineRead`): el
+    parser IRCv3, la configuración, el handshake (`CAP REQ`/`PASS`/`NICK`/
+    `JOIN`), `PING`/`PONG`, la cola acotada de eventos y el runtime Tokio
+    (hilo `rm-chat`, hilo #7 de §0.5, nunca toca el audio) están cubiertos por
+    tests con `MemoryTransport`, y `TcpTransport` añade el framing CRLF real
+    sobre `TcpStream` con timeouts (probado con un servidor loopback en los
+    tests). El endpoint por defecto sigue siendo `irc.chat.twitch.tv:6697`;
+    para producción real sobre TLS basta envolver el `TcpStream` en un
+    `Stream` TLS que implemente la misma interfaz de líneas (`ChatTransport`),
+    sin tocar `client.rs` ni el runtime. Documentado como desviación hasta
+    disponer de una crate TLS vendorizada (p. ej. `rustls`/`tokio-rustls`).
+24. **Autenticación y sólo lectura:** `ChatConfig::validate` exige al menos un
+    canal, rechaza nicks con espacios, tokens > 256 bytes o con espacios,
+    puertos 0 y `send_enabled` sin token (`justinfanNNNN` no puede publicar).
+    `ChatClient::say` vuelve a comprobar `send_enabled` y que la sesión no sea
+    anónima, elimina caracteres de control (un `
+` inyectaría un segundo
+    comando IRC) y recorta a 500 caracteres. El token nunca aparece en `Debug`
+    (se muestra sólo `token_len`). Variables de entorno admitidas por el puente
+    UI: `RUSTMIXER_TWITCH_TOKEN`, `RUSTMIXER_TWITCH_NICK`,
+    `RUSTMIXER_TWITCH_HOST`, `RUSTMIXER_TWITCH_PORT`.
+25. **Superficie UI/IPC del chat:** `chat_bar.slint` es la única superficie de
+    chat; en builds sin `chat` la barra se publica deshabilitada
+    (`AppState` no tiene `chat_bridge`) y `SetChatChannel` responde
+    `Error("chat feature is disabled in this build")`. Con `chat`, un canal
+    vacío desconecta (`Error("chat is not connected")` si no había sesión) y
+    un canal inválido responde `Error` con el motivo de validación. El
+    transporte lo inyecta `ChatTransportProvider` (producción:
+    `TcpTransportFactory`; tests: `HoldOpenFactory`), de modo que la UI nunca
+    abre sockets en tests. El bridge recorta el transcript a 8 líneas
+    (`MAX_VISIBLE_MESSAGES`) y se desconecta solo si llega
+    `ChatEvent::Disconnected`.
 
 ---
 
@@ -277,5 +317,9 @@ Todas están justificadas y son reversibles en una línea:
      compartido), suspensión en `MonitorMixer::render_block`, comando IPC
      `set_exclusive_mode`, botón `EX` por canal y banner con `Release`, con
      liberación automática si la sesión dueña desaparece.
-   - **Pendiente:** plugins VST3/CLAP (`clack-host`, feature `clap-plugins`)
-     y chat de Twitch (`rm-chat`, feature `chat`).
+   - **Chat de Twitch (hecho):** `rm-chat` (parser IRCv3, `ChatConfig`,
+     `ChatClient`, `ChatTransport`/`MemoryTransport`/`TcpTransport`,
+     `ChatRuntime` sobre Tokio en hilo dedicado), `rm-ui/src/chat.rs`
+     (`ChatBridge`), `ChatBar` en `main.slint`, `SetChatChannel` en el API IPC
+     y `app::{wire_chat_callbacks, refresh_chat_window, refresh_chat_disabled}`.
+   - **Pendiente:** plugins VST3/CLAP (`clack-host`, feature `clap-plugins`).

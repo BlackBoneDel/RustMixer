@@ -63,6 +63,8 @@ mod ui {
 
 mod app;
 mod audio_bridge;
+#[cfg(feature = "chat")]
+mod chat;
 mod config_bridge;
 mod dsp_editor;
 mod hotkeys;
@@ -198,10 +200,24 @@ fn main() -> anyhow::Result<()> {
         Arc::new(Mutex::new(bridge))
     };
 
+    // Product 3 Twitch chat (feature `chat`): the bridge owns the isolated
+    // Tokio runtime (thread #7 of §0.5) and never touches the audio engine.
+    // The chat bar is disabled in default builds.
+    #[cfg(feature = "chat")]
+    let chat_bridge = {
+        let bridge = Arc::new(Mutex::new(chat::ChatBridge::new()));
+        state.lock().attach_chat_bridge(Arc::clone(&bridge));
+        bridge
+    };
+    #[cfg(not(feature = "chat"))]
+    app::refresh_chat_disabled(&ui);
+
     app::wire_callbacks(&ui, Arc::clone(&state));
     app::wire_exclusive_callbacks(&ui, Arc::clone(&state));
     #[cfg(feature = "soundboard")]
     app::wire_soundboard_callbacks(&ui, Arc::clone(&soundboard_bridge));
+    #[cfg(feature = "chat")]
+    app::wire_chat_callbacks(&ui, Arc::clone(&state), Arc::clone(&chat_bridge));
 
     // Product 2 capture controller (thread #5 supervisor): keeps one process
     // loopback worker per live session, gated on the Windows build (§11.11).
@@ -244,6 +260,8 @@ fn main() -> anyhow::Result<()> {
         let ipc_server = ipc_server.clone();
         #[cfg(feature = "soundboard")]
         let soundboard_bridge = Arc::clone(&soundboard_bridge);
+        #[cfg(feature = "chat")]
+        let chat_bridge = Arc::clone(&chat_bridge);
         refresh_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(UI_REFRESH_MS),
@@ -324,6 +342,13 @@ fn main() -> anyhow::Result<()> {
                         #[cfg(not(feature = "soundboard"))]
                         let response = handle_ipc_request(&mut state, request.command);
                         let _ = request.reply.send(response);
+                    }
+                }
+                #[cfg(feature = "chat")]
+                {
+                    let changed = chat_bridge.lock().poll();
+                    if changed {
+                        app::refresh_chat_window(&ui, &chat_bridge.lock());
                     }
                 }
                 state.refresh_engine_meters();
@@ -443,6 +468,8 @@ fn main() -> anyhow::Result<()> {
     }
     drop(hotkey_timer);
     drop(refresh_timer);
+    #[cfg(feature = "chat")]
+    drop(chat_bridge);
     drop(tray);
     #[cfg(feature = "ipc-api")]
     if let Some(server) = &ipc_server {
@@ -503,6 +530,41 @@ fn handle_exclusive_command(state: &mut app::AppState, session_guid: &str) -> rm
     }
 }
 
+/// Applies an `IpcCommand::SetChatChannel` request.
+///
+/// With the `chat` feature compiled in, an empty channel disconnects and any
+/// other channel connects the chat reader. Builds without the feature answer
+/// `IpcResponse::Error` so automation sees that the command did nothing.
+#[cfg(feature = "ipc-api")]
+fn handle_chat_command(state: &mut app::AppState, channel: &str) -> rm_ipc::types::IpcResponse {
+    use rm_ipc::types::IpcResponse;
+    #[cfg(feature = "chat")]
+    {
+        if channel.trim().is_empty() {
+            if state.disconnect_chat() {
+                return IpcResponse::Ok;
+            }
+            return IpcResponse::Error {
+                message: "chat is not connected".to_owned(),
+            };
+        }
+        if state.connect_chat(channel) {
+            IpcResponse::Ok
+        } else {
+            IpcResponse::Error {
+                message: state.status_text.clone(),
+            }
+        }
+    }
+    #[cfg(not(feature = "chat"))]
+    {
+        let _ = (state, channel);
+        IpcResponse::Error {
+            message: "chat feature is disabled in this build".to_owned(),
+        }
+    }
+}
+
 /// Applies one IPC command to the UI state and builds the response.
 ///
 /// Compiled only with the `ipc-api` feature (Product 3 surface). The handler
@@ -520,6 +582,9 @@ fn handle_ipc_request(
         },
         IpcCommand::SetExclusiveMode { session_guid } => {
             handle_exclusive_command(state, session_guid.as_str())
+        }
+        IpcCommand::SetChatChannel { channel } => {
+            handle_chat_command(state, channel.as_str())
         }
         IpcCommand::Ping => IpcResponse::Pong,
         IpcCommand::GetState => IpcResponse::StateSnapshot {
@@ -706,6 +771,7 @@ fn init_tracing() -> anyhow::Result<()> {
             .init();
         Ok(())
     }
+
 }
 
 #[cfg(all(test, feature = "ipc-api"))]
@@ -975,6 +1041,84 @@ mod ipc_tests {
             IpcResponse::Error { .. }
         ));
     }
+    #[cfg(not(feature = "chat"))]
+    #[test]
+    fn set_chat_channel_reports_the_feature_is_disabled_without_chat() {
+        let mut state = state_with_channel("chat-off");
+        let connect = IpcCommand::SetChatChannel {
+            channel: "MyChannel".to_owned(),
+        };
+        match handle_ipc_request(&mut state, connect) {
+            IpcResponse::Error { message } => {
+                assert!(message.contains("chat feature is disabled"), "{message}");
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
+        let stop = IpcCommand::SetChatChannel {
+            channel: String::new(),
+        };
+        match handle_ipc_request(&mut state, stop) {
+            IpcResponse::Error { message } => {
+                assert!(message.contains("chat feature is disabled"), "{message}");
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
+    }
+
+    #[cfg(feature = "chat")]
+    #[test]
+    fn set_chat_channel_connects_reports_errors_and_disconnects_through_ipc() {
+        let mut state = state_with_channel("chat-ipc");
+        let bridge = std::sync::Arc::new(parking_lot::Mutex::new(crate::chat::ChatBridge::new()));
+        state.attach_chat_bridge(std::sync::Arc::clone(&bridge));
+        // Scripted transport: the IPC path never opens a real socket.
+        state.set_chat_transport(crate::app::ChatTransportProvider::new(|| {
+            Box::new(crate::chat::test_support::HoldOpenFactory::new())
+        }));
+
+        // Disconnect with no session -> explicit error.
+        let stop = IpcCommand::SetChatChannel {
+            channel: String::new(),
+        };
+        assert_eq!(
+            handle_ipc_request(&mut state, stop),
+            IpcResponse::Error {
+                message: "chat is not connected".to_owned(),
+            }
+        );
+
+        // An invalid channel is rejected with the validation reason.
+        let bad = IpcCommand::SetChatChannel {
+            channel: "bad name".to_owned(),
+        };
+        match handle_ipc_request(&mut state, bad) {
+            IpcResponse::Error { message } => {
+                assert!(message.contains("invalid channel"), "{message}");
+            }
+            other => panic!("expected error, got {other:?}"),
+        }
+        assert!(!bridge.lock().is_running());
+
+        // A valid channel starts a session; the status line reflects it.
+        let good = IpcCommand::SetChatChannel {
+            channel: "MyChannel".to_owned(),
+        };
+        assert_eq!(handle_ipc_request(&mut state, good), IpcResponse::Ok);
+        assert_eq!(bridge.lock().channel(), Some("#mychannel"));
+        assert_eq!(bridge.lock().status(), "chat connecting: #mychannel");
+        assert!(bridge.lock().is_running(), "connecting must actually start the runtime");
+
+        // Disconnecting a running session answers Ok and clears the channel
+        // state to disconnected, stopping the runtime.
+        let stop = IpcCommand::SetChatChannel {
+            channel: String::new(),
+        };
+        assert_eq!(handle_ipc_request(&mut state, stop), IpcResponse::Ok);
+        assert_eq!(bridge.lock().status(), "chat disconnected");
+        assert!(!bridge.lock().is_running());
+        assert!(!bridge.lock().is_connected());
+    }
+
 }
 
 #[cfg(test)]
@@ -1253,4 +1397,7 @@ mod ipc_soundboard_tests {
         assert_eq!(player.active_voices(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+
+
 }

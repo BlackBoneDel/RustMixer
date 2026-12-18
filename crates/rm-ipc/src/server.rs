@@ -192,7 +192,9 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
             }
             Ok(())
         }
-        IpcCommand::StopSoundboard | IpcCommand::SetExclusiveMode { .. } => Ok(()),
+        IpcCommand::StopSoundboard
+        | IpcCommand::SetExclusiveMode { .. }
+        | IpcCommand::SetChatChannel { .. } => Ok(()),
         IpcCommand::GetState | IpcCommand::Ping => Ok(()),
     }
 }
@@ -612,6 +614,27 @@ mod tests {
     use crate::types::{IpcCommand, IpcResponse};
 
     #[test]
+    fn set_chat_channel_wire_format_is_tagged_snake_case() {
+        let json = serde_json::to_string(&IpcCommand::SetChatChannel {
+            channel: "mixerchannel".to_owned(),
+        })
+        .expect("serialize set_chat_channel");
+        assert_eq!(
+            json,
+            "{\"command\":\"set_chat_channel\",\"channel\":\"mixerchannel\"}"
+        );
+        let empty = serde_json::to_string(&IpcCommand::SetChatChannel {
+            channel: String::new(),
+        })
+        .expect("serialize set_chat_channel empty");
+        assert_eq!(empty, "{\"command\":\"set_chat_channel\",\"channel\":\"\"}");
+        assert!(validate_command(&IpcCommand::SetChatChannel {
+            channel: "#mychannel".to_owned(),
+        })
+        .is_ok());
+    }
+
+    #[test]
     fn set_exclusive_mode_wire_format_is_tagged_snake_case() {
         let json = serde_json::to_string(&IpcCommand::SetExclusiveMode {
             session_guid: "{g}".to_owned(),
@@ -664,6 +687,9 @@ mod tests {
             },
             IpcCommand::SetExclusiveMode {
                 session_guid: String::new(),
+            },
+            IpcCommand::SetChatChannel {
+                channel: "#mychannel".to_owned(),
             },
         ];
         for command in commands {

@@ -113,6 +113,43 @@ impl DspSink {
     }
 }
 
+/// Provider of chat transports (feature `chat`): production uses
+/// [`rm_chat::TcpTransportFactory`]; tests inject a scripted factory so the
+/// connect/disconnect paths run without a network.
+#[cfg(feature = "chat")]
+#[derive(Clone)]
+pub struct ChatTransportProvider(
+    Arc<dyn Fn() -> Box<dyn rm_chat::TransportFactory> + Send + Sync>,
+);
+
+#[cfg(feature = "chat")]
+impl std::fmt::Debug for ChatTransportProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChatTransportProvider")
+    }
+}
+
+#[cfg(feature = "chat")]
+impl ChatTransportProvider {
+    /// Wraps a closure that builds a fresh transport factory per session.
+    pub fn new(
+        provider: impl Fn() -> Box<dyn rm_chat::TransportFactory> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(provider))
+    }
+
+    /// The production provider: opens a plain TCP transport per session.
+    #[must_use]
+    pub fn tcp() -> Self {
+        Self::new(|| Box::new(rm_chat::TcpTransportFactory))
+    }
+
+    /// Builds one transport factory.
+    pub fn factory(&self) -> Box<dyn rm_chat::TransportFactory> {
+        (self.0)()
+    }
+}
+
 /// Set when `set_channels` must be pushed to the window again.
 ///
 /// The 20 Hz refresh timer stays silent in the common case (no channel change)
@@ -205,6 +242,13 @@ pub struct AppState {
     /// Mirror of the exclusive owner for the view model (`None` when normal
     /// mixing is active).
     exclusive_owner: Option<rm_audio::ExclusiveOwner>,
+    /// Product 3 chat bridge (feature `chat`; `None` in default builds).
+    #[cfg(feature = "chat")]
+    chat_bridge: Option<Arc<Mutex<crate::chat::ChatBridge>>>,
+    /// Transport provider used by [`AppState::connect_chat`] (defaults to the
+    /// production TCP factory; tests inject a scripted one).
+    #[cfg(feature = "chat")]
+    chat_transport: ChatTransportProvider,
 }
 
 impl AppState {
@@ -268,6 +312,10 @@ impl AppState {
             live_dsp_sink: None,
             live_exclusive: None,
             exclusive_owner: None,
+            #[cfg(feature = "chat")]
+            chat_bridge: None,
+            #[cfg(feature = "chat")]
+            chat_transport: ChatTransportProvider::tcp(),
         })
     }
 
@@ -563,6 +611,77 @@ impl AppState {
         for channel in &mut self.channels {
             channel.exclusive = owner_id.is_some() && channel.session_id == owner_id;
         }
+    }
+
+    // ======================================================================
+    // PRODUCT 3 — TWITCH CHAT (feature `chat`)
+    // ======================================================================
+
+    /// Attaches the shared chat bridge (feature `chat`). The bridge lives in
+    /// `rm-chat`'s own Tokio thread; the audio engine never sees it.
+    #[cfg(feature = "chat")]
+    pub fn attach_chat_bridge(&mut self, bridge: Arc<Mutex<crate::chat::ChatBridge>>) {
+        self.chat_bridge = Some(bridge);
+    }
+
+    /// Returns the shared chat bridge, or `None` when none is attached.
+    #[cfg(feature = "chat")]
+    #[must_use]
+    pub fn chat_bridge(&self) -> Option<Arc<Mutex<crate::chat::ChatBridge>>> {
+        self.chat_bridge.as_ref().map(Arc::clone)
+    }
+
+    /// Polls the chat bridge (drains events into the transcript) and reports
+    /// whether the chat view needs republishing.
+    #[cfg(feature = "chat")]
+    pub fn poll_chat(&mut self) -> bool {
+        let Some(bridge) = &self.chat_bridge else {
+            return false;
+        };
+        bridge.lock().poll()
+    }
+
+    /// Replaces the chat transport provider (tests inject a scripted factory
+    /// so connect/disconnect never touch the network).
+    #[cfg(feature = "chat")]
+    pub fn set_chat_transport(&mut self, provider: ChatTransportProvider) {
+        self.chat_transport = provider;
+    }
+
+    /// Connects the chat to `channel` using the configured transport provider.
+    ///
+    /// Returns `false` when no bridge is attached or the connection request
+    /// was rejected (the bridge's status line carries the reason).
+    #[cfg(feature = "chat")]
+    pub fn connect_chat(&mut self, channel: &str) -> bool {
+        let Some(bridge) = &self.chat_bridge else {
+            self.status_text = "chat unavailable".to_owned();
+            return false;
+        };
+        let factory = self.chat_transport.factory();
+        let mut guard = bridge.lock();
+        let connected = guard.connect(channel, factory);
+        let status = guard.status().to_owned();
+        drop(guard);
+        self.status_text = status;
+        connected
+    }
+
+    /// Disconnects the chat, if connected. Returns `true` when a session was
+    /// running.
+    #[cfg(feature = "chat")]
+    pub fn disconnect_chat(&mut self) -> bool {
+        let Some(bridge) = &self.chat_bridge else {
+            return false;
+        };
+        let mut guard = bridge.lock();
+        let stopped = guard.disconnect();
+        let status = guard.status().to_owned();
+        drop(guard);
+        if stopped {
+            self.status_text = status;
+        }
+        stopped
     }
 
     // ======================================================================
@@ -1431,6 +1550,68 @@ pub fn refresh_exclusive_window(ui: &MainWindow, state: &AppState) {
     ui.set_exclusive_owner(state.exclusive_owner_label().as_str().into());
 }
 
+/// Wires the Product 3 chat strip to the shared chat bridge (feature `chat`).
+///
+/// The bar is enabled only when the `chat` feature is compiled in; the
+/// callbacks connect/disconnect through the bridge and republish the status
+/// line and transcript. Nothing here reaches the audio engine.
+#[cfg(feature = "chat")]
+pub fn wire_chat_callbacks(
+    ui: &MainWindow,
+    state: Arc<Mutex<AppState>>,
+    bridge: Arc<Mutex<crate::chat::ChatBridge>>,
+) {
+    ui.set_chat_enabled(true);
+    refresh_chat_window(ui, &bridge.lock());
+
+    let weak_ui = ui.as_weak();
+    let state_for_connect = Arc::clone(&state);
+    let bridge_for_connect = Arc::clone(&bridge);
+    ui.on_chat_connect_requested(move |channel| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut guard = state_for_connect.lock();
+        let _ = guard.connect_chat(channel.as_str());
+        let status = guard.status_text.clone();
+        drop(guard);
+        refresh_chat_window(&ui, &bridge_for_connect.lock());
+        ui.set_status_text(status.as_str().into());
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_disconnect = Arc::clone(&state);
+    let bridge_for_disconnect = Arc::clone(&bridge);
+    ui.on_chat_disconnect_requested(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut guard = state_for_disconnect.lock();
+        let _ = guard.disconnect_chat();
+        let status = guard.status_text.clone();
+        drop(guard);
+        refresh_chat_window(&ui, &bridge_for_disconnect.lock());
+        ui.set_status_text(status.as_str().into());
+    });
+}
+
+/// Publishes the chat bar state (enabled flag, channel, status, transcript).
+#[cfg(feature = "chat")]
+pub fn refresh_chat_window(ui: &MainWindow, bridge: &crate::chat::ChatBridge) {
+    ui.set_chat_enabled(true);
+    ui.set_chat_channel(bridge.channel().unwrap_or("").into());
+    ui.set_chat_status(bridge.status().into());
+    ui.set_chat_transcript(bridge.transcript().into());
+}
+
+/// Disables the chat bar in a build without the `chat` feature.
+#[cfg(not(feature = "chat"))]
+pub fn refresh_chat_disabled(ui: &MainWindow) {
+    ui.set_chat_enabled(false);
+    ui.set_chat_status("chat off".into());
+    ui.set_chat_transcript("".into());
+}
+
 /// Wires the Product 3 soundboard strip to the shared soundboard bridge.
 ///
 /// Publishes the clip list and status line to the window and forwards the
@@ -1549,6 +1730,136 @@ mod tests {
         let mode = Arc::new(rm_audio::exclusive::ExclusiveMode::new());
         state.attach_exclusive_mode(Arc::clone(&mode));
         (state, mode, root)
+    }
+
+    #[cfg(feature = "chat")]
+    #[test]
+    fn chat_bridge_connect_poll_and_disconnect_round_trip() {
+        let root = temp_root("chat-bridge");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        // Without an attached bridge every entry point is a safe no-op.
+        assert!(!state.poll_chat());
+        assert!(!state.disconnect_chat());
+        assert!(!state.connect_chat("mychannel"));
+        assert_eq!(state.status_text, "chat unavailable");
+        assert!(state.chat_bridge().is_none());
+
+        // A bridge attached to the state is reachable through the accessors.
+        let bridge = Arc::new(Mutex::new(crate::chat::ChatBridge::new()));
+        state.attach_chat_bridge(Arc::clone(&bridge));
+        assert!(state.chat_bridge().is_some());
+        assert!(!state.poll_chat(), "no runtime yet");
+        assert!(!state.disconnect_chat(), "nothing to disconnect");
+        // An invalid channel is rejected before any socket is opened and the
+        // reason lands on the app status line.
+        assert!(!state.connect_chat("bad name"));
+        assert!(state.status_text.contains("invalid channel"), "{}", state.status_text);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "chat")]
+    #[test]
+    fn chat_window_refresh_mirrors_the_bridge_state() {
+        let ui = MainWindow::new().expect("window");
+        let bridge = crate::chat::ChatBridge::new();
+        super::refresh_chat_window(&ui, &bridge);
+        assert!(ui.get_chat_enabled());
+        assert_eq!(ui.get_chat_channel().as_str(), "");
+        assert_eq!(ui.get_chat_status().as_str(), "chat off");
+        assert_eq!(ui.get_chat_transcript().as_str(), "");
+
+        // Republishing with a populated bridge mirrors channel, status and
+        // transcript into the window properties.
+        let mut bridge = crate::chat::ChatBridge::new();
+        assert!(bridge.connect_with(
+            "mychannel",
+            &[],
+            Box::new(crate::chat::test_support::HoldOpenFactory::new()),
+        ));
+        let transcript_line = crate::chat::ChatLine {
+            sender: "Alice".to_owned(),
+            text: "hello".to_owned(),
+        };
+        bridge.push_line_for_test(transcript_line);
+        super::refresh_chat_window(&ui, &bridge);
+        assert_eq!(ui.get_chat_channel().as_str(), "#mychannel");
+        assert_eq!(ui.get_chat_status().as_str(), "chat connecting: #mychannel");
+        assert_eq!(ui.get_chat_transcript().as_str(), "Alice: hello");
+        let _ = bridge.disconnect();
+    }
+
+    #[cfg(feature = "chat")]
+    #[test]
+    fn chat_callbacks_reject_bad_channels_without_opening_a_socket() {
+        let root = temp_root("chat-callbacks");
+        let paths = RustMixerPaths::under(&root);
+        let state = Arc::new(Mutex::new(
+            AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state"),
+        ));
+        let bridge = Arc::new(Mutex::new(crate::chat::ChatBridge::new()));
+        {
+            let mut guard = state.lock();
+            guard.attach_chat_bridge(Arc::clone(&bridge));
+            // Scripted transport: the callback paths never touch the network.
+            guard.set_chat_transport(crate::app::ChatTransportProvider::new(|| {
+                Box::new(crate::chat::test_support::HoldOpenFactory::new())
+            }));
+        }
+        let ui = MainWindow::new().expect("window");
+        super::wire_chat_callbacks(&ui, Arc::clone(&state), Arc::clone(&bridge));
+
+        // The bar is enabled and starts in the off state.
+        assert!(ui.get_chat_enabled());
+        assert_eq!(ui.get_chat_status().as_str(), "chat off");
+
+        // A malformed channel is rejected before any socket is opened; the
+        // status line surfaces the validation failure on the UI and the state.
+        ui.invoke_chat_connect_requested("bad channel name");
+        assert!(
+            ui.get_chat_status().as_str().contains("invalid channel"),
+            "{}",
+            ui.get_chat_status()
+        );
+        assert!(
+            state.lock().status_text.contains("invalid channel"),
+            "{}",
+            state.lock().status_text
+        );
+        assert!(!bridge.lock().is_running());
+
+        // A valid channel starts a session through the callback and the bar
+        // mirrors the connecting state.
+        ui.invoke_chat_connect_requested("MyChannel");
+        assert_eq!(ui.get_chat_channel().as_str(), "#mychannel");
+        assert_eq!(ui.get_chat_status().as_str(), "chat connecting: #mychannel");
+        assert!(bridge.lock().is_running(), "the callback must start a session");
+        assert_eq!(state.lock().status_text, "chat connecting: #mychannel");
+
+        // Disconnecting through the callback stops the session and clears the
+        // transcript mirror; the status line reports the disconnect.
+        ui.invoke_chat_disconnect_requested();
+        assert!(!bridge.lock().is_running(), "the callback must stop the session");
+        assert_eq!(bridge.lock().status(), "chat disconnected");
+        assert_eq!(ui.get_chat_status().as_str(), "chat disconnected");
+        assert_eq!(state.lock().status_text, "chat disconnected");
+
+        // Disconnecting again with nothing running is a safe no-op.
+        let before = state.lock().status_text.clone();
+        ui.invoke_chat_disconnect_requested();
+        assert_eq!(state.lock().status_text, before);
+        assert!(!bridge.lock().is_running());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(not(feature = "chat"))]
+    #[test]
+    fn default_build_keeps_the_chat_bar_disabled() {
+        let ui = MainWindow::new().expect("window");
+        super::refresh_chat_disabled(&ui);
+        assert!(!ui.get_chat_enabled());
+        assert_eq!(ui.get_chat_status().as_str(), "chat off");
+        assert_eq!(ui.get_chat_transcript().as_str(), "");
     }
 
     #[test]

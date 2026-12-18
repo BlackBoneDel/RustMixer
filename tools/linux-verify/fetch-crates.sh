@@ -40,6 +40,9 @@ SOURCES = {
  "anyhow":         ("dtolnay/anyhow", "1.0.98", ""),
  "crossbeam-channel": ("crossbeam-rs/crossbeam", "crossbeam-channel-0.5.15", "crossbeam-channel"),
  "crossbeam-utils":   ("crossbeam-rs/crossbeam", "crossbeam-channel-0.5.15", "crossbeam-utils"),
+ # Product 3 `chat` feature only (never in the default workspace build).
+ "tokio":          ("tokio-rs/tokio", "tokio-1.44.0", "tokio"),
+ "bytes":          ("tokio-rs/bytes", "v1.10.1", ""),
 }
 # Extra files that live at the repo root but are included by a subcrate.
 EXTRA = [
@@ -227,6 +230,52 @@ rewrite(f"{P('crossbeam-channel')}/Cargo.toml", [
 ])
 for crate in ("crossbeam-channel", "crossbeam-utils"):
     rewrite(f"{P(crate)}/Cargo.toml", [('[lints]\nworkspace = true', '')])
+rewrite(f"{P('tokio')}/Cargo.toml", [
+ ('[lints]\nworkspace = true', ''),
+ ('pin-project-lite = "0.2.11"', f'pin-project-lite = {{ path = "{P("pin-project-lite")}" }}'),
+ ('bytes = { version = "1.2.1", optional = true }',
+  f'bytes = {{ path = "{P("bytes")}", optional = true }}'),
+ ('tokio-macros = { version = "~2.5.0", path = "../tokio-macros", optional = true }', ''),
+ ('macros = ["tokio-macros"]', 'macros = []'),
+ ('backtrace = { version = "0.3.58" }', ''),
+ ('[target.\'cfg(tokio_taskdump)\'.dependencies]', ''),
+ ('socket2 = { version = "0.5.5", optional = true, features = ["all"] }', ''),
+ ('libc = { version = "0.2.168", optional = true }', ''),
+ ('signal-hook-registry = { version = "1.1.1", optional = true }', ''),
+ ('mio = { version = "1.0.1", optional = true, default-features = false }', ''),
+ ('parking_lot = { version = "0.12.0", optional = true }', ''),
+])
+# The feature table references optional deps (mio, socket2, libc, ...) that are
+# not vendored; replace it with the offline subset the harness needs.
+def rewrite_tokio_features():
+    path = f"{P('tokio')}/Cargo.toml"
+    txt = open(path).read()
+    start = txt.index("[features]")
+    end = txt.index("[dependencies]")
+    features = '''[features]
+default = []
+full = ["fs", "io-util", "rt", "rt-multi-thread", "sync", "time"]
+fs = []
+io-util = ["bytes"]
+io-std = []
+macros = []
+net = ["bytes"]
+process = ["bytes"]
+rt = []
+rt-multi-thread = ["rt"]
+signal = []
+sync = []
+test-util = ["rt", "sync", "time"]
+time = []
+
+'''
+    open(path, "w").write(txt[:start] + features + txt[end:])
+rewrite_tokio_features()
+rewrite(f"{P('bytes')}/Cargo.toml", [
+ ('[lints]\nworkspace = true', ''),
+ ('serde = { version = "1.0.60", default-features = false, optional = true }',
+  'serde = { version = "1.0.60", default-features = false, optional = true }'),
+])
 for crate in os.listdir(V):
     manifest = os.path.join(V, crate, "Cargo.toml")
     if os.path.exists(manifest):

@@ -8,6 +8,7 @@
 import { ChannelStrip } from "components/channel_strip.slint";
 import { DspPanel } from "components/dsp_panel.slint";
 import { MasterBus } from "components/master_bus.slint";
+import { ChatBar } from "components/chat_bar.slint";
 import { SoundboardBar } from "components/soundboard_bar.slint";
 import { ThemeDark } from "themes/dark.slint";
 
@@ -55,6 +56,12 @@ export component MainWindow inherits Window {
     in property <bool> exclusive-active: false;
     in property <string> exclusive-owner: "";
 
+    // Product 3 Twitch chat (feature `chat`): disabled in default builds.
+    in property <bool> chat-enabled: false;
+    in property <string> chat-status: "chat off";
+    in property <string> chat-transcript: "";
+    in-out property <string> chat-channel: "";
+
     // --- Callbacks to Rust ------------------------------------------------
     callback channel-volume-changed(int, float);
     callback channel-mute-toggled(int);
@@ -74,6 +81,8 @@ export component MainWindow inherits Window {
     callback soundboard-stop-requested();
     callback channel-exclusive-toggled(int);
     callback exclusive-leave-requested();
+    callback chat-connect-requested(string);
+    callback chat-disconnect-requested();
 
     // --- Layout -----------------------------------------------------------
     VerticalLayout {
@@ -258,6 +267,22 @@ export component MainWindow inherits Window {
             border: ThemeDark.border;
             clip-triggered(clip-id) => { root.soundboard-triggered(clip-id); }
             stop-requested => { root.soundboard-stop-requested(); }
+        }
+
+        // Product 3 chat strip
+        ChatBar {
+            width: parent.width;
+            chat-enabled: root.chat-enabled;
+            status-text: root.chat-status;
+            transcript: root.chat-transcript;
+            channel <=> root.chat-channel;
+            surface: ThemeDark.surface;
+            text: ThemeDark.text;
+            muted-text: ThemeDark.text-muted;
+            accent: ThemeDark.accent;
+            border: ThemeDark.border;
+            connect-requested(channel) => { root.chat-connect-requested(channel); }
+            disconnect-requested => { root.chat-disconnect-requested(); }
         }
 
         // Status bar
