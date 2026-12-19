@@ -794,6 +794,11 @@ pub mod stub_generated {
     };
 }
 
+/// Mirror of Slint's `slint::run_event_loop` (used when starting minimized).
+pub fn run_event_loop() -> Result<(), PlatformError> {
+    Ok(())
+}
+
 /// Mirror of Slint's `include_modules!()` build-script macro.
 #[macro_export]
 macro_rules! include_modules {

@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1068 tests unitarios en 18 ejecuciones**
+   `atomic_float`). Cobertura actual: **1136 tests unitarios en 18 ejecuciones**
    (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **309/309 mutantes muertos** en `mutate.py`, en nueve oleadas: constantes de spec, clamps, signos,
+   **316/316 mutantes muertos** en `mutate.py`, en diez oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -367,6 +367,28 @@ Todas están justificadas y son reversibles en una línea:
     (`hotkey_actions_update_the_master_state_and_mirror_it_to_the_window`), con
     3 mutantes nuevos (m307–m309).
 
+30. **Arranque con Windows y línea de comandos (§0.11):** `rm-audio::autostart`
+    escribe/borra/lee el valor `RustMixer` de
+    `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` con el comando
+    exacto que fija §0.11: `"C:\...\rustmixer.exe" --minimized` (ruta entre
+    comillas dobles + `--minimized`; `autostart_command`, `is_autostart_command`,
+    `enable_autostart`, `disable_autostart`, `read_autostart_command`,
+    `is_autostart_enabled`, `RUN_KEY_PATH`, `AUTOSTART_VALUE_NAME`,
+    `MINIMIZED_FLAG`). Vive en `rm-audio` porque §6.3 solo permite `unsafe`
+    allí y `windows` 0.62 expone `RegCreateKeyExW`/`RegSetValueExW`/
+    `RegQueryValueExW`/`RegDeleteValueW` como `unsafe fn`; cada bloque lleva
+    `// SAFETY:` de tres componentes y el `HKEY` se cierra en un `KeyGuard`
+    RAII. En hosts no Windows las funciones son no-op seguras. `rm-ui::cli`
+    parsea `--minimized` (alias `-m`), `--enable-autostart`,
+    `--disable-autostart`; las dos últimas ejecutan la acción y salen antes de
+    crear la ventana o el motor (punto de entrada para el instalador MSI y
+    scripts), y los argumentos desconocidos se registran y se ignoran. Con
+    `--minimized` la ventana se oculta (`ui.hide()`) y el bucle se conduce con
+    `slint::run_event_loop()` en vez de `ui.run()` (que siempre llama a
+    `show()` primero); el icono de bandeja mantiene vivo el bucle y su menú
+    "Show RustMixer" enseña la ventana. 7 tests nuevos (4 en `autostart`, 3 en
+    `cli`) y 7 mutantes nuevos (m310–m316).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -435,14 +457,15 @@ mutantes muertos y notas actualizadas:
 | M6 | `aec28ae` | Cierre: README, notas, fila IPC actualizada y resumen de hitos (sin cambios de código) | 18 ejecuciones / 994 tests | 287/287 |
 | M7 | `f3b569a` | Corrección de deriva Monitor↔Stream (`rm-audio::drift` sobre `rubato` 0.16.2 real, §0.5 hilo #4, §1), cableado en `StreamBusThread`/`AudioEngine::start`, `rubato` vendorizado en el harness en lugar del stub | 18 ejecuciones / 1018 tests | 298/298 |
 | M8 | `6622e4e` | Auto-configuración de sesiones conocidas por GUID y emisión de `ObsLoopWarning` (§0.6, §0.10) | 18 ejecuciones / 1058 tests | 306/306 |
-| M9 | este commit | Timer de hotkeys arrancado antes de `ui.run()` y acción de hotkey extraída a `app::apply_hotkey_action` (§10 Step 9) | 18 ejecuciones / 1068 tests | 309/309 |
+| M9 | `a0a054c` | Timer de hotkeys arrancado antes de `ui.run()` y acción de hotkey extraída a `app::apply_hotkey_action` (§10 Step 9) | 18 ejecuciones / 1068 tests | 309/309 |
+| M10 | este commit | Arranque con Windows (§0.11: valor `Run` = `"…\rustmixer.exe" --minimized` en `rm-audio::autostart`) y opciones de línea de comandos (`--minimized`, `--enable-autostart`, `--disable-autostart`) en `rm-ui::cli` | 18 ejecuciones / 1136 tests | 316/316 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1068 tests, todas
-  verdes** (rm-dsp 63, rm-audio 117, rm-audio+`clap-plugins` 132, rm-config 33,
-  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 58/66/62/73/58/67/73/81/61/69).
-- `python3 tools/linux-verify/mutate.py` → **309/309 mutantes muertos**, sin
+- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1136 tests, todas
+  verdes** (rm-dsp 63, rm-audio 121, rm-audio+`clap-plugins` 136, rm-config 33,
+  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 63/71/67/78/63/72/78/86/66/74).
+- `python3 tools/linux-verify/mutate.py` → **316/316 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son

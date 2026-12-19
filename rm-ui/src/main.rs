@@ -63,6 +63,7 @@ mod ui {
 
 mod app;
 mod audio_bridge;
+mod cli;
 #[cfg(feature = "chat")]
 mod chat;
 mod config_bridge;
@@ -93,6 +94,19 @@ const UI_REFRESH_MS: u64 = 50;
 
 fn main() -> anyhow::Result<()> {
     init_tracing()?;
+
+    // §0.11 command line: `--minimized` is what the Windows startup entry
+    // passes; the autostart flags are a maintenance entry point and exit
+    // before any window or audio thread is created.
+    let options = cli::parse_env_args();
+    let exe_path = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if cli::apply_autostart_action(options.autostart, &exe_path)
+        .context("updating the Windows startup entry")?
+    {
+        return Ok(());
+    }
 
     // §0.3: detect Windows capabilities once and keep them for the lifetime of
     // the process. The set() failure is only possible if main ran twice.
@@ -438,7 +452,17 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
-    ui.run().context("running the Slint event loop")?;
+    // §0.11: a startup entry passes `--minimized`; the window stays hidden
+    // (the visible tray icon keeps the event loop alive) and the tray menu
+    // "Show RustMixer" reveals it. `ui.run()` always calls `show()` first, so
+    // the minimized path drives the event loop directly.
+    if options.minimized {
+        tracing::info!("starting minimized (window hidden, tray active)");
+        let _ = ui.hide();
+        slint::run_event_loop().context("running the Slint event loop")?;
+    } else {
+        ui.run().context("running the Slint event loop")?;
+    }
 
 
     // Clean close (§0.9): keep the volumes as they are and persist the profile.

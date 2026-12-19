@@ -49,6 +49,7 @@ pub use types::{
     WindowsCapabilities,
 };
 
+pub mod autostart;
 pub mod capture;
 pub mod drift;
 mod engine;
@@ -70,6 +71,11 @@ pub use exclusive::{ExclusiveMode, ExclusiveOwner};
 pub use mixer::{capture_ring, CaptureConsumer, CaptureHub, CaptureProducer, ChannelProcessor, StreamBlockQueue};
 pub use process::{
     display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of,
+};
+pub use autostart::{
+    autostart_command, disable_autostart, enable_autostart, is_autostart_command,
+    is_autostart_enabled, read_autostart_command, AUTOSTART_VALUE_NAME, MINIMIZED_FLAG,
+    RUN_KEY_PATH,
 };
 pub use session::{appeared_events, is_obs_executable};
 pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
