@@ -1416,6 +1416,43 @@ MUTANTS += [
      "        if self.profile.ui_view_mode == rm_config::types::UiViewMode::Mini {\n            self.set_view_mode(rm_config::types::UiViewMode::FullColumn);\n        } else {\n            self.set_view_mode(rm_config::types::UiViewMode::Mini);\n        }",
      "        self.set_view_mode(rm_config::types::UiViewMode::Mini);",
      "rm-ui", "ui", "the Mini hotkey never returns to the full layout"),
+    # ---- wave 14: diagnostic WAV recorder (`diagnostics` feature, §3.1) -----
+    ("m344-diag-chunk-size", "crates/rm-audio/src/diagnostics.rs",
+     "pub const CHUNK_SAMPLES: usize = (SAMPLE_RATE_HZ as usize) * (CHANNELS as usize);",
+     "pub const CHUNK_SAMPLES: usize = (SAMPLE_RATE_HZ as usize) * (CHANNELS as usize) / 2;",
+     "rm-audio", "diag", "diagnostic chunks are half a second instead of one"),
+    ("m345-diag-enabled-flag", "crates/rm-audio/src/diagnostics.rs",
+     "        if self.enabled.load(Ordering::Acquire) != 0 {\n            self.monitor.push(block);\n        }",
+     "        self.monitor.push(block);",
+     "rm-audio", "diag", "disabled diagnostic recorder keeps recording"),
+    ("m346-diag-empty-chunk", "crates/rm-audio/src/diagnostics.rs",
+     "                    if !chunk.samples.is_empty() {\n                        sequence = sequence.saturating_add(1);",
+     "                    if true {\n                        sequence = sequence.saturating_add(1);",
+     "rm-audio", "diag", "recorder writes an empty wav for a silent bus"),
+    ("m347-diag-odd-carry", "crates/rm-audio/src/diagnostics.rs",
+     "        if remaining.len() > even {\n            self.carry.push(remaining[even]);\n        }",
+     "        if false {\n            self.carry.push(remaining[even]);\n        }",
+     "rm-audio", "diag", "odd-length blocks drop their trailing sample"),
+    ("m348-diag-sequence", "crates/rm-audio/src/diagnostics.rs",
+     '                        let path = dir.join(format!("{prefix}-{sequence:06}.wav"));',
+     '                        let path = dir.join(format!("{prefix}.wav"));',
+     "rm-audio", "diag", "every diagnostic chunk overwrites the same file"),
+    ("m349-diag-stream-bus", "crates/rm-audio/src/engine.rs",
+     "            recorder.push_monitor(block);\n            recorder.push_stream(stream_block);",
+     "            recorder.push_monitor(block);",
+     "rm-audio", "diag", "the Stream Bus is never recorded"),
+    ("m350-diag-config-gate", "crates/rm-audio/src/engine.rs",
+     "        if !self.config.diagnostic_wav {\n            return mixer;\n        }",
+     "        if true {\n            return mixer;\n        }",
+     "rm-audio", "diag", "diagnostic_wav config is ignored by the engine"),
+    ("m351-diag-env-truthy", "rm-ui/src/cli.rs",
+     '        value == "1" || value == "true" || value == "yes"',
+     '        value == "1"',
+     "rm-ui", "ui", "RUSTMIXER_DIAGNOSTIC_WAV only accepts 1"),
+    ("m352-diag-env-path", "rm-ui/src/cli.rs",
+     "            .unwrap_or_else(|| paths.logs.join(\"diagnostics\"));",
+     "            .unwrap_or_else(|| paths.logs.clone());",
+     "rm-ui", "ui", "diagnostic files land in logs/ instead of logs/diagnostics"),
     ("m304-session-obs-event-emit", "crates/rm-audio/src/session.rs",
      '    if is_obs_executable(&descriptor.exe_path) {\n        events.push(SessionEvent::ObsLoopWarning {\n            id: descriptor.id,\n        });\n    }',
      '    if false {\n        events.push(SessionEvent::ObsLoopWarning {\n            id: descriptor.id,\n        });\n    }',
@@ -1458,6 +1495,8 @@ def run_tests(pkg, kind, timeout=900):
         args += ["--bin", "rustmixer", "--features", "clap-plugins"]
     elif kind == "ui-plugins-ipc":
         args += ["--bin", "rustmixer", "--features", "clap-plugins,ipc-api"]
+    elif kind == "diag":
+        args += ["--lib", "--features", "diagnostics"]
     elif kind == "watchdog":
         args += ["--bin", "rm-watchdog"]
     else:

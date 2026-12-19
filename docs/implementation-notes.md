@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1276 tests unitarios en 18 ejecuciones**
+   `atomic_float`). Cobertura actual: **1425 tests unitarios en 19 ejecuciones**
    (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **343/343 mutantes muertos** en `mutate.py`, en trece oleadas: constantes de spec, clamps, signos,
+   **352/352 mutantes muertos** en `mutate.py`, en catorce oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -446,6 +446,32 @@ Todas están justificadas y son reversibles en una línea:
     toolbars (`show-toolbars`). 7 tests nuevos (5 en `theme`, 1 en `app`, y el
     de hotkeys ampliado) y 12 mutantes nuevos (m332–m343, m308 reescrito).
 
+34. **Grabador WAV de diagnóstico (§3.1, feature `diagnostics`):**
+    `crates/rm-audio/src/diagnostics.rs` implementa el grabador que
+    `AudioEngineConfig::diagnostic_wav`/`diagnostic_path` describían y que
+    hasta ahora no tenía consumidor. El hilo de audio **solo** acumula muestras
+    en memoria (chunks de 1 s = 96 000 muestras estéreo,
+    `CHUNK_SAMPLES`) y encola el chunk completo por un canal acotado de 8
+    (`try_send`; si el escritor va atrasado el chunk se descarta y
+    `dropped_chunks()` lo cuenta — nunca bloquea el render). Un hilo escritor
+    por bus (`rm-audio-diag-monitor`/`-stream`) codifica con
+    `soundboard::encode_wav_pcm16` (48 kHz/16 bits) y escribe
+    `monitor-000001.wav`, `stream-000001.wav`, …; las muestras impares de un
+    bloque se arrastran para no partir frames estéreo, un bus silencioso no
+    produce WAV vacío y `finish()`/`Drop` vuelcan el chunk parcial y unen el
+    hilo. `MonitorMixer::with_diagnostics` se activa en
+    `AudioEngine::build_mixer` (`attach_diagnostics`): sin la feature
+    `diagnostics` un `diagnostic_wav=true` registra un `warn` y no graba; con
+    la feature y `diagnostic_path=None` también avisa; un fallo al crear el
+    directorio degrada sin grabación (§4.5). `rm-ui::cli::engine_config`
+    construye la configuración del motor desde `RUSTMIXER_DIAGNOSTIC_WAV`
+    (`1`/`true`/`yes`) y `RUSTMIXER_DIAGNOSTIC_PATH` (por defecto
+    `<logs>/diagnostics`) y `main.rs` la usa al crear el `AudioEngine`. El
+    harness añade la novena ejecución `rm-audio-diag`
+    (`--features diagnostics`). 6 tests nuevos (5 en `diagnostics`, 1 en
+    `engine`, 1 en `cli`) y 9 mutantes nuevos (m344–m352, con la nueva clase
+    `diag` en `mutate.py`).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -518,14 +544,16 @@ mutantes muertos y notas actualizadas:
 | M10 | `3f67d19` | Arranque con Windows (§0.11: valor `Run` = `"…\rustmixer.exe" --minimized` en `rm-audio::autostart`) y opciones de línea de comandos (`--minimized`, `--enable-autostart`, `--disable-autostart`) en `rm-ui::cli` | 18 ejecuciones / 1136 tests | 316/316 |
 | M11 | `3b7bd3c` | VU meters en dBFS (§0.6): `linear_to_dbfs`/`dbfs_to_fraction`/`dbfs_text`, modelo de canales y másters en dBFS, `vu_meter.slint` sobre dBFS con zona -1/-3 dBFS | 18 ejecuciones / 1146 tests | 322/322 |
 | M12 | `6996c85` | i18n real (§0.6, §6.4, §11.4): `rm-ui::i18n` carga `ui/i18n/{en,es}.toml` embebidos, `AppState::ui_labels`/`publish_labels` traducen títulos de bus, placeholders, mute y badges | 18 ejecuciones / 1206 tests | 331/331 |
-| M13 | este commit | Temas y modos de vista (§0.6): `rm-ui::theme` (paletas oscuro/claro/system/custom `palette.toml`, geometría y filas por modo, ciclo y toggle Mini), `publish_theme`/`publish_view_mode`, `main.slint` con propiedades de paleta y visibilidad | 18 ejecuciones / 1276 tests | 343/343 |
+| M13 | `2c8747b` | Temas y modos de vista (§0.6): `rm-ui::theme` (paletas oscuro/claro/system/custom `palette.toml`, geometría y filas por modo, ciclo y toggle Mini), `publish_theme`/`publish_view_mode`, `main.slint` con propiedades de paleta y visibilidad | 18 ejecuciones / 1276 tests | 343/343 |
+| M14 | este commit | Grabador WAV de diagnóstico (§3.1 `diagnostic_wav`/`diagnostic_path`, feature `diagnostics`): `rm-audio::diagnostics` con hilo escritor y chunks de 1 s, cableado en `MonitorMixer::render_block`/`AudioEngine::build_mixer`, `rm-ui::cli::engine_config` desde `RUSTMIXER_DIAGNOSTIC_WAV`/`_PATH` | 19 ejecuciones / 1425 tests | 352/352 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1276 tests, todas
-  verdes** (rm-dsp 63, rm-audio 121, rm-audio+`clap-plugins` 136, rm-config 33,
-  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 77/85/81/92/77/86/92/100/80/88).
-- `python3 tools/linux-verify/mutate.py` → **343/343 mutantes muertos**, sin
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 1425 tests, todas
+  verdes** (rm-dsp 63, rm-audio 127, rm-audio+`clap-plugins` 142,
+  rm-audio+`diagnostics` 127, rm-config 33, rm-ipc 24, rm-chat 2/36,
+  rm-watchdog 3, rm-ui 78/86/82/93/78/87/93/101/81/89).
+- `python3 tools/linux-verify/mutate.py` → **352/352 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son

@@ -43,6 +43,7 @@ cd "$HERE"
 run rm-dsp     rm-dsp --lib
 run rm-audio   rm-audio --lib
 run rm-audio-plugins rm-audio --lib --features clap-plugins
+run rm-audio-diag rm-audio --lib --features diagnostics
 run rm-config  rm-config --lib
 run rm-ipc     rm-ipc --lib
 run rm-chat    rm-chat --lib

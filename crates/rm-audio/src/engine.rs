@@ -252,6 +252,9 @@ pub struct MonitorMixer {
     /// processor is created or re-synced to attach its mailbox slot.
     #[cfg(feature = "clap-plugins")]
     plugins: Option<Arc<crate::plugins::PluginManager>>,
+    /// Diagnostic WAV recorder (`diagnostics` feature): `Some` only when the
+    /// engine was configured with `diagnostic_wav` and a path.
+    diagnostics: Option<crate::diagnostics::DiagnosticRecorder>,
 }
 
 impl MonitorMixer {
@@ -322,7 +325,19 @@ impl MonitorMixer {
             exclusive: None,
             #[cfg(feature = "clap-plugins")]
             plugins: None,
+            diagnostics: None,
         })
+    }
+
+    /// Attaches (or replaces) the diagnostic WAV recorder (`diagnostics`
+    /// feature). The engine keeps running without recording when the feature
+    /// is off or the recorder could not be created.
+    pub fn with_diagnostics(
+        mut self,
+        recorder: crate::diagnostics::DiagnosticRecorder,
+    ) -> Self {
+        self.diagnostics = Some(recorder);
+        self
     }
 
     /// Attaches the Product 3 plugin manager to the mixer (feature
@@ -520,6 +535,13 @@ impl RenderSource for MonitorMixer {
         }
         if let Some(producer) = &self.stream_producer {
             let _ = producer.push_interleaved(stream_block);
+        }
+
+        // Diagnostic WAV recording (`diagnostics` feature): the audio thread
+        // only appends to in-memory chunks; the writer thread does all I/O.
+        if let Some(recorder) = &mut self.diagnostics {
+            recorder.push_monitor(block);
+            recorder.push_stream(stream_block);
         }
     }
 }
@@ -868,8 +890,43 @@ impl AudioEngine {
                 .with_exclusive_mode(Arc::clone(&self.exclusive));
             #[cfg(feature = "clap-plugins")]
             let mixer = mixer.with_plugin_manager(Arc::clone(&self.plugins));
-            mixer
+            self.attach_diagnostics(mixer)
         })
+    }
+
+    /// Attaches the diagnostic WAV recorder described by the engine config
+    /// (§3.1 `diagnostic_wav` / `diagnostic_path`).
+    ///
+    /// Recording requires the `diagnostics` feature: without it a `true`
+    /// `diagnostic_wav` logs one warning and the mixer runs unrecorded.
+    fn attach_diagnostics(&self, mixer: MonitorMixer) -> MonitorMixer {
+        if !self.config.diagnostic_wav {
+            return mixer;
+        }
+        #[cfg(feature = "diagnostics")]
+        {
+            let Some(directory) = self.config.diagnostic_path.as_ref() else {
+                tracing::warn!(
+                    "diagnostic_wav is enabled but diagnostic_path is None; recording disabled"
+                );
+                return mixer;
+            };
+            match crate::diagnostics::DiagnosticRecorder::new(directory) {
+                Ok(recorder) => {
+                    tracing::info!(dir = %directory.display(), "diagnostic WAV recording enabled");
+                    mixer.with_diagnostics(recorder)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, dir = %directory.display(), "diagnostic recorder unavailable; continuing without recording");
+                    mixer
+                }
+            }
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        {
+            tracing::warn!("diagnostic_wav ignored: the `diagnostics` feature is not compiled in");
+            mixer
+        }
     }
 
     /// Signals the render thread to stop and waits for it to finish.
@@ -1332,6 +1389,65 @@ mod tests {
         let mut out = vec![0.0_f32; BLOCK_SAMPLES];
         mixer.render_block(&mut out, 480);
         out[BLOCK_SAMPLES - 1].abs()
+    }
+
+    #[test]
+    fn diagnostic_wav_config_writes_recorded_blocks() {
+        if !cfg!(feature = "diagnostics") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "rm-audio-engine-diag-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let config = AudioEngineConfig {
+            diagnostic_wav: true,
+            diagnostic_path: Some(dir.clone()),
+            ..AudioEngineConfig::default()
+        };
+        let engine = AudioEngine::new(config).expect("engine");
+        // The recorder is attached by `build_mixer` through `attach_diagnostics`.
+        let mut mixer = engine.build_mixer(None).expect("mixer");
+        let mut out = vec![0.0_f32; BLOCK_SAMPLES];
+        mixer.render_block(&mut out, 480);
+        // Dropping the mixer finishes the recorder and flushes the partial chunk.
+        drop(mixer);
+
+        let monitor = dir.join("monitor-000001.wav");
+        assert!(monitor.exists(), "monitor wav written at {}", monitor.display());
+        let bytes = std::fs::read(&monitor).expect("read wav");
+        assert!(bytes.starts_with(b"RIFF"));
+        // 480 stereo frames -> 960 samples -> 1920 data bytes.
+        assert_eq!(bytes.len(), 44 + 960 * 2);
+        // The Stream Bus recorded its (silent) block too.
+        assert!(dir.join("stream-000001.wav").exists());
+
+        // Disabled config writes nothing.
+        let dir_off = dir.join("off");
+        let engine_off = AudioEngine::new(AudioEngineConfig {
+            diagnostic_wav: false,
+            diagnostic_path: Some(dir_off.clone()),
+            ..AudioEngineConfig::default()
+        })
+        .expect("engine");
+        let mut mixer_off = engine_off.build_mixer(None).expect("mixer");
+        mixer_off.render_block(&mut out, 480);
+        drop(mixer_off);
+        assert!(!dir_off.exists());
+
+        // Enabled but without a path: no recording, no crash.
+        let engine_no_path = AudioEngine::new(AudioEngineConfig {
+            diagnostic_wav: true,
+            diagnostic_path: None,
+            ..AudioEngineConfig::default()
+        })
+        .expect("engine");
+        let mixer_no_path = engine_no_path.build_mixer(None).expect("mixer");
+        drop(mixer_no_path);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

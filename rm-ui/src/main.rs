@@ -79,7 +79,7 @@ use crate::ui::{MainWindow, TrayIcon};
 use anyhow::Context;
 use once_cell::sync::OnceLock;
 use parking_lot::Mutex;
-use rm_audio::types::{AudioEngineConfig, WindowsCapabilities};
+use rm_audio::types::WindowsCapabilities;
 use rm_audio::{detect_windows_capabilities, AudioEngine};
 use std::sync::Arc;
 use std::time::Duration;
@@ -136,7 +136,10 @@ fn main() -> anyhow::Result<()> {
     // state so user writes reach the audio thread through `Release`/`Acquire`
     // atomics (§0.5, §3.1).
     let engine = Arc::new(
-        AudioEngine::new(AudioEngineConfig::default()).context("creating the audio engine")?,
+        AudioEngine::new(cli::engine_config(&state.lock().paths, |key| {
+            std::env::var(key).ok()
+        }))
+        .context("creating the audio engine")?,
     );
     tracing::debug!(config = ?engine.config(), "audio engine handle created");
 

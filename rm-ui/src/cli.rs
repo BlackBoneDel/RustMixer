@@ -56,6 +56,42 @@ pub fn parse_env_args() -> CliOptions {
     parse_args(std::env::args().skip(1))
 }
 
+/// Environment variable that turns on diagnostic WAV recording (§3.1
+/// `AudioEngineConfig::diagnostic_wav`) when set to `1`/`true`.
+pub const DIAGNOSTIC_WAV_ENV: &str = "RUSTMIXER_DIAGNOSTIC_WAV";
+
+/// Environment variable that overrides the recording directory
+/// (`AudioEngineConfig::diagnostic_path`).
+pub const DIAGNOSTIC_PATH_ENV: &str = "RUSTMIXER_DIAGNOSTIC_PATH";
+
+/// Builds the [`rm_audio::types::AudioEngineConfig`] for this process.
+///
+/// Defaults are the canonical format; diagnostic WAV recording is off unless
+/// `RUSTMIXER_DIAGNOSTIC_WAV` asks for it, in which case files go to
+/// `RUSTMIXER_DIAGNOSTIC_PATH` or `<logs>/diagnostics`. Recording still
+/// requires the `diagnostics` feature in `rm-audio` (without it the engine logs
+/// a warning and runs unrecorded).
+#[must_use]
+pub fn engine_config(
+    paths: &rm_config::types::RustMixerPaths,
+    env: impl Fn(&str) -> Option<String>,
+) -> rm_audio::types::AudioEngineConfig {
+    let mut config = rm_audio::types::AudioEngineConfig::default();
+    let requested = env(DIAGNOSTIC_WAV_ENV).is_some_and(|value| {
+        let value = value.trim().to_ascii_lowercase();
+        value == "1" || value == "true" || value == "yes"
+    });
+    if requested {
+        let directory = env(DIAGNOSTIC_PATH_ENV)
+            .filter(|path| !path.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| paths.logs.join("diagnostics"));
+        config.diagnostic_wav = true;
+        config.diagnostic_path = Some(directory);
+    }
+    config
+}
+
 /// Applies the `--enable-autostart` / `--disable-autostart` maintenance
 /// action for `exe_path`.
 ///
@@ -118,6 +154,64 @@ mod tests {
             parse_args(["--enable-autostart", "--disable-autostart"]).autostart,
             Some(false)
         );
+    }
+
+    #[test]
+    fn engine_config_enables_diagnostic_recording_only_when_asked() {
+        use super::{
+            engine_config, DIAGNOSTIC_PATH_ENV, DIAGNOSTIC_WAV_ENV,
+        };
+        use rm_config::types::RustMixerPaths;
+        use std::collections::HashMap;
+
+        let root = std::env::temp_dir().join(format!(
+            "rm-ui-cli-diag-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let paths = RustMixerPaths::under(&root);
+
+        // No env: defaults, recording off.
+        let defaults = engine_config(&paths, |_| None);
+        assert!(!defaults.diagnostic_wav);
+        assert!(defaults.diagnostic_path.is_none());
+        assert_eq!(defaults.buffer_frames, 480);
+        assert_eq!(defaults.sample_rate, 48_000);
+        assert_eq!(defaults.channels, 2);
+
+        // Truthy values enable recording under <logs>/diagnostics.
+        for value in ["1", "true", "TRUE", " yes "] {
+            let env = HashMap::from([(DIAGNOSTIC_WAV_ENV, value)]);
+            let config = engine_config(&paths, |key| env.get(key).map(|v| (*v).to_owned()));
+            assert!(config.diagnostic_wav, "value {value:?} should enable recording");
+            assert_eq!(config.diagnostic_path, Some(paths.logs.join("diagnostics")));
+        }
+
+        // Falsy values keep recording off.
+        for value in ["0", "false", "", "no"] {
+            let env = HashMap::from([(DIAGNOSTIC_WAV_ENV, value)]);
+            let config = engine_config(&paths, |key| env.get(key).map(|v| (*v).to_owned()));
+            assert!(!config.diagnostic_wav, "value {value:?} must not enable recording");
+            assert!(config.diagnostic_path.is_none());
+        }
+
+        // An explicit path overrides the default directory.
+        let env = HashMap::from([
+            (DIAGNOSTIC_WAV_ENV, "1"),
+            (DIAGNOSTIC_PATH_ENV, r"C:\diag"),
+        ]);
+        let config = engine_config(&paths, |key| env.get(key).map(|v| (*v).to_owned()));
+        assert_eq!(
+            config.diagnostic_path,
+            Some(std::path::PathBuf::from(r"C:\diag"))
+        );
+        // A blank path falls back to <logs>/diagnostics.
+        let env = HashMap::from([(DIAGNOSTIC_WAV_ENV, "1"), (DIAGNOSTIC_PATH_ENV, "  ")]);
+        let config = engine_config(&paths, |key| env.get(key).map(|v| (*v).to_owned()));
+        assert_eq!(config.diagnostic_path, Some(paths.logs.join("diagnostics")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

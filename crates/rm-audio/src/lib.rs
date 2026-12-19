@@ -51,6 +51,7 @@ pub use types::{
 
 pub mod autostart;
 pub mod capture;
+pub mod diagnostics;
 pub mod drift;
 mod engine;
 pub mod exclusive;
