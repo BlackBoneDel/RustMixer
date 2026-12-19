@@ -43,6 +43,11 @@ SOURCES = {
  # Product 3 `chat` feature only (never in the default workspace build).
  "tokio":          ("tokio-rs/tokio", "tokio-1.44.0", "tokio"),
  "bytes":          ("tokio-rs/bytes", "v1.10.1", ""),
+ # Product 2 drift correction (rubato 0.16.2 + its numeric dependencies).
+ "rubato":         ("HEnquist/rubato", "v0.16.2", ""),
+ "num-integer":    ("rust-num/num-integer", "num-integer-0.1.46", ""),
+ "num-traits":     ("rust-num/num-traits", "num-traits-0.2.19", ""),
+ "autocfg":        ("cuviper/autocfg", "1.5.0", ""),
 }
 # Extra files that live at the repo root but are included by a subcrate.
 EXTRA = [
@@ -276,6 +281,31 @@ rewrite(f"{P('bytes')}/Cargo.toml", [
  ('serde = { version = "1.0.60", default-features = false, optional = true }',
   'serde = { version = "1.0.60", default-features = false, optional = true }'),
 ])
+# rubato 0.16: FFT resampler is optional and pulls realfft/num-complex, which
+# are not vendored; the harness uses the sinc resamplers only.
+rewrite(f"{P('rubato')}/Cargo.toml", [
+ ('fft_resampler = ["realfft", "num-complex"]', 'fft_resampler = []'),
+ ('realfft = { version = "3.3.0", optional = true }', ''),
+ ('num-complex = { version = "0.4", optional = true }', ''),
+ ('num-integer = "0.1.45"', f'num-integer = {{ path = "{P("num-integer")}" }}'),
+ ('num-traits = "0.2"', f'num-traits = {{ path = "{P("num-traits")}" }}'),
+])
+# rubato's dev-dependencies are not vendored; drop the whole section so no
+# second `num-traits` source path exists (Cargo rejects target-dependent paths).
+_rb = f"{P('rubato')}/Cargo.toml"
+_txt = open(_rb).read()
+if "[dev-dependencies]" in _txt:
+    open(_rb, "w").write(_txt[:_txt.index("[dev-dependencies]")])
+rewrite(f"{P('num-integer')}/Cargo.toml", [
+ ('[dependencies.num-traits]\nversion = "0.2.11"\ndefault-features = false\nfeatures = ["i128"]',
+  f'[dependencies.num-traits]\npath = "{P("num-traits")}"\ndefault-features = false\nfeatures = ["i128"]'),
+])
+rewrite(f"{P('num-traits')}/Cargo.toml", [
+ ('autocfg = "1"', f'autocfg = {{ path = "{P("autocfg")}" }}'),
+ ('libm = { version = "0.2.0", optional = true }', ''),
+ ('libm = ["dep:libm"]', 'libm = []'),
+])
+
 for crate in os.listdir(V):
     manifest = os.path.join(V, crate, "Cargo.toml")
     if os.path.exists(manifest):

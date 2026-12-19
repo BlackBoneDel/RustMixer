@@ -50,6 +50,7 @@ pub use types::{
 };
 
 pub mod capture;
+pub mod drift;
 mod engine;
 pub mod exclusive;
 pub mod mixer;
@@ -73,6 +74,7 @@ pub use process::{
 pub use session::is_obs_executable;
 pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
 pub use watchdog::WatchdogState;
+pub use drift::{stream_needs_drift_correction, DriftController, DriftResampler};
 pub use stream::{StreamBusThread, StreamRenderSource};
 #[cfg(feature = "clap-plugins")]
 pub use plugins::{

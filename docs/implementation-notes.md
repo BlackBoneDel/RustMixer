@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **994 tests unitarios en 18 ejecuciones**
-   (rm-dsp 63, rm-audio 100, rm-audio con `clap-plugins` 115, rm-config 33,
+   `atomic_float`). Cobertura actual: **1018 tests unitarios en 18 ejecuciones**
+   (rm-dsp 63, rm-audio 116, rm-audio con `clap-plugins` 131, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **287/287 mutantes muertos** en `mutate.py`, en ocho oleadas: constantes de spec, clamps, signos,
+   **298/298 mutantes muertos** en `mutate.py`, en ocho oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -311,6 +311,32 @@ Todas están justificadas y son reversibles en una línea:
     suspendido no se procesa, así que su plugin tampoco suena) y no se
     persisten en el perfil (selección efímera de sesión).
 
+27. **Corrección de deriva Monitor↔Stream con `rubato` real (§0.5 hilo #4, §1):**
+    `crates/rm-audio/src/drift.rs` implementa el `SlipResampler` que el
+    documento canónico exige cuando el Monitor Bus y el Stream Bus apuntan a
+    endpoints distintos (`drift::stream_needs_drift_correction`, comparación de
+    `monitor_device_id` con `stream_device_id`; con ambos en el endpoint por
+    defecto no se remuestrea). Es un `rubato::SincFixedOut` de bloques de 480
+    frames estéreo (sinc de 64 taps, ventana Blackman-Harris², sobremuestreo 16,
+    corte 0.95, interpolación cúbica; ~33 µs por bloque, 0.3 % del presupuesto
+    de 10 ms) con un **controlador proporcional** `DriftController` que fija el
+    ratio en `1.0 ± 0.5 %` (`MAX_RELATIVE_RATIO_DELTA = 0.005`, ganancia
+    `0.001`) según el llenado de la cola respecto al objetivo de 1 920 frames
+    (mitad de los 8 bloques). Un FIFO interno entrega exactamente los frames que
+    pide el cliente de render, acotado a `wanted/block + 2` pasadas por bloque
+    para que el hilo de audio nunca pueda quedar girando; un fallo del
+    resampler emite silencio y registra un `warn` (§4.5, nunca pánico). El motor
+    decide `needs_drift` en `AudioEngine::start` y lo pasa a
+    `StreamBusThread::spawn(device_id, consumer, drift)`; el hilo lo expone en
+    `is_drift_corrected()`. `StreamRenderSource::with_drift` cae a pass-through
+    si `rubato` rechaza la configuración. El harness offline ahora vendoriza
+    **`rubato` 0.16.2 real** desde GitHub codeload (con `num-integer`,
+    `num-traits`, `autocfg`; backend FFT opcional desactivado porque
+    `realfft`/`num-complex` no están vendorizados) y se eliminó el stub
+    `stubs/rubato`; 14 tests nuevos en `drift.rs` y `stream.rs` cubren el
+    controlador, la construcción (incluido `DspError::ResamplerInit` con bloque
+    de 0 frames), el paso de señal, la deriva y el cableado del motor.
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -376,14 +402,15 @@ mutantes muertos y notas actualizadas:
 | M3 | `82497cb` | Modo exclusivo (`rm-audio::exclusive`, suspensión en el mezclador, IPC `set_exclusive_mode`, botón `EX` + banner) | ↑ | ↑ |
 | M4 | `3871fd9` | Chat de Twitch (`rm-chat`, `ChatBridge`, `chat_bar.slint`, IPC `set_chat_channel`, hilo Tokio #7 aislado) | 15 ejecuciones / 738 tests | 227/227 |
 | M5 | `b8e2a0d` | Host de plugins (`rm-audio::plugins`, efectos nativos, buzón por canal, `PluginManager`, IPC `set_channel_plugin`, `plugin_bar.slint` + badge `fx`/bypass) | 18 ejecuciones / 994 tests | 287/287 |
-| M6 | este commit | Cierre: README, notas, fila IPC actualizada y resumen de hitos (sin cambios de código) | 18 ejecuciones / 994 tests | 287/287 |
+| M6 | `aec28ae` | Cierre: README, notas, fila IPC actualizada y resumen de hitos (sin cambios de código) | 18 ejecuciones / 994 tests | 287/287 |
+| M7 | este commit | Corrección de deriva Monitor↔Stream (`rm-audio::drift` sobre `rubato` 0.16.2 real, §0.5 hilo #4, §1), cableado en `StreamBusThread`/`AudioEngine::start`, `rubato` vendorizado en el harness en lugar del stub | 18 ejecuciones / 1018 tests | 298/298 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 994 tests, todas
-  verdes** (rm-dsp 63, rm-audio 100, rm-audio+`clap-plugins` 115, rm-config 33,
+- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1018 tests, todas
+  verdes** (rm-dsp 63, rm-audio 116, rm-audio+`clap-plugins` 131, rm-config 33,
   rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 53/61/57/68/53/62/68/76/56/64).
-- `python3 tools/linux-verify/mutate.py` → **287/287 mutantes muertos**, sin
+- `python3 tools/linux-verify/mutate.py` → **298/298 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son

@@ -15,8 +15,8 @@ the shipped product.
 | --- | --- |
 | `Cargo.toml` | Harness workspace. Members live in `checks/`; `[patch.crates-io]` maps every third-party crate to the vendor directory. |
 | `checks/<crate>/Cargo.toml` | One thin wrapper per product crate whose `[lib] path` / `[[bin]] path` points at `../../../../crates/...` or `../../../../rm-ui/src/main.rs`. No code lives here. |
-| `stubs/` | Hand-written API stubs for dependencies that cannot be fetched or built on Linux: `windows` (Win32/WASAPI surface), `slint` (UI runtime surface), `global_hotkey`, `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`, `atomic_float`. |
-| `fetch-crates.sh` | Downloads the needed crates.io sources from GitHub codeload into the vendor directory and rewrites their manifests to path dependencies. |
+| `stubs/` | Hand-written API stubs for dependencies that cannot be fetched or built on Linux: `windows` (Win32/WASAPI surface), `slint` (UI runtime surface), `global_hotkey`, `tracing_subscriber`, `ringbuf`, `parking_lot`, `once_cell`, `atomic_float`. |
+| `fetch-crates.sh` | Downloads the needed crates.io sources from GitHub codeload into the vendor directory and rewrites their manifests to path dependencies. Includes the real `rubato` 0.16.2 (+ `num-integer`, `num-traits`, `autocfg`) for the Stream Bus drift-correction tests; its optional FFT backend is disabled. |
 | `bootstrap.sh` | Installs a Rust toolchain from PyPI (`rustc-bin==1.100.1`) and runs `fetch-crates.sh`. |
 | `run-tests.sh` | Runs every crate's tests and prints one summary line per crate. |
 | `mutate.py` | Mutation runner: applies one source edit at a time, runs the owning crate's tests, reverts, and reports `KILLED` / `SURVIVED`. |
@@ -26,7 +26,7 @@ the shipped product.
 ```bash
 tools/linux-verify/bootstrap.sh          # toolchain -> /tmp/rustenv2, vendor -> /tmp/verify-vendor
 tools/linux-verify/run-tests.sh          # build + run all unit tests
-python3 tools/linux-verify/mutate.py     # mutation testing (97 mutants)
+python3 tools/linux-verify/mutate.py     # mutation testing (298 mutants)
 ```
 
 All three take an optional toolchain/vendor directory argument, and
@@ -47,14 +47,14 @@ same `#[cfg(test)]` modules that ship in the source tree:
 | Package | Source | Tests |
 | --- | --- | --- |
 | `rm-dsp` | `crates/rm-dsp/src` | 63 |
-| `rm-audio` | `crates/rm-audio/src` | 77 |
+| `rm-audio` | `crates/rm-audio/src` | 116 (131 with `clap-plugins`) |
 | `rm-config` | `crates/rm-config/src` | 33 |
-| `rm-ipc` | `crates/rm-ipc/src` | 20 |
-| `rm-chat` | `crates/rm-chat/src` | 2 |
+| `rm-ipc` | `crates/rm-ipc/src` | 24 |
+| `rm-chat` | `crates/rm-chat/src` | 2 (36 with `--features chat`) |
 | `rm-watchdog` | `crates/rm-watchdog/src/main.rs` | 3 |
-| `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `config_bridge`, `hotkeys`) | 31 (35 with `--features ipc-api`) |
+| `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `config_bridge`, `hotkeys`, Product 3 modules) | 53 base, 56-76 per feature combination |
 
-233 test cases in total on the last run. 97 mutants, 97 killed.
+1018 test cases in total on the last run. 298 mutants, 298 killed.
 
 ## Limits and caveats
 
@@ -62,6 +62,7 @@ same `#[cfg(test)]` modules that ship in the source tree:
   `#[cfg(windows)]` (WASAPI render/capture, COM plumbing, named pipes) is
   gated off on Linux. The `windows` stub only keeps the signatures referenced
   outside those blocks type-checking.
+- **`rubato` is the real crate.** `fetch-crates.sh` vendors `rubato` 0.16.2 (sinc resamplers only; the optional FFT backend needs `realfft`/`num-complex`, which are not vendored) so the §0.5 thread #4 drift-correction path runs against the real resampler on Linux.
 - **The stubs define the API surface used by the product, not its behaviour.**
   `slint` in particular is a handful of no-op types; no layout, rendering,
   binding or event semantics are verified. UI behaviour is covered through

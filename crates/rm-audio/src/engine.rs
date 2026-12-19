@@ -826,7 +826,8 @@ impl AudioEngine {
                 .stream_device_id
                 .clone()
                 .filter(|id| !id.is_empty());
-            match crate::stream::StreamBusThread::spawn(device_id, consumer) {
+            let needs_drift = crate::drift::stream_needs_drift_correction(&self.config);
+            match crate::stream::StreamBusThread::spawn(device_id, consumer, needs_drift) {
                 Ok(thread) => *self.stream_thread.lock() = Some(thread),
                 Err(error) => {
                     tracing::warn!(%error, "Stream Bus thread unavailable; Stream Bus is silent");
@@ -1874,5 +1875,41 @@ mod tests {
         assert!(engine.is_running());
         engine.stop();
         assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn stream_thread_gets_the_drift_resampler_only_with_a_separate_endpoint() {
+        // Default configuration: Monitor and Stream share the default endpoint,
+        // so the Stream Bus thread runs un-resampled.
+        let shared = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        shared.start().expect("start");
+        let plain = shared
+            .stream_thread
+            .lock()
+            .as_ref()
+            .map(crate::stream::StreamBusThread::is_drift_corrected);
+        shared.stop();
+        assert_eq!(plain, Some(false));
+
+        // A dedicated Stream device makes the endpoints differ, which is the
+        // §0.5/§1 condition for drift correction.
+        let mut config = AudioEngineConfig::default();
+        config.stream_device_id = Some("stream-endpoint".to_owned());
+        let separate = AudioEngine::new(config).expect("engine");
+        separate.start().expect("start");
+        let mut corrected = None;
+        for _ in 0..100 {
+            corrected = separate
+                .stream_thread
+                .lock()
+                .as_ref()
+                .map(crate::stream::StreamBusThread::is_drift_corrected);
+            if corrected == Some(true) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        separate.stop();
+        assert_eq!(corrected, Some(true));
     }
 }

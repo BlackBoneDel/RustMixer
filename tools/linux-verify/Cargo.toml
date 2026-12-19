@@ -24,6 +24,10 @@ fnv = { path = "/tmp/verify-vendor/fnv" }
 crossbeam-channel = { path = "/tmp/verify-vendor/crossbeam-channel" }
 toml = { path = "/tmp/verify-vendor/toml", features = ["preserve_order"] }
 anyhow = { path = "/tmp/verify-vendor/anyhow" }
+# rubato 0.16.2 is vendored (sinc resamplers only; the optional FFT backend needs
+# realfft/num-complex, which are not vendored). Drift correction is exercised
+# with the real crate instead of an API stub.
+rubato = { path = "/tmp/verify-vendor/rubato", default-features = false }
 # ---- API stubs (Windows-only / GUI / small) ---------------------------------
 atomic_float = { path = "stubs/atomic_float" }
 parking_lot = { path = "stubs/parking_lot" }
@@ -43,7 +47,6 @@ tokio = { path = "/tmp/verify-vendor/tokio", default-features = false, features 
   "rt-multi-thread", "sync", "io-util", "fs", "time",
 ] }
 ringbuf = { path = "stubs/ringbuf" }
-rubato = { path = "stubs/rubato" }
 # ---- workspace crates under test (source paths point at the real files) -----
 rm-dsp = { path = "checks/rm_dsp" }
 rm-audio = { path = "checks/rm_audio" }
@@ -82,3 +85,6 @@ fnv = { path = "/tmp/verify-vendor/fnv" }
 anyhow = { path = "/tmp/verify-vendor/anyhow" }
 crossbeam-channel = { path = "/tmp/verify-vendor/crossbeam-channel" }
 crossbeam-utils = { path = "/tmp/verify-vendor/crossbeam-utils" }
+num-integer = { path = "/tmp/verify-vendor/num-integer" }
+num-traits = { path = "/tmp/verify-vendor/num-traits" }
+autocfg = { path = "/tmp/verify-vendor/autocfg" }
