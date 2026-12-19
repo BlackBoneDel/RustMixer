@@ -1418,10 +1418,75 @@ impl AppState {
             )));
         }
         self.publish_labels(ui);
+        self.publish_theme(ui);
+        self.publish_view_mode(ui);
         ui.set_exclusive_active(self.exclusive_active());
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
         ui.set_plugin_enabled(self.plugin_feature_enabled());
         ui.set_plugin_status(self.plugin_status_label().as_str().into());
+    }
+
+    /// Resolves the active profile theme into the palette the window shows
+    /// (§0.6): `Dark`, `Light`, `System` (dark) or `Custom` (`palette.toml`).
+    #[must_use]
+    pub fn active_palette(&self) -> crate::theme::ThemePalette {
+        crate::theme::resolve_palette(&self.profile.ui_theme, &self.paths.profiles)
+    }
+
+    /// Resolves the active profile view mode into window geometry (§0.6).
+    #[must_use]
+    pub fn view_mode_layout(&self) -> crate::theme::ViewModeLayout {
+        crate::theme::view_mode_layout(&self.profile.ui_view_mode)
+    }
+
+    /// Applies the profile view mode to the window: geometry and which rows
+    /// are visible (`Mini` shows only the master buses).
+    pub fn publish_view_mode(&self, ui: &MainWindow) {
+        let layout = self.view_mode_layout();
+        ui.set_view_width(layout.width);
+        ui.set_view_height(layout.height);
+        ui.set_show_channels(layout.show_channels);
+        ui.set_show_toolbars(layout.show_toolbars);
+    }
+
+    /// Cycles `FullColumn → Compact → Mini → FullColumn` and applies it.
+    pub fn toggle_view_mode(&mut self) {
+        let next = crate::theme::next_view_mode(&self.profile.ui_view_mode);
+        self.set_view_mode(next);
+    }
+
+    /// Sets the view mode, persists it in the active profile and returns it.
+    pub fn set_view_mode(&mut self, mode: rm_config::types::UiViewMode) -> rm_config::types::UiViewMode {
+        self.profile.ui_view_mode = mode;
+        self.profile.ui_view_mode.clone()
+    }
+
+    /// Toggles between `Mini` and `FullColumn` (the hotkey action, §0.6).
+    pub fn toggle_mini_mode(&mut self) {
+        if self.profile.ui_view_mode == rm_config::types::UiViewMode::Mini {
+            self.set_view_mode(rm_config::types::UiViewMode::FullColumn);
+        } else {
+            self.set_view_mode(rm_config::types::UiViewMode::Mini);
+        }
+    }
+
+    /// Publishes the resolved theme palette to the window (§0.6).
+    pub fn publish_theme(&self, ui: &MainWindow) {
+        let palette = self.active_palette();
+        let color = slint::Color::from_argb_encoded;
+        ui.set_theme_bg(color(palette.bg));
+        ui.set_theme_surface(color(palette.surface));
+        ui.set_theme_surface_raised(color(palette.surface_raised));
+        ui.set_theme_border(color(palette.border));
+        ui.set_theme_text(color(palette.text));
+        ui.set_theme_text_muted(color(palette.text_muted));
+        ui.set_theme_accent(color(palette.accent));
+        ui.set_theme_meter_track(color(palette.meter_track));
+        ui.set_theme_meter_ok(color(palette.meter_ok));
+        ui.set_theme_meter_warn(color(palette.meter_warn));
+        ui.set_theme_meter_hot(color(palette.meter_hot));
+        ui.set_theme_clip(color(palette.clip));
+        ui.set_theme_error(color(palette.error));
     }
 
     /// Publishes the translated labels of the active language (§6.4).
@@ -1458,6 +1523,8 @@ impl AppState {
             self.channel_model(),
         )));
         self.publish_labels(ui);
+        self.publish_theme(ui);
+        self.publish_view_mode(ui);
         ui.set_exclusive_active(self.exclusive_active());
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
         ui.set_plugin_enabled(self.plugin_feature_enabled());
@@ -1705,6 +1772,16 @@ pub fn dbfs_text(dbfs: f32) -> String {
     }
 }
 
+/// Short label of a view mode for the status line (§0.6).
+#[must_use]
+pub fn view_mode_label(mode: &rm_config::types::UiViewMode) -> &'static str {
+    match mode {
+        rm_config::types::UiViewMode::FullColumn => "Full Column",
+        rm_config::types::UiViewMode::Compact => "Compact",
+        rm_config::types::UiViewMode::Mini => "Mini",
+    }
+}
+
 /// Human-readable bus label for the channel strip badge.
 #[must_use]
 pub fn bus_label(bus: BusKind) -> &'static str {
@@ -1763,8 +1840,13 @@ pub fn apply_hotkey_action(
             }
         }
         HotkeyAction::ToggleMiniMode => {
-            state.status_text = "mini mode toggled".to_owned();
+            state.toggle_mini_mode();
+            state.status_text = format!(
+                "view mode: {}",
+                view_mode_label(&state.profile.ui_view_mode)
+            );
             ui.set_status_text(state.status_text.as_str().into());
+            state.publish_view_mode(ui);
             true
         }
     }
@@ -2752,7 +2834,7 @@ mod tests {
         use super::{apply_hotkey_action, AppState, DEFAULT_PROFILE_NAME};
         use crate::hotkeys::{HotkeyAction, HOTKEY_VOLUME_STEP};
         use crate::ui::MainWindow;
-        use rm_config::types::RustMixerPaths;
+        use rm_config::types::{RustMixerPaths, UiViewMode};
 
         let root = temp_root("hotkey-actions");
         let mut state =
@@ -2787,8 +2869,17 @@ mod tests {
         assert_eq!(ui.get_master_monitor_volume_text().as_str(), "100%");
 
         assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMiniMode));
-        assert_eq!(state.status_text, "mini mode toggled");
-        assert_eq!(ui.get_status_text().as_str(), "mini mode toggled");
+        assert_eq!(state.profile.ui_view_mode, UiViewMode::Mini);
+        assert_eq!(state.status_text, "view mode: Mini");
+        assert_eq!(ui.get_status_text().as_str(), "view mode: Mini");
+        assert!(!ui.get_show_channels());
+        assert_eq!((ui.get_view_width(), ui.get_view_height()), (400, 160));
+        // Pressing it again returns to the full column layout.
+        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMiniMode));
+        assert_eq!(state.profile.ui_view_mode, UiViewMode::FullColumn);
+        assert_eq!(state.status_text, "view mode: Full Column");
+        assert!(ui.get_show_channels());
+        assert_eq!((ui.get_view_width(), ui.get_view_height()), (820, 420));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2951,6 +3042,75 @@ mod tests {
         state_es.refresh_meters(&ui_es, true);
         assert_eq!(ui_es.get_channels()[0].name.as_str(), "Spotify");
         let _ = std::fs::remove_dir_all(&root_es);
+    }
+
+    #[test]
+    fn theme_and_view_mode_are_published_to_the_window() {
+        use super::{view_mode_label, AppState, DEFAULT_PROFILE_NAME};
+        use crate::theme::ThemePalette;
+        use crate::ui::MainWindow;
+        use rm_config::types::{RustMixerPaths, UiTheme, UiViewMode};
+
+        let root = temp_root("theme-publish");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let ui = MainWindow::new().expect("window");
+
+        // Default profile: dark palette and the Full Column geometry.
+        state.sync_to_window(&ui);
+        assert_eq!(state.active_palette(), ThemePalette::dark());
+        assert_eq!(ui.get_theme_bg().as_argb_encoded(), 0xff1e1e2e);
+        assert_eq!(ui.get_theme_accent().as_argb_encoded(), 0xff61afef);
+        assert_eq!(ui.get_view_width(), 820);
+        assert_eq!(ui.get_view_height(), 420);
+        assert!(ui.get_show_channels());
+        assert!(ui.get_show_toolbars());
+
+        // Light theme reaches the window through publish_theme.
+        state.profile.ui_theme = UiTheme::Light;
+        state.sync_to_window(&ui);
+        assert_eq!(ui.get_theme_bg().as_argb_encoded(), 0xffeff1f5);
+        assert_eq!(ui.get_theme_accent().as_argb_encoded(), 0xff1e66f5);
+
+        // A custom palette.toml next to the profile wins over the built-ins.
+        std::fs::create_dir_all(&state.paths.profiles).expect("profiles dir");
+        std::fs::write(
+            state.paths.profiles.join("ocean.toml"),
+            "bg = \"#001122\"\naccent = \"#00ffaa\"\n",
+        )
+        .expect("write palette");
+        state.profile.ui_theme = UiTheme::Custom {
+            palette_toml_path: "ocean.toml".to_owned(),
+        };
+        state.sync_to_window(&ui);
+        assert_eq!(ui.get_theme_bg().as_argb_encoded(), 0xff001122);
+
+        // View modes change the window geometry and row visibility.
+        state.profile.ui_theme = UiTheme::Dark;
+        state.set_view_mode(UiViewMode::Compact);
+        state.refresh_meters(&ui, false);
+        assert_eq!((ui.get_view_width(), ui.get_view_height()), (640, 320));
+        assert!(ui.get_show_channels());
+        assert!(!ui.get_show_toolbars());
+
+        state.set_view_mode(UiViewMode::Mini);
+        state.refresh_meters(&ui, false);
+        assert_eq!((ui.get_view_width(), ui.get_view_height()), (400, 160));
+        assert!(!ui.get_show_channels());
+        assert!(!ui.get_show_toolbars());
+        assert_eq!(view_mode_label(&UiViewMode::Mini), "Mini");
+        assert_eq!(view_mode_label(&UiViewMode::Compact), "Compact");
+        assert_eq!(view_mode_label(&UiViewMode::FullColumn), "Full Column");
+
+        // toggle_view_mode cycles FullColumn -> Compact -> Mini -> FullColumn.
+        state.set_view_mode(UiViewMode::FullColumn);
+        state.toggle_view_mode();
+        assert_eq!(state.profile.ui_view_mode, UiViewMode::Compact);
+        state.toggle_view_mode();
+        assert_eq!(state.profile.ui_view_mode, UiViewMode::Mini);
+        state.toggle_view_mode();
+        assert_eq!(state.profile.ui_view_mode, UiViewMode::FullColumn);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

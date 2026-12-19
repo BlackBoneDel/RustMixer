@@ -26,7 +26,7 @@ the shipped product.
 ```bash
 tools/linux-verify/bootstrap.sh          # toolchain -> /tmp/rustenv2, vendor -> /tmp/verify-vendor
 tools/linux-verify/run-tests.sh          # build + run all unit tests
-python3 tools/linux-verify/mutate.py     # mutation testing (331 mutants)
+python3 tools/linux-verify/mutate.py     # mutation testing (343 mutants)
 ```
 
 All three take an optional toolchain/vendor directory argument, and
@@ -52,9 +52,9 @@ same `#[cfg(test)]` modules that ship in the source tree:
 | `rm-ipc` | `crates/rm-ipc/src` | 24 |
 | `rm-chat` | `crates/rm-chat/src` | 2 (36 with `--features chat`) |
 | `rm-watchdog` | `crates/rm-watchdog/src/main.rs` | 3 |
-| `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `cli`, `config_bridge`, `i18n`, `hotkeys`, Product 3 modules) | 70 base, 73-93 per feature combination |
+| `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `cli`, `config_bridge`, `i18n`, `theme`, `hotkeys`, Product 3 modules) | 77 base, 80-100 per feature combination |
 
-1206 test cases in total on the last run. 331 mutants, 331 killed.
+1276 test cases in total on the last run. 343 mutants, 343 killed.
 
 ## Limits and caveats
 

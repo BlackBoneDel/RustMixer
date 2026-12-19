@@ -15,9 +15,11 @@ import { ThemeDark } from "themes/dark.slint";
 
 export component MainWindow inherits Window {
     title: "RustMixer";
-    width: 820px;
-    height: 420px;
-    background: ThemeDark.bg;
+    // Geometry and palette come from the profile (§0.6): Rust publishes them
+    // through `AppState::publish_view_mode` / `publish_theme`.
+    width: root.view-width * 1px;
+    height: root.view-height * 1px;
+    background: root.theme-bg;
     default-font-size: ThemeDark.font-size-normal;
 
     // --- View model exposed to Rust ---------------------------------------
@@ -32,6 +34,29 @@ export component MainWindow inherits Window {
     in property <string> channel-muted-text: "Muted";
     in property <string> channel-pending-text: "pending";
     in property <string> channel-loop-text: "! LOOP";
+
+    // Theme palette published by Rust (`AppState::publish_theme`, §0.6).
+    // Defaults match `themes/dark.slint`.
+    in property <color> theme-bg: #1e1e2e;
+    in property <color> theme-surface: #2a2a3c;
+    in property <color> theme-surface-raised: #313244;
+    in property <color> theme-border: #45475a;
+    in property <color> theme-text: #cdd6f4;
+    in property <color> theme-text-muted: #a6adc8;
+    in property <color> theme-accent: #61afef;
+    in property <color> theme-meter-track: #181825;
+    in property <color> theme-meter-ok: #a6e3a1;
+    in property <color> theme-meter-warn: #f9e2af;
+    in property <color> theme-meter-hot: #f38ba8;
+    in property <color> theme-clip: #f38ba8;
+    in property <color> theme-error: #f38ba8;
+
+    // View mode published by Rust (`AppState::publish_view_mode`, §0.6).
+    // Defaults are the 820x420 Full Column window.
+    in property <int> view-width: 820;
+    in property <int> view-height: 420;
+    in property <bool> show-channels: true;
+    in property <bool> show-toolbars: true;
     in property <bool> stream-bus-enabled: false;
 
     in-out property <float> master-monitor-volume: 1.0;
@@ -113,14 +138,14 @@ export component MainWindow inherits Window {
 
             Text {
                 text: "RustMixer";
-                color: ThemeDark.accent;
+                color: root.theme-accent;
                 font-size: ThemeDark.font-size-large;
                 vertical-alignment: center;
             }
 
             Text {
                 text: "Monitor: " + root.monitor-device;
-                color: ThemeDark.text-muted;
+                color: root.theme-text-muted;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -129,14 +154,14 @@ export component MainWindow inherits Window {
                 text: root.stream-bus-enabled
                     ? ("Stream: " + root.stream-device)
                     : root.stream-unavailable-text;
-                color: ThemeDark.text-muted;
+                color: root.theme-text-muted;
                 vertical-alignment: center;
                 overflow: elide;
             }
         }
 
-        // Channel strip row
-        HorizontalLayout {
+        // Channel strip row (hidden in Mini view mode, §0.6)
+        if root.show-channels : HorizontalLayout {
             height: 280px;
             spacing: 8px;
             alignment: start;
@@ -159,12 +184,12 @@ export component MainWindow inherits Window {
                 loop-text: root.channel-loop-text;
                 mute-text: root.channel-mute-text;
                 muted-text-label: root.channel-muted-text;
-                surface: ThemeDark.surface;
-                text: ThemeDark.text;
-                muted-text: ThemeDark.text-muted;
-                accent: ThemeDark.accent;
-                border: ThemeDark.border;
-                error: ThemeDark.error;
+                surface: root.theme-surface;
+                text: root.theme-text;
+                muted-text: root.theme-text-muted;
+                accent: root.theme-accent;
+                border: root.theme-border;
+                error: root.theme-error;
                 volume-changed(v) => { root.channel-volume-changed(idx, v); }
                 mute-toggled => { root.channel-mute-toggled(idx); }
                 bus-toggled => { root.channel-bus-toggled(idx); }
@@ -183,13 +208,13 @@ export component MainWindow inherits Window {
             y: 24px;
             channel-name: root.dsp-channel-name;
             dsp: root.dsp;
-            surface: ThemeDark.surface;
-            surface-raised: ThemeDark.surface-raised;
-            text: ThemeDark.text;
-            muted-text: ThemeDark.text-muted;
-            accent: ThemeDark.accent;
-            border: ThemeDark.border;
-            error: ThemeDark.error;
+            surface: root.theme-surface;
+            surface-raised: root.theme-surface-raised;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
+            error: root.theme-error;
             closed => { root.dsp-closed(); }
             committed => { root.dsp-commit-requested(); }
             reset-requested => { root.dsp-reset-requested(); }
@@ -212,10 +237,10 @@ export component MainWindow inherits Window {
                 peak-r: root.master-monitor-peak-r;
                 peak-text: root.master-monitor-peak-text;
                 muted: root.master-monitor-muted;
-                surface: ThemeDark.surface;
-                text: ThemeDark.text;
-                accent: ThemeDark.accent;
-                border: ThemeDark.border;
+                surface: root.theme-surface;
+                text: root.theme-text;
+                accent: root.theme-accent;
+                border: root.theme-border;
                 volume-changed(v) => { root.master-volume-changed("Monitor", v); }
                 mute-toggled => { root.master-mute-toggled("Monitor"); }
             }
@@ -229,10 +254,10 @@ export component MainWindow inherits Window {
                 peak-r: root.master-stream-peak-r;
                 peak-text: root.master-stream-peak-text;
                 muted: root.master-stream-muted;
-                surface: ThemeDark.surface;
-                text: ThemeDark.text;
-                accent: ThemeDark.accent;
-                border: ThemeDark.border;
+                surface: root.theme-surface;
+                text: root.theme-text;
+                accent: root.theme-accent;
+                border: root.theme-border;
                 volume-changed(v) => { root.master-volume-changed("Stream", v); }
                 mute-toggled => { root.master-mute-toggled("Stream"); }
             }
@@ -242,7 +267,7 @@ export component MainWindow inherits Window {
         // session and the Stream Bus are suspended while one app plays.
         if root.exclusive-active : Rectangle {
             height: 22px;
-            background: ThemeDark.error;
+            background: root.theme-error;
             border-radius: 4px;
 
             Text {
@@ -251,7 +276,7 @@ export component MainWindow inherits Window {
                 width: parent.width - 90px;
                 height: 22px;
                 text: "Exclusive mode: " + root.exclusive-owner;
-                color: ThemeDark.text;
+                color: root.theme-text;
                 font-size: 11px;
                 vertical-alignment: center;
                 overflow: elide;
@@ -262,14 +287,14 @@ export component MainWindow inherits Window {
                 y: 2px;
                 width: 72px;
                 height: 18px;
-                background: ThemeDark.surface;
+                background: root.theme-surface;
                 border-radius: 3px;
 
                 Text {
                     width: parent.width;
                     height: parent.height;
                     text: "Release";
-                    color: ThemeDark.text;
+                    color: root.theme-text;
                     font-size: 10px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -281,45 +306,45 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Product 3 soundboard strip
-        SoundboardBar {
+        // Product 3 toolbars (hidden in Compact and Mini view modes, §0.6)
+        if root.show-toolbars : SoundboardBar {
             width: parent.width;
             clips: root.soundboard-clips;
             status-text: root.soundboard-status;
             opacity: root.soundboard-enabled ? 1.0 : 0.55;
-            surface: ThemeDark.surface;
-            text: ThemeDark.text;
-            muted-text: ThemeDark.text-muted;
-            accent: ThemeDark.accent;
-            border: ThemeDark.border;
+            surface: root.theme-surface;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
             clip-triggered(clip-id) => { root.soundboard-triggered(clip-id); }
             stop-requested => { root.soundboard-stop-requested(); }
         }
 
         // Product 3 plugin strip
-        PluginBar {
+        if root.show-toolbars : PluginBar {
             width: parent.width;
             plugins-enabled: root.plugin-enabled;
             status-text: root.plugin-status;
-            surface: ThemeDark.surface;
-            text: ThemeDark.text;
-            muted-text: ThemeDark.text-muted;
-            accent: ThemeDark.accent;
-            border: ThemeDark.border;
+            surface: root.theme-surface;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
         }
 
         // Product 3 chat strip
-        ChatBar {
+        if root.show-toolbars : ChatBar {
             width: parent.width;
             chat-enabled: root.chat-enabled;
             status-text: root.chat-status;
             transcript: root.chat-transcript;
             channel <=> root.chat-channel;
-            surface: ThemeDark.surface;
-            text: ThemeDark.text;
-            muted-text: ThemeDark.text-muted;
-            accent: ThemeDark.accent;
-            border: ThemeDark.border;
+            surface: root.theme-surface;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
             connect-requested(channel) => { root.chat-connect-requested(channel); }
             disconnect-requested => { root.chat-disconnect-requested(); }
         }
@@ -331,7 +356,7 @@ export component MainWindow inherits Window {
 
             Text {
                 text: root.status-text;
-                color: ThemeDark.text-muted;
+                color: root.theme-text-muted;
                 vertical-alignment: center;
                 overflow: elide;
             }

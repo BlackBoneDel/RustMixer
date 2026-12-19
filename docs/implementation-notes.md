@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1206 tests unitarios en 18 ejecuciones**
+   `atomic_float`). Cobertura actual: **1276 tests unitarios en 18 ejecuciones**
    (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **331/331 mutantes muertos** en `mutate.py`, en doce oleadas: constantes de spec, clamps, signos,
+   **343/343 mutantes muertos** en `mutate.py`, en trece oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -424,6 +424,28 @@ Todas están justificadas y son reversibles en una línea:
     lugar de literales. 5 tests nuevos en `i18n` + 1 en `app` y 9 mutantes
     nuevos (m323–m331).
 
+33. **Temas y modos de vista (§0.6):** `rm-ui/src/theme.rs` resuelve
+    `UiTheme` y `UiViewMode` del perfil. Paletas: `ThemePalette::dark()` y
+    `light()` contienen los 13 tokens de color de `themes/*.slint` en
+    `0xAARRGGBB` (opaco, listo para `slint::Color::from_argb_encoded`);
+    `UiTheme::System` se resuelve a oscuro (el registro `AppsUseLightTheme` no
+    se consulta; queda documentado y logeado) y `UiTheme::Custom` carga
+    `palette.toml` (`parse_palette` acepta `#rrggbb`/`#aarrggbb`, las claves
+    ausentes conservan el valor oscuro, un color inválido conserva solo ese
+    token; la ruta relativa se resuelve contra `paths.profiles`; archivo
+    ausente o TOML roto → paleta oscura). Modos de vista: `view_mode_layout`
+    define geometría y visibilidad (`FullColumn` 820×420 con canales y
+    toolbars, `Compact` 640×320 sin toolbars, `Mini` 400×160 solo buses
+    maestros), `next_view_mode` cicla y `AppState::toggle_mini_mode` alterna
+    Mini↔FullColumn (acción del hotkey `ToggleMiniMode`, que ahora publica el
+    layout y muestra "view mode: Mini/Full Column"). `AppState::publish_theme`
+    y `publish_view_mode` se llaman desde `sync_to_window` y
+    `refresh_meters`; `main.slint` conduce `background`/colores de todos los
+    componentes por propiedades `theme-*`, el tamaño por `view-width`/
+    `view-height`, y oculta la fila de canales (`show-channels`) y las
+    toolbars (`show-toolbars`). 7 tests nuevos (5 en `theme`, 1 en `app`, y el
+    de hotkeys ampliado) y 12 mutantes nuevos (m332–m343, m308 reescrito).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -495,14 +517,15 @@ mutantes muertos y notas actualizadas:
 | M9 | `a0a054c` | Timer de hotkeys arrancado antes de `ui.run()` y acción de hotkey extraída a `app::apply_hotkey_action` (§10 Step 9) | 18 ejecuciones / 1068 tests | 309/309 |
 | M10 | `3f67d19` | Arranque con Windows (§0.11: valor `Run` = `"…\rustmixer.exe" --minimized` en `rm-audio::autostart`) y opciones de línea de comandos (`--minimized`, `--enable-autostart`, `--disable-autostart`) en `rm-ui::cli` | 18 ejecuciones / 1136 tests | 316/316 |
 | M11 | `3b7bd3c` | VU meters en dBFS (§0.6): `linear_to_dbfs`/`dbfs_to_fraction`/`dbfs_text`, modelo de canales y másters en dBFS, `vu_meter.slint` sobre dBFS con zona -1/-3 dBFS | 18 ejecuciones / 1146 tests | 322/322 |
-| M12 | este commit | i18n real (§0.6, §6.4, §11.4): `rm-ui::i18n` carga `ui/i18n/{en,es}.toml` embebidos, `AppState::ui_labels`/`publish_labels` traducen títulos de bus, placeholders, mute y badges | 18 ejecuciones / 1206 tests | 331/331 |
+| M12 | `6996c85` | i18n real (§0.6, §6.4, §11.4): `rm-ui::i18n` carga `ui/i18n/{en,es}.toml` embebidos, `AppState::ui_labels`/`publish_labels` traducen títulos de bus, placeholders, mute y badges | 18 ejecuciones / 1206 tests | 331/331 |
+| M13 | este commit | Temas y modos de vista (§0.6): `rm-ui::theme` (paletas oscuro/claro/system/custom `palette.toml`, geometría y filas por modo, ciclo y toggle Mini), `publish_theme`/`publish_view_mode`, `main.slint` con propiedades de paleta y visibilidad | 18 ejecuciones / 1276 tests | 343/343 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1206 tests, todas
+- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1276 tests, todas
   verdes** (rm-dsp 63, rm-audio 121, rm-audio+`clap-plugins` 136, rm-config 33,
-  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 70/78/74/85/70/79/85/93/73/81).
-- `python3 tools/linux-verify/mutate.py` → **331/331 mutantes muertos**, sin
+  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 77/85/81/92/77/86/92/100/80/88).
+- `python3 tools/linux-verify/mutate.py` → **343/343 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son

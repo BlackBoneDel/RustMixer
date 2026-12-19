@@ -110,6 +110,36 @@ impl<T> std::fmt::Debug for ModelRc<T> {
 }
 
 // ---------------------------------------------------------------------------
+// Color (mirror of slint::Color, argb-encoded 0xAARRGGBB)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Color(pub u32);
+
+impl Color {
+    /// Constructs a colour from `0xAARRGGBB`.
+    #[must_use]
+    pub const fn from_argb_encoded(encoded: u32) -> Self {
+        Self(encoded)
+    }
+    /// Returns `0xAARRGGBB`.
+    #[must_use]
+    pub const fn as_argb_encoded(&self) -> u32 {
+        self.0
+    }
+    /// Constructs a colour from alpha/red/green/blue bytes.
+    #[must_use]
+    pub const fn from_argb_u8(alpha: u8, red: u8, green: u8, blue: u8) -> Self {
+        Self(((alpha as u32) << 24) | ((red as u32) << 16) | ((green as u32) << 8) | (blue as u32))
+    }
+    /// Constructs an opaque colour from red/green/blue bytes.
+    #[must_use]
+    pub const fn from_rgb_u8(red: u8, green: u8, blue: u8) -> Self {
+        Self::from_argb_u8(255, red, green, blue)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Platform error
 // ---------------------------------------------------------------------------
 
@@ -233,6 +263,23 @@ struct MainWindowProps {
     channel_muted_text: SharedString,
     channel_pending_text: SharedString,
     channel_loop_text: SharedString,
+    theme_bg: Color,
+    theme_surface: Color,
+    theme_surface_raised: Color,
+    theme_border: Color,
+    theme_text: Color,
+    theme_text_muted: Color,
+    theme_accent: Color,
+    theme_meter_track: Color,
+    theme_meter_ok: Color,
+    theme_meter_warn: Color,
+    theme_meter_hot: Color,
+    theme_clip: Color,
+    theme_error: Color,
+    view_width: i32,
+    view_height: i32,
+    show_channels: bool,
+    show_toolbars: bool,
     master_monitor_volume: f32,
     master_monitor_muted: bool,
     master_stream_volume: f32,
@@ -397,6 +444,81 @@ impl MainWindow {
     }
     pub fn set_channel_loop_text(&self, value: SharedString) {
         self.data.props.borrow_mut().channel_loop_text = value;
+    }
+    pub fn set_theme_bg(&self, value: Color) {
+        self.data.props.borrow_mut().theme_bg = value;
+    }
+    pub fn set_theme_surface(&self, value: Color) {
+        self.data.props.borrow_mut().theme_surface = value;
+    }
+    pub fn set_theme_surface_raised(&self, value: Color) {
+        self.data.props.borrow_mut().theme_surface_raised = value;
+    }
+    pub fn set_theme_border(&self, value: Color) {
+        self.data.props.borrow_mut().theme_border = value;
+    }
+    pub fn set_theme_text(&self, value: Color) {
+        self.data.props.borrow_mut().theme_text = value;
+    }
+    pub fn set_theme_text_muted(&self, value: Color) {
+        self.data.props.borrow_mut().theme_text_muted = value;
+    }
+    pub fn set_theme_accent(&self, value: Color) {
+        self.data.props.borrow_mut().theme_accent = value;
+    }
+    pub fn set_theme_meter_track(&self, value: Color) {
+        self.data.props.borrow_mut().theme_meter_track = value;
+    }
+    pub fn set_theme_meter_ok(&self, value: Color) {
+        self.data.props.borrow_mut().theme_meter_ok = value;
+    }
+    pub fn set_theme_meter_warn(&self, value: Color) {
+        self.data.props.borrow_mut().theme_meter_warn = value;
+    }
+    pub fn set_theme_meter_hot(&self, value: Color) {
+        self.data.props.borrow_mut().theme_meter_hot = value;
+    }
+    pub fn set_theme_clip(&self, value: Color) {
+        self.data.props.borrow_mut().theme_clip = value;
+    }
+    pub fn set_theme_error(&self, value: Color) {
+        self.data.props.borrow_mut().theme_error = value;
+    }
+    pub fn set_view_width(&self, value: i32) {
+        self.data.props.borrow_mut().view_width = value;
+    }
+    pub fn set_view_height(&self, value: i32) {
+        self.data.props.borrow_mut().view_height = value;
+    }
+    pub fn set_show_channels(&self, value: bool) {
+        self.data.props.borrow_mut().show_channels = value;
+    }
+    pub fn set_show_toolbars(&self, value: bool) {
+        self.data.props.borrow_mut().show_toolbars = value;
+    }
+    #[must_use]
+    pub fn get_theme_bg(&self) -> Color {
+        self.data.props.borrow().theme_bg
+    }
+    #[must_use]
+    pub fn get_theme_accent(&self) -> Color {
+        self.data.props.borrow().theme_accent
+    }
+    #[must_use]
+    pub fn get_view_width(&self) -> i32 {
+        self.data.props.borrow().view_width
+    }
+    #[must_use]
+    pub fn get_view_height(&self) -> i32 {
+        self.data.props.borrow().view_height
+    }
+    #[must_use]
+    pub fn get_show_channels(&self) -> bool {
+        self.data.props.borrow().show_channels
+    }
+    #[must_use]
+    pub fn get_show_toolbars(&self) -> bool {
+        self.data.props.borrow().show_toolbars
     }
     #[must_use]
     pub fn get_monitor_bus_title(&self) -> SharedString {

@@ -70,6 +70,7 @@ mod config_bridge;
 mod dsp_editor;
 mod hotkeys;
 mod i18n;
+mod theme;
 #[cfg(feature = "soundboard")]
 mod soundboard;
 
