@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1425 tests unitarios en 19 ejecuciones**
+   `atomic_float`). Cobertura actual: **1438 tests unitarios en 19 ejecuciones**
    (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **352/352 mutantes muertos** en `mutate.py`, en catorce oleadas: constantes de spec, clamps, signos,
+   **358/358 mutantes muertos** en `mutate.py`, en quince oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -472,6 +472,24 @@ Todas están justificadas y son reversibles en una línea:
     `engine`, 1 en `cli`) y 9 mutantes nuevos (m344–m352, con la nueva clase
     `diag` en `mutate.py`).
 
+35. **`SessionEvent::DefaultDeviceChanged` real (§3.1):** el evento se construye
+    ya en el hilo COM. `session::default_device_changed_event(is_render,
+    is_console_role, new_device_id)` (pura, testeable) devuelve el evento solo
+    para endpoints de **render** en el rol **console** con id no vacío; el
+    callback `IMMNotificationClient::OnDefaultDeviceChanged` mapea
+    `flow == eRender` / `role == eConsole` y copia el `PCWSTR` sin retenerlo.
+    `DefaultDeviceSink` (nuevo `#[implement(IMMNotificationClient)]`) se
+    registra con `IMMDeviceEnumerator::RegisterEndpointNotificationCallback`
+    dentro de `ComSessionManager::new` (el enumerador se guarda como campo
+    para poder desregistrar en `Drop`); un fallo de registro se registra y el
+    descubrimiento de sesiones sigue funcionando (§4.5). En la UI,
+    `AppState::apply_session_event` guarda el nuevo id en
+    `monitor_device_changed_to`: `monitor_device_label()` lo muestra cuando no
+    hay `monitor_device_id` explícito en el perfil (el pin del usuario manda)
+    y el estado pasa a `"default output device changed: <id>"`. 3 tests nuevos
+    (1 en `session`, 1 en `app`, el helper ya cubierto) y 7 mutantes nuevos
+    (m353–m359).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -545,15 +563,16 @@ mutantes muertos y notas actualizadas:
 | M11 | `3b7bd3c` | VU meters en dBFS (§0.6): `linear_to_dbfs`/`dbfs_to_fraction`/`dbfs_text`, modelo de canales y másters en dBFS, `vu_meter.slint` sobre dBFS con zona -1/-3 dBFS | 18 ejecuciones / 1146 tests | 322/322 |
 | M12 | `6996c85` | i18n real (§0.6, §6.4, §11.4): `rm-ui::i18n` carga `ui/i18n/{en,es}.toml` embebidos, `AppState::ui_labels`/`publish_labels` traducen títulos de bus, placeholders, mute y badges | 18 ejecuciones / 1206 tests | 331/331 |
 | M13 | `2c8747b` | Temas y modos de vista (§0.6): `rm-ui::theme` (paletas oscuro/claro/system/custom `palette.toml`, geometría y filas por modo, ciclo y toggle Mini), `publish_theme`/`publish_view_mode`, `main.slint` con propiedades de paleta y visibilidad | 18 ejecuciones / 1276 tests | 343/343 |
-| M14 | este commit | Grabador WAV de diagnóstico (§3.1 `diagnostic_wav`/`diagnostic_path`, feature `diagnostics`): `rm-audio::diagnostics` con hilo escritor y chunks de 1 s, cableado en `MonitorMixer::render_block`/`AudioEngine::build_mixer`, `rm-ui::cli::engine_config` desde `RUSTMIXER_DIAGNOSTIC_WAV`/`_PATH` | 19 ejecuciones / 1425 tests | 352/352 |
+| M14 | `c3c5769` | Grabador WAV de diagnóstico (§3.1 `diagnostic_wav`/`diagnostic_path`, feature `diagnostics`): `rm-audio::diagnostics` con hilo escritor y chunks de 1 s, cableado en `MonitorMixer::render_block`/`AudioEngine::build_mixer`, `rm-ui::cli::engine_config` desde `RUSTMIXER_DIAGNOSTIC_WAV`/`_PATH` | 19 ejecuciones / 1425 tests | 352/352 |
+| M15 | este commit | `SessionEvent::DefaultDeviceChanged` real (§3.1): `session::default_device_changed_event` + `IMMNotificationClient` (`DefaultDeviceSink`) registrado en `ComSessionManager`, UI actualiza etiqueta del Monitor y estado | 19 ejecuciones / 1438 tests | 358/358 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 1425 tests, todas
-  verdes** (rm-dsp 63, rm-audio 127, rm-audio+`clap-plugins` 142,
-  rm-audio+`diagnostics` 127, rm-config 33, rm-ipc 24, rm-chat 2/36,
-  rm-watchdog 3, rm-ui 78/86/82/93/78/87/93/101/81/89).
-- `python3 tools/linux-verify/mutate.py` → **352/352 mutantes muertos**, sin
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 1438 tests, todas
+  verdes** (rm-dsp 63, rm-audio 128, rm-audio+`clap-plugins` 143,
+  rm-audio+`diagnostics` 128, rm-config 33, rm-ipc 24, rm-chat 2/36,
+  rm-watchdog 3, rm-ui 79/87/83/94/79/88/94/102/82/90).
+- `python3 tools/linux-verify/mutate.py` → **358/358 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son

@@ -281,6 +281,9 @@ pub struct AppState {
     /// `None` until [`AppState::attach_plugin_manager`]).
     #[cfg(feature = "clap-plugins")]
     live_plugins: Option<PluginManagerHandle>,
+    /// New default render endpoint reported by `DefaultDeviceChanged`
+    /// (`None` until the endpoint changes during the run).
+    monitor_device_changed_to: Option<String>,
     /// Product 3 chat bridge (feature `chat`; `None` in default builds).
     #[cfg(feature = "chat")]
     chat_bridge: Option<Arc<Mutex<crate::chat::ChatBridge>>>,
@@ -356,6 +359,7 @@ impl AppState {
             live_dsp_sink: None,
             live_exclusive: None,
             exclusive_owner: None,
+            monitor_device_changed_to: None,
             #[cfg(feature = "clap-plugins")]
             live_plugins: None,
             #[cfg(feature = "chat")]
@@ -524,13 +528,13 @@ impl AppState {
     /// Returns the display label of the Monitor Bus device.
     #[must_use]
     pub fn monitor_device_label(&self) -> String {
-        self.profile.monitor_device_id.clone().unwrap_or_else(|| {
-            crate::i18n::translate_or(
-                self.language(),
-                "bus.monitor-placeholder",
-                "(system default)",
-            )
-        })
+        if let Some(device) = self.profile.monitor_device_id.clone() {
+            return device;
+        }
+        if let Some(device) = &self.monitor_device_changed_to {
+            return device.clone();
+        }
+        crate::i18n::translate_or(self.language(), "bus.monitor-placeholder", "(system default)")
     }
 
     /// Returns the display label of the Stream Bus device.
@@ -1643,8 +1647,12 @@ impl AppState {
                 self.status_text = "recovered from crash".to_owned();
                 false
             }
-            SessionEvent::DefaultDeviceChanged { .. } => {
-                self.status_text = "default output device changed".to_owned();
+            SessionEvent::DefaultDeviceChanged { new_device_id } => {
+                // The render client re-opened on the new endpoint; show that
+                // the Monitor Bus now follows it and leave the saved device
+                // choice alone (an explicit `monitor_device_id` still wins).
+                self.monitor_device_changed_to = Some(new_device_id.clone());
+                self.status_text = format!("default output device changed: {new_device_id}");
                 false
             }
             SessionEvent::AutoConfigured { id, profile } => self.apply_channel_profile(*id, profile),
@@ -3110,6 +3118,37 @@ mod tests {
         assert_eq!(state.profile.ui_view_mode, UiViewMode::Mini);
         state.toggle_view_mode();
         assert_eq!(state.profile.ui_view_mode, UiViewMode::FullColumn);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn default_device_changed_event_updates_the_monitor_label_and_status() {
+        use super::{AppState, DEFAULT_PROFILE_NAME};
+        use rm_audio::types::SessionEvent;
+        use rm_config::types::RustMixerPaths;
+
+        let root = temp_root("device-changed");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        assert_eq!(state.monitor_device_label(), "(system default)");
+
+        let event = SessionEvent::DefaultDeviceChanged {
+            new_device_id: "{0.0.0.00000000}.{new-spk}".to_owned(),
+        };
+        // No channel list change, so the window model does not need a repaint.
+        assert!(!state.apply_session_event(&event));
+        assert_eq!(
+            state.status_text,
+            "default output device changed: {0.0.0.00000000}.{new-spk}"
+        );
+        assert_eq!(state.monitor_device_label(), "{0.0.0.00000000}.{new-spk}");
+
+        // An explicit profile choice still takes precedence over the event.
+        state.profile.monitor_device_id = Some("{0.0.0.00000000}.{pinned}".to_owned());
+        assert_eq!(state.monitor_device_label(), "{0.0.0.00000000}.{pinned}");
+        state.profile.monitor_device_id = None;
+        // The last reported device is remembered until the next change.
+        assert_eq!(state.monitor_device_label(), "{0.0.0.00000000}.{new-spk}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

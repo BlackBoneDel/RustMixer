@@ -26,7 +26,7 @@ the shipped product.
 ```bash
 tools/linux-verify/bootstrap.sh          # toolchain -> /tmp/rustenv2, vendor -> /tmp/verify-vendor
 tools/linux-verify/run-tests.sh          # build + run all unit tests
-python3 tools/linux-verify/mutate.py     # mutation testing (352 mutants)
+python3 tools/linux-verify/mutate.py     # mutation testing (358 mutants)
 ```
 
 All three take an optional toolchain/vendor directory argument, and
@@ -47,14 +47,14 @@ same `#[cfg(test)]` modules that ship in the source tree:
 | Package | Source | Tests |
 | --- | --- | --- |
 | `rm-dsp` | `crates/rm-dsp/src` | 63 |
-| `rm-audio` | `crates/rm-audio/src` | 127 (142 with `clap-plugins`, 127 with `diagnostics`) |
+| `rm-audio` | `crates/rm-audio/src` | 128 (143 with `clap-plugins`, 128 with `diagnostics`) |
 | `rm-config` | `crates/rm-config/src` | 33 |
 | `rm-ipc` | `crates/rm-ipc/src` | 24 |
 | `rm-chat` | `crates/rm-chat/src` | 2 (36 with `--features chat`) |
 | `rm-watchdog` | `crates/rm-watchdog/src/main.rs` | 3 |
-| `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `cli`, `config_bridge`, `i18n`, `theme`, `hotkeys`, Product 3 modules) | 78 base, 81-101 per feature combination |
+| `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `cli`, `config_bridge`, `i18n`, `theme`, `hotkeys`, Product 3 modules) | 79 base, 82-102 per feature combination |
 
-1425 test cases in total on the last run. 352 mutants, 352 killed.
+1438 test cases in total on the last run. 358 mutants, 358 killed.
 
 ## Limits and caveats
 

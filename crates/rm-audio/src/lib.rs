@@ -78,7 +78,7 @@ pub use autostart::{
     is_autostart_enabled, read_autostart_command, AUTOSTART_VALUE_NAME, MINIMIZED_FLAG,
     RUN_KEY_PATH,
 };
-pub use session::{appeared_events, is_obs_executable};
+pub use session::{appeared_events, default_device_changed_event, is_obs_executable};
 pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
 pub use watchdog::WatchdogState;
 pub use drift::{stream_needs_drift_correction, DriftController, DriftResampler};

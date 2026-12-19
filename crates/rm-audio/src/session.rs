@@ -200,6 +200,32 @@ pub fn is_obs_executable(exe_path: &str) -> bool {
     crate::process::file_name_of(exe_path).eq_ignore_ascii_case("obs64.exe")
 }
 
+/// Builds the [`SessionEvent::DefaultDeviceChanged`] event for the
+/// endpoint-notification callback.
+///
+/// The callback fires for every flow (render/capture) and role (console,
+/// multimedia, communications). Only a **render** endpoint played to the
+/// **console** role changes the device the mixer renders to, and an empty
+/// device id (Windows can signal "no default device left") is reported as no
+/// event so the UI never shows an empty device.
+///
+/// `is_render` / `is_console_role` are passed by the caller so the decision is
+/// unit-testable without COM: the Windows callback maps
+/// `flow == eRender` and `role == eConsole` onto them.
+#[must_use]
+pub fn default_device_changed_event(
+    is_render: bool,
+    is_console_role: bool,
+    new_device_id: &str,
+) -> Option<SessionEvent> {
+    if !is_render || !is_console_role || new_device_id.is_empty() {
+        return None;
+    }
+    Some(SessionEvent::DefaultDeviceChanged {
+        new_device_id: new_device_id.to_owned(),
+    })
+}
+
 // ==============================================================================
 // SESSION THREAD (thread #2 of §0.5)
 // ==============================================================================
@@ -352,17 +378,19 @@ mod windows_impl {
     //! §0.5). The module never touches Slint and never blocks in a callback.
 
     use super::{
-        appeared_event, appeared_events, is_obs_executable, try_send_event, SessionDescriptor,
-        SessionRegistry,
+        appeared_event, appeared_events, default_device_changed_event, is_obs_executable,
+        try_send_event, SessionDescriptor, SessionRegistry,
     };
-        use crate::types::{BusKind, SessionEvent, SessionGuid, SessionId};
+    use crate::types::{BusKind, SessionEvent, SessionGuid, SessionId};
     use crossbeam_channel::Sender;
     use std::sync::Arc;
     use windows::core::{implement, Interface, Ref, Result as WinResult};
+    use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Media::Audio::{
-        eConsole, eRender, IAudioSessionControl, IAudioSessionControl2, IAudioSessionManager2,
-        IAudioSessionNotification, IAudioSessionNotification_Impl, ImmDeviceEnumerator,
-        MMDeviceEnumerator,
+        eConsole, eRender, EDataFlow, ERole, DEVICE_STATE, IAudioSessionControl,
+        IAudioSessionControl2, IAudioSessionManager2, IAudioSessionNotification,
+        IAudioSessionNotification_Impl, IMMDeviceEnumerator, IMMNotificationClient,
+        IMMNotificationClient_Impl, MMDeviceEnumerator,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -399,6 +427,80 @@ mod windows_impl {
             }
             // Never propagate an error into Windows: a failed notification must
             // not tear down the COM session manager.
+            Ok(())
+        }
+    }
+
+    /// `IMMNotificationClient` implementation that forwards default render
+    /// endpoint changes into the UI event channel as
+    /// [`SessionEvent::DefaultDeviceChanged`].
+    ///
+    /// The callback runs on a Windows-owned thread; it never blocks, never
+    /// calls WASAPI and only uses `try_send`.
+    #[implement(IMMNotificationClient)]
+    pub struct DefaultDeviceSink {
+        /// Sender to the UI thread.
+        events: Sender<SessionEvent>,
+    }
+
+    impl DefaultDeviceSink {
+        /// Creates a sink that forwards to `events`.
+        #[must_use]
+        pub fn new(events: Sender<SessionEvent>) -> Self {
+            Self { events }
+        }
+    }
+
+    impl IMMNotificationClient_Impl for DefaultDeviceSink_Impl {
+        fn OnDeviceStateChanged(
+            &self,
+            _pwstrdeviceid: &windows::core::PCWSTR,
+            _dwnewstate: DEVICE_STATE,
+        ) -> WinResult<()> {
+            Ok(())
+        }
+
+        fn OnDeviceAdded(&self, _pwstrdeviceid: &windows::core::PCWSTR) -> WinResult<()> {
+            Ok(())
+        }
+
+        fn OnDeviceRemoved(&self, _pwstrdeviceid: &windows::core::PCWSTR) -> WinResult<()> {
+            Ok(())
+        }
+
+        fn OnDefaultDeviceChanged(
+            &self,
+            flow: EDataFlow,
+            role: ERole,
+            pwstrdefaultdeviceid: &windows::core::PCWSTR,
+        ) -> WinResult<()> {
+            // SAFETY: (1) `pwstrdefaultdeviceid` is a NUL-terminated wide
+            // string supplied by Windows for the duration of the callback;
+            // `to_string` copies it before returning. (2) The compiler cannot
+            // verify the pointer is valid or terminated; the COM contract for
+            // `OnDefaultDeviceChanged` guarantees both (the pointer may be
+            // null, which `PCWSTR::to_string` handles via an empty check).
+            // (3) The pointer is not stored, so it cannot dangle afterwards.
+            let device_id = if pwstrdefaultdeviceid.is_null() {
+                String::new()
+            } else {
+                unsafe { pwstrdefaultdeviceid.to_string() }.unwrap_or_default()
+            };
+            if let Some(event) = default_device_changed_event(
+                flow == eRender,
+                role == eConsole,
+                &device_id,
+            ) {
+                let _ = try_send_event(&self.events, event);
+            }
+            Ok(())
+        }
+
+        fn OnPropertyValueChanged(
+            &self,
+            _pwstrdeviceid: &windows::core::PCWSTR,
+            _key: &PROPERTYKEY,
+        ) -> WinResult<()> {
             Ok(())
         }
     }
@@ -450,6 +552,11 @@ mod windows_impl {
         /// Sink handed to `RegisterSessionNotification` (kept alive for the
         /// lifetime of the registration).
         sink: IAudioSessionNotification,
+        /// Endpoint enumerator kept alive for the device-change notification.
+        enumerator: ImmDeviceEnumerator,
+        /// Sink handed to `RegisterEndpointNotificationCallback` (kept alive
+        /// for the lifetime of the registration).
+        device_sink: IMMNotificationClient,
         /// Event channel to the UI thread.
         events: Sender<SessionEvent>,
         /// Process-global registry of session states.
@@ -509,9 +616,23 @@ mod windows_impl {
                 return Err(AudioError::SessionEnumeration(error.code().0 as u32));
             }
 
+            // Endpoint notifications (§3.1 `SessionEvent::DefaultDeviceChanged`):
+            // register on the same enumerator so a default render device change
+            // reaches the UI. A failure here is logged and session discovery
+            // keeps working without device-change events (§4.5).
+            let device_callbacks = DefaultDeviceSink::new(events.clone());
+            let device_sink: IMMNotificationClient = device_callbacks.into();
+            if let Err(error) =
+                unsafe { enumerator.RegisterEndpointNotificationCallback(&device_sink) }
+            {
+                tracing::warn!(%error, "endpoint notification unavailable; device changes are not reported");
+            }
+
             let this = Self {
                 manager,
                 sink,
+                enumerator,
+                device_sink,
                 events,
                 registry,
             };
@@ -641,6 +762,14 @@ mod windows_impl {
             // interface registered in `new`. Registration and unregistration
             // both happen on the COM/MTA owner thread, never inside a callback.
             let _ = unsafe { self.manager.UnregisterSessionNotification(&self.sink) };
+            // SAFETY: `self.enumerator` is live (the same object registered in
+            // `new`) and `self.device_sink` is the exact interface passed to
+            // `RegisterEndpointNotificationCallback`. Both calls happen on the
+            // COM/MTA owner thread after all callbacks have returned.
+            let _ = unsafe {
+                self.enumerator
+                    .UnregisterEndpointNotificationCallback(&self.device_sink)
+            };
         }
     }
 
@@ -718,8 +847,8 @@ mod windows_impl {
 )]
 mod tests {
     use super::{
-        appeared_event, appeared_events, is_obs_executable, try_send_event, SessionDescriptor,
-        SessionRegistry, SESSION_EVENT_CHANNEL_CAPACITY,
+        appeared_event, appeared_events, default_device_changed_event, is_obs_executable,
+        try_send_event, SessionDescriptor, SessionRegistry, SESSION_EVENT_CHANNEL_CAPACITY,
     };
     use crate::types::{BusKind, SessionEvent, SessionId};
     use crossbeam_channel::bounded;
@@ -821,6 +950,24 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn default_device_changed_event_filters_flow_role_and_empty_ids() {
+        // A render/console default change produces the event with the new id.
+        let event = default_device_changed_event(true, true, "{0.0.0.00000000}.{spk}")
+            .expect("render console change emits an event");
+        assert!(matches!(
+            event,
+            SessionEvent::DefaultDeviceChanged { ref new_device_id }
+                if new_device_id == "{0.0.0.00000000}.{spk}"
+        ));
+        // Capture endpoints and non-console roles are ignored.
+        assert!(default_device_changed_event(false, true, "{cap}").is_none());
+        assert!(default_device_changed_event(true, false, "{mm}").is_none());
+        assert!(default_device_changed_event(false, false, "{x}").is_none());
+        // An empty device id (no default render endpoint left) is ignored.
+        assert!(default_device_changed_event(true, true, "").is_none());
     }
 
     #[test]
