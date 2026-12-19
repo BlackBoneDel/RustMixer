@@ -71,7 +71,7 @@ pub use mixer::{capture_ring, CaptureConsumer, CaptureHub, CaptureProducer, Chan
 pub use process::{
     display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of,
 };
-pub use session::is_obs_executable;
+pub use session::{appeared_events, is_obs_executable};
 pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
 pub use watchdog::WatchdogState;
 pub use drift::{stream_needs_drift_correction, DriftController, DriftResampler};

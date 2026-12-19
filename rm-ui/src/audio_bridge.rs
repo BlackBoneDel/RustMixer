@@ -27,6 +27,7 @@ pub fn pending_channel_from_event(event: &SessionEvent) -> Option<(SessionId, Ch
             id,
             guid,
             display_name,
+            exe_path,
             ..
         } => Some((
             *id,
@@ -40,7 +41,8 @@ pub fn pending_channel_from_event(event: &SessionEvent) -> Option<(SessionId, Ch
                 muted: false,
                 clipped: false,
                 pending: true,
-                loop_warning: false,
+                // §0.10: OBS (`obs64.exe`) is badged and kept off the Stream Bus.
+                loop_warning: rm_audio::is_obs_executable(exe_path),
                 has_error: false,
                 bus: rm_audio::types::BusKind::Monitor,
                 exclusive: false,
@@ -106,6 +108,21 @@ mod tests {
         assert!(channel.pending);
         assert_eq!(channel.volume, 1.0);
         assert!(!channel.muted);
+        assert_eq!(channel.bus, BusKind::Monitor);
+    }
+
+    #[test]
+    fn obs_appearance_is_marked_as_a_loop_warning() {
+        let id = SessionId::from_guid_str("obs");
+        let event = SessionEvent::Appeared {
+            id,
+            guid: SessionGuid("obs|1|{g}".to_owned()),
+            pid: 5,
+            display_name: "OBS Studio".to_owned(),
+            exe_path: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".to_owned(),
+        };
+        let (_id, channel) = pending_channel_from_event(&event).expect("channel");
+        assert!(channel.loop_warning);
         assert_eq!(channel.bus, BusKind::Monitor);
     }
 

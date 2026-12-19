@@ -1380,9 +1380,31 @@ impl AppState {
                     return false;
                 }
                 let loop_warning = rm_audio::is_obs_executable(exe_path);
+                let key = guid.0.clone();
+
+                // §0.6: a known app (a profile entry already exists for this
+                // `SessionInstanceIdentifier`) auto-applies its saved profile;
+                // a never-seen session is shown in the "pending" state.
+                if let Some(profile) = self.profile.channels.get(&key).cloned() {
+                    let mut channel = ChannelViewModel::from_profile(&profile, display_name);
+                    channel.session_id = Some(*id);
+                    channel.session_guid = Some(key.clone());
+                    channel.pending = false;
+                    channel.loop_warning = loop_warning;
+                    // §0.10: OBS is never routed to the Stream Bus (anti-loop),
+                    // even if an older profile had stored the Stream bus.
+                    if loop_warning && channel.bus == BusKind::Stream {
+                        channel.bus = BusKind::Monitor;
+                    }
+                    self.dsp_configs.insert(key.clone(), profile.dsp);
+                    self.channels.push(channel);
+                    self.status_text = format!("known session: {display_name}");
+                    return true;
+                }
+
                 self.channels.push(ChannelViewModel {
                     session_id: Some(*id),
-                    session_guid: Some(guid.0.clone()),
+                    session_guid: Some(key.clone()),
                     name: display_name.clone(),
                     volume: 1.0,
                     peak_l: 0.0,
@@ -1397,7 +1419,6 @@ impl AppState {
                     plugin_id: String::new(),
                     plugin_bypassed: false,
                 });
-                let key = guid.0.clone();
                 let entry = self.profile.channels.entry(key.clone()).or_insert_with(|| {
                     let mut profile = ChannelProfile::for_session(guid.clone());
                     profile.custom_name = Some(display_name.clone());
@@ -1425,9 +1446,18 @@ impl AppState {
                 }
                 self.channels.len() != before
             }
-            SessionEvent::ObsLoopWarning { .. } => {
+            SessionEvent::ObsLoopWarning { id } => {
+                // §0.10: the badge is driven by the event as well as by the
+                // Appeared `exe_path` heuristic; OBS is forced off the Stream
+                // Bus so a capture loop can never be created.
+                if let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(*id)) {
+                    channel.loop_warning = true;
+                    if channel.bus == BusKind::Stream {
+                        channel.bus = BusKind::Monitor;
+                    }
+                }
                 self.status_text = "OBS detected: loop warning".to_owned();
-                false
+                true
             }
             SessionEvent::SessionError { id, message } => {
                 if let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(*id)) {
@@ -2635,6 +2665,101 @@ mod tests {
         let gone = SessionEvent::Disappeared { id };
         assert!(state.apply_session_event(&gone));
         assert!(state.channels.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_known_session_auto_applies_its_saved_profile_on_appearance() {
+        use rm_audio::types::{SessionEvent, SessionId};
+        let root = temp_root("known-session");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let guid = SessionGuid("known-guid".to_owned());
+        let id = SessionId::from_guid_str("known-guid");
+        let mut profile = ChannelProfile::for_session(guid.clone());
+        profile.custom_name = Some("Stream Music".to_owned());
+        profile.fader_volume = 0.4;
+        profile.muted = true;
+        profile.bus = BusKind::Stream;
+        profile.dsp.limiter_enabled = true;
+        state.profile.channels.insert(guid.0.clone(), profile);
+
+        let event = SessionEvent::Appeared {
+            id,
+            guid: guid.clone(),
+            pid: 12,
+            display_name: "Spotify".to_owned(),
+            exe_path: r"C:\Spotify\Spotify.exe".to_owned(),
+        };
+        assert!(state.apply_session_event(&event));
+        assert_eq!(state.channels.len(), 1);
+        let channel = &state.channels[0];
+        // §0.6: the saved profile is applied, so the channel is not pending.
+        assert!(!channel.pending);
+        assert_eq!(channel.name, "Stream Music");
+        assert!((channel.volume - 0.4).abs() < 1e-6);
+        assert!(channel.muted);
+        assert_eq!(channel.bus, BusKind::Stream);
+        assert!(state.dsp_configs["known-guid"].limiter_enabled);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn obs_on_the_stream_bus_is_forced_back_to_monitor_on_appearance() {
+        use rm_audio::types::{SessionEvent, SessionId};
+        let root = temp_root("obs-known");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let guid = SessionGuid("obs-guid".to_owned());
+        let id = SessionId::from_guid_str("obs-guid");
+        let mut profile = ChannelProfile::for_session(guid.clone());
+        profile.bus = BusKind::Stream;
+        state.profile.channels.insert(guid.0.clone(), profile);
+
+        let event = SessionEvent::Appeared {
+            id,
+            guid,
+            pid: 5,
+            display_name: "OBS Studio".to_owned(),
+            exe_path: r"C:\Program Files\obs-studio\bin\64bit\obs64.exe".to_owned(),
+        };
+        assert!(state.apply_session_event(&event));
+        assert!(state.channels[0].loop_warning);
+        // §0.10: OBS is never routed to the Stream Bus (anti-loop).
+        assert_eq!(state.channels[0].bus, BusKind::Monitor);
+        assert!(!state.channels[0].pending);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn obs_loop_warning_event_badges_the_channel_and_clears_the_stream_bus() {
+        use rm_audio::types::{SessionEvent, SessionId};
+        let root = temp_root("obs-warning");
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let id = SessionId::from_guid_str("plain-guid");
+        let event = SessionEvent::Appeared {
+            id,
+            guid: SessionGuid("plain-guid".to_owned()),
+            pid: 77,
+            display_name: "OBS".to_owned(),
+            exe_path: r"C:\OBS\obs64.exe".to_owned(),
+        };
+        assert!(state.apply_session_event(&event));
+        state.channels[0].loop_warning = false;
+        state.channels[0].bus = BusKind::Stream;
+
+        let warning = SessionEvent::ObsLoopWarning { id };
+        assert!(state.apply_session_event(&warning));
+        assert!(state.channels[0].loop_warning);
+        assert_eq!(state.channels[0].bus, BusKind::Monitor);
+        assert_eq!(state.status_text, "OBS detected: loop warning");
+
+        // An event for a session that is not listed is ignored safely.
+        let unknown = SessionEvent::ObsLoopWarning {
+            id: SessionId::from_guid_str("missing"),
+        };
+        assert!(state.apply_session_event(&unknown));
         let _ = std::fs::remove_dir_all(&root);
     }
 

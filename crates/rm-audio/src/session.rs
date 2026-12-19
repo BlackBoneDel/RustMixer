@@ -175,6 +175,23 @@ pub fn appeared_event(descriptor: &SessionDescriptor) -> SessionEvent {
     }
 }
 
+/// Builds every event that the appearance of `descriptor` must publish: the
+/// [`SessionEvent::Appeared`] event, followed by
+/// [`SessionEvent::ObsLoopWarning`] when the executable is OBS (§0.10).
+///
+/// The COM/MTA thread sends these in order so the UI can show the `! LOOP`
+/// badge and keep OBS off the Stream Bus.
+#[must_use]
+pub fn appeared_events(descriptor: &SessionDescriptor) -> Vec<SessionEvent> {
+    let mut events = vec![appeared_event(descriptor)];
+    if is_obs_executable(&descriptor.exe_path) {
+        events.push(SessionEvent::ObsLoopWarning {
+            id: descriptor.id,
+        });
+    }
+    events
+}
+
 /// Returns `true` when the executable is OBS, which must be kept off the
 /// Stream Bus to avoid a capture loop (§0.10). Matching is case-insensitive on
 /// the file name `obs64.exe`.
@@ -335,7 +352,8 @@ mod windows_impl {
     //! §0.5). The module never touches Slint and never blocks in a callback.
 
     use super::{
-        appeared_event, is_obs_executable, try_send_event, SessionDescriptor, SessionRegistry,
+        appeared_event, appeared_events, is_obs_executable, try_send_event, SessionDescriptor,
+        SessionRegistry,
     };
         use crate::types::{BusKind, SessionEvent, SessionGuid, SessionId};
     use crossbeam_channel::Sender;
@@ -375,7 +393,9 @@ mod windows_impl {
         fn OnSessionCreated(&self, newsession: Ref<'_, IAudioSessionControl>) -> WinResult<()> {
             if let Some(descriptor) = describe_session(&newsession) {
                 self.registry.insert(&descriptor, BusKind::Monitor);
-                let _ = try_send_event(&self.events, appeared_event(&descriptor));
+                for event in appeared_events(&descriptor) {
+                    let _ = try_send_event(&self.events, event);
+                }
             }
             // Never propagate an error into Windows: a failed notification must
             // not tear down the COM session manager.
@@ -538,7 +558,9 @@ mod windows_impl {
                 let already_known = self.registry.get(descriptor.id).is_some();
                 if !already_known {
                     self.registry.insert(&descriptor, BusKind::Monitor);
-                    let _ = try_send_event(&self.events, appeared_event(&descriptor));
+                    for event in appeared_events(&descriptor) {
+                        let _ = try_send_event(&self.events, event);
+                    }
                 }
             }
         }
@@ -573,7 +595,9 @@ mod windows_impl {
             for descriptor in &live {
                 if self.registry.get(descriptor.id).is_none() {
                     self.registry.insert(descriptor, BusKind::Monitor);
-                    let _ = try_send_event(&self.events, appeared_event(descriptor));
+                    for event in appeared_events(descriptor) {
+                        let _ = try_send_event(&self.events, event);
+                    }
                 }
             }
 
@@ -694,8 +718,8 @@ mod windows_impl {
 )]
 mod tests {
     use super::{
-        appeared_event, is_obs_executable, try_send_event, SessionDescriptor, SessionRegistry,
-        SESSION_EVENT_CHANNEL_CAPACITY,
+        appeared_event, appeared_events, is_obs_executable, try_send_event, SessionDescriptor,
+        SessionRegistry, SESSION_EVENT_CHANNEL_CAPACITY,
     };
     use crate::types::{BusKind, SessionEvent, SessionId};
     use crossbeam_channel::bounded;
@@ -797,6 +821,25 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn appeared_events_publishes_an_obs_loop_warning_for_obs() {
+        let obs = SessionDescriptor::from_com(
+            "{obs}",
+            7,
+            "OBS Studio",
+            r"C:\Program Files\obs-studio\bin\64bit\obs64.exe",
+        );
+        let events = appeared_events(&obs);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0], SessionEvent::Appeared { id, .. } if id == obs.id));
+        assert!(matches!(events[1], SessionEvent::ObsLoopWarning { id } if id == obs.id));
+
+        let discord = SessionDescriptor::from_com("{d}", 8, "Discord", r"C:\Discord.exe");
+        let plain = appeared_events(&discord);
+        assert_eq!(plain.len(), 1);
+        assert!(matches!(plain[0], SessionEvent::Appeared { .. }));
     }
 
     #[test]

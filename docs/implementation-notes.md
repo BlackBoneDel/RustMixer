@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1018 tests unitarios en 18 ejecuciones**
-   (rm-dsp 63, rm-audio 116, rm-audio con `clap-plugins` 131, rm-config 33,
+   `atomic_float`). Cobertura actual: **1058 tests unitarios en 18 ejecuciones**
+   (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **298/298 mutantes muertos** en `mutate.py`, en ocho oleadas: constantes de spec, clamps, signos,
+   **306/306 mutantes muertos** en `mutate.py`, en ocho oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -337,6 +337,24 @@ Todas están justificadas y son reversibles en una línea:
     controlador, la construcción (incluido `DspError::ResamplerInit` con bloque
     de 0 frames), el paso de señal, la deriva y el cableado del motor.
 
+28. **Auto-configuración de sesiones conocidas y badge OBS (§0.6, §0.10):**
+    al llegar `SessionEvent::Appeared`, `AppState::apply_session_event` busca
+    ahora el perfil guardado por `SessionInstanceIdentifier` (clave
+    `SessionGuid`): si existe, el canal nace con el perfil aplicado
+    (`pending = false`, fader/mute/bus/nombre propio, cadena DSP en
+    `dsp_configs`), y si no existe se crea el perfil por defecto y el canal
+    queda en `pending = true`, tal como fija §0.6. Un canal OBS (`obs64.exe`,
+    detección insensible a mayúsculas por nombre de archivo) se marca
+    `loop_warning = true` y **nunca** se enruta al Stream Bus (§0.10): si un
+    perfil antiguo guardaba el bus Stream, se fuerza a Monitor.
+    `SessionEvent::ObsLoopWarning` ya se emite: `session::appeared_events`
+    devuelve `Appeared` seguido de `ObsLoopWarning` para OBS y lo usan el sink
+    COM (`OnSessionCreated`), `observe`, `reconcile` y el bloqueo de
+    `OnSessionCreated`; el evento además fija el badge y limpia el bus Stream en
+    la UI. `audio_bridge::pending_channel_from_event` marca también el OBS por
+    `exe_path`. 8 tests nuevos (`rm-ui` 3, `audio_bridge` 1, `rm-audio` 1 y
+    ajustes) y 8 mutantes nuevos.
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -403,14 +421,15 @@ mutantes muertos y notas actualizadas:
 | M4 | `3871fd9` | Chat de Twitch (`rm-chat`, `ChatBridge`, `chat_bar.slint`, IPC `set_chat_channel`, hilo Tokio #7 aislado) | 15 ejecuciones / 738 tests | 227/227 |
 | M5 | `b8e2a0d` | Host de plugins (`rm-audio::plugins`, efectos nativos, buzón por canal, `PluginManager`, IPC `set_channel_plugin`, `plugin_bar.slint` + badge `fx`/bypass) | 18 ejecuciones / 994 tests | 287/287 |
 | M6 | `aec28ae` | Cierre: README, notas, fila IPC actualizada y resumen de hitos (sin cambios de código) | 18 ejecuciones / 994 tests | 287/287 |
-| M7 | este commit | Corrección de deriva Monitor↔Stream (`rm-audio::drift` sobre `rubato` 0.16.2 real, §0.5 hilo #4, §1), cableado en `StreamBusThread`/`AudioEngine::start`, `rubato` vendorizado en el harness en lugar del stub | 18 ejecuciones / 1018 tests | 298/298 |
+| M7 | `f3b569a` | Corrección de deriva Monitor↔Stream (`rm-audio::drift` sobre `rubato` 0.16.2 real, §0.5 hilo #4, §1), cableado en `StreamBusThread`/`AudioEngine::start`, `rubato` vendorizado en el harness en lugar del stub | 18 ejecuciones / 1018 tests | 298/298 |
+| M8 | este commit | Auto-configuración de sesiones conocidas por GUID y emisión de `ObsLoopWarning` (§0.6, §0.10) | 18 ejecuciones / 1058 tests | 306/306 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1018 tests, todas
-  verdes** (rm-dsp 63, rm-audio 116, rm-audio+`clap-plugins` 131, rm-config 33,
-  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 53/61/57/68/53/62/68/76/56/64).
-- `python3 tools/linux-verify/mutate.py` → **298/298 mutantes muertos**, sin
+- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1058 tests, todas
+  verdes** (rm-dsp 63, rm-audio 117, rm-audio+`clap-plugins` 132, rm-config 33,
+  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 56/64/60/71/56/65/71/79/59/67).
+- `python3 tools/linux-verify/mutate.py` → **306/306 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son
