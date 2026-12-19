@@ -69,6 +69,7 @@ mod chat;
 mod config_bridge;
 mod dsp_editor;
 mod hotkeys;
+mod i18n;
 #[cfg(feature = "soundboard")]
 mod soundboard;
 

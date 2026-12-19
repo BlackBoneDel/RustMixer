@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1146 tests unitarios en 18 ejecuciones**
+   `atomic_float`). Cobertura actual: **1206 tests unitarios en 18 ejecuciones**
    (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **322/322 mutantes muertos** en `mutate.py`, en once oleadas: constantes de spec, clamps, signos,
+   **331/331 mutantes muertos** en `mutate.py`, en doce oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -404,6 +404,26 @@ Todas están justificadas y son reversibles en una línea:
     para que Slint y los tests coincidan. 1 test nuevo con todas las
     conversiones y 6 mutantes nuevos (m317–m322).
 
+32. **i18n operativo (§0.6, §6.4, §11.4):** `rm-ui/src/i18n.rs` embebe
+    `ui/i18n/en.toml` y `ui/i18n/es.toml` con `include_str!` (sin dependencia
+    de archivos en tiempo de ejecución), los parsea una vez
+    (`OnceLock<Catalogs>`) con `toml::Table` y aplana `seccion.clave`; las
+    claves no traducidas caen al catálogo inglés y, si tampoco existen, al
+    valor por defecto del llamador (`translate_or`), nunca a cadena vacía.
+    `AppState::language()` delega en `config_bridge::effective_language`;
+    `AppState::ui_labels()` produce un `UiLabels` (títulos de MasterBus,
+    texto de "stream no disponible", botón de mute "M"/"S", badge
+    "pending"/"pendiente" y "! LOOP"/"! BUCLE") y `publish_labels` lo publica
+    en la ventana (`monitor-bus-title`, `stream-bus-title`,
+    `stream-unavailable-text`, `channel-*-text`); `channel_model()` traduce el
+    nombre de reserva "Unknown" (solo ese literal; los nombres reales nunca se
+    tocan) y el estado inicial `status_text` se toma de `app.status-ready`
+    ("ready"/"listo"); los placeholders de dispositivo salen de
+    `bus.monitor-placeholder`/`bus.stream-placeholder`. `main.slint`,
+    `channel_strip.slint` y `master_bus.slint` consumen esas propiedades en
+    lugar de literales. 5 tests nuevos en `i18n` + 1 en `app` y 9 mutantes
+    nuevos (m323–m331).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -474,14 +494,15 @@ mutantes muertos y notas actualizadas:
 | M8 | `6622e4e` | Auto-configuración de sesiones conocidas por GUID y emisión de `ObsLoopWarning` (§0.6, §0.10) | 18 ejecuciones / 1058 tests | 306/306 |
 | M9 | `a0a054c` | Timer de hotkeys arrancado antes de `ui.run()` y acción de hotkey extraída a `app::apply_hotkey_action` (§10 Step 9) | 18 ejecuciones / 1068 tests | 309/309 |
 | M10 | `3f67d19` | Arranque con Windows (§0.11: valor `Run` = `"…\rustmixer.exe" --minimized` en `rm-audio::autostart`) y opciones de línea de comandos (`--minimized`, `--enable-autostart`, `--disable-autostart`) en `rm-ui::cli` | 18 ejecuciones / 1136 tests | 316/316 |
-| M11 | este commit | VU meters en dBFS (§0.6): `linear_to_dbfs`/`dbfs_to_fraction`/`dbfs_text`, modelo de canales y másters en dBFS, `vu_meter.slint` sobre dBFS con zona -1/-3 dBFS | 18 ejecuciones / 1146 tests | 322/322 |
+| M11 | `3b7bd3c` | VU meters en dBFS (§0.6): `linear_to_dbfs`/`dbfs_to_fraction`/`dbfs_text`, modelo de canales y másters en dBFS, `vu_meter.slint` sobre dBFS con zona -1/-3 dBFS | 18 ejecuciones / 1146 tests | 322/322 |
+| M12 | este commit | i18n real (§0.6, §6.4, §11.4): `rm-ui::i18n` carga `ui/i18n/{en,es}.toml` embebidos, `AppState::ui_labels`/`publish_labels` traducen títulos de bus, placeholders, mute y badges | 18 ejecuciones / 1206 tests | 331/331 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1146 tests, todas
+- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1206 tests, todas
   verdes** (rm-dsp 63, rm-audio 121, rm-audio+`clap-plugins` 136, rm-config 33,
-  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 64/72/68/79/64/73/79/87/67/75).
-- `python3 tools/linux-verify/mutate.py` → **322/322 mutantes muertos**, sin
+  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 70/78/74/85/70/79/85/93/73/81).
+- `python3 tools/linux-verify/mutate.py` → **331/331 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son

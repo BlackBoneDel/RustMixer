@@ -17,6 +17,11 @@ export component ChannelStrip inherits Rectangle {
     in property <bool> loop-warning: false;
     in property <bool> has-error: false;
     in property <string> bus: "Monitor";
+    // Translated badge/label strings published by Rust (`rm-ui::i18n`).
+    in property <string> pending-text: "pending";
+    in property <string> loop-text: "! LOOP";
+    in property <string> mute-text: "M";
+    in property <string> muted-text-label: "Muted";
     // Product 3 exclusive mode: true while this channel owns the output.
     in property <bool> exclusive: false;
     // Product 3 plugin slot: selected plugin id (empty = none) and bypass.
@@ -267,7 +272,7 @@ export component ChannelStrip inherits Rectangle {
         Text {
             width: parent.width;
             height: parent.height;
-            text: root.muted ? "Muted" : "M";
+            text: root.muted ? root.muted-text-label : root.mute-text;
             color: root.text;
             font-size: 12px;
             horizontal-alignment: center;
@@ -285,7 +290,7 @@ export component ChannelStrip inherits Rectangle {
         y: 226px;
         width: parent.width - 16px;
         height: 16px;
-        text: "! LOOP";
+        text: root.loop-text;
         color: root.error;
         font-size: 11px;
         horizontal-alignment: center;
@@ -296,7 +301,7 @@ export component ChannelStrip inherits Rectangle {
         y: 226px;
         width: parent.width - 16px;
         height: 16px;
-        text: "pending";
+        text: root.pending-text;
         color: root.muted-text;
         font-size: 11px;
         horizontal-alignment: center;

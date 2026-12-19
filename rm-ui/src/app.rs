@@ -95,6 +95,27 @@ impl ChannelViewModel {
     }
 }
 
+/// Translated window labels for the active profile language (§0.6, §6.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiLabels {
+    /// Title of the Monitor Bus panel (`bus.monitor`).
+    pub monitor_bus: String,
+    /// Title of the Stream Bus panel (`bus.stream`).
+    pub stream_bus: String,
+    /// Replaces the device label when process loopback is unavailable.
+    pub stream_unavailable: String,
+    /// Short mute button label when unmuted (`channel.mute`).
+    pub mute: String,
+    /// Mute button label when muted (`channel.muted`).
+    pub muted: String,
+    /// Badge shown while a channel is pending (`channel.pending`).
+    pub pending: String,
+    /// Badge shown for the OBS loop warning (`channel.loop-warning`).
+    pub loop_warning: String,
+    /// Fallback name for a channel with no display name (`channel.unknown`).
+    pub unknown: String,
+}
+
 /// Engine-side setter that receives a committed DSP configuration for one
 /// session (`AudioEngine::set_channel_dsp_config`).
 ///
@@ -303,6 +324,11 @@ impl AppState {
             .map(|channel| ChannelViewModel::from_profile(channel, "Unknown"))
             .collect();
         let dsp_configs = dsp_map_from_profile(&profile);
+        let status_text = crate::i18n::translate_or(
+            crate::config_bridge::effective_language(&profile),
+            "app.status-ready",
+            "ready",
+        );
 
         Ok(Self {
             paths,
@@ -317,7 +343,7 @@ impl AppState {
             profile,
             channels,
             stream_bus_enabled,
-            status_text: "ready".to_owned(),
+            status_text,
             shared_master_monitor_vol: None,
             shared_master_monitor_muted: None,
             shared_master_stream_vol: None,
@@ -498,24 +524,64 @@ impl AppState {
     /// Returns the display label of the Monitor Bus device.
     #[must_use]
     pub fn monitor_device_label(&self) -> String {
-        self.profile
-            .monitor_device_id
-            .clone()
-            .unwrap_or_else(|| "(system default)".to_owned())
+        self.profile.monitor_device_id.clone().unwrap_or_else(|| {
+            crate::i18n::translate_or(
+                self.language(),
+                "bus.monitor-placeholder",
+                "(system default)",
+            )
+        })
     }
 
     /// Returns the display label of the Stream Bus device.
     #[must_use]
     pub fn stream_device_label(&self) -> String {
-        self.profile
-            .stream_device_id
-            .clone()
-            .unwrap_or_else(|| "(not configured)".to_owned())
+        self.profile.stream_device_id.clone().unwrap_or_else(|| {
+            crate::i18n::translate_or(
+                self.language(),
+                "bus.stream-placeholder",
+                "(not configured)",
+            )
+        })
+    }
+
+    /// Effective BCP-47 language tag of the active profile (`"en"` / `"es"`).
+    #[must_use]
+    pub fn language(&self) -> &'static str {
+        crate::config_bridge::effective_language(&self.profile)
+    }
+
+    /// Translates `key` for the active profile language, falling back to
+    /// `fallback` when the catalog does not define it.
+    #[must_use]
+    pub fn translate(&self, key: &str, fallback: &str) -> String {
+        crate::i18n::translate_or(self.language(), key, fallback)
+    }
+
+    /// Window labels translated for the active profile language.
+    #[must_use]
+    pub fn ui_labels(&self) -> UiLabels {
+        let language = self.language();
+        let tr = |key: &str, fallback: &str| crate::i18n::translate_or(language, key, fallback);
+        UiLabels {
+            monitor_bus: tr("bus.monitor", "Monitor Bus"),
+            stream_bus: tr("bus.stream", "Stream Bus"),
+            stream_unavailable: tr(
+                "bus.stream-unavailable",
+                "Stream: unavailable on this Windows build",
+            ),
+            mute: tr("channel.mute", "M"),
+            muted: tr("channel.muted", "Muted"),
+            pending: tr("channel.pending", "pending"),
+            loop_warning: tr("channel.loop-warning", "! LOOP"),
+            unknown: tr("channel.unknown", "Unknown"),
+        }
     }
 
     /// Converts the channel list into the Slint model.
     #[must_use]
     pub fn channel_model(&self) -> Vec<ChannelModel> {
+        let labels = self.ui_labels();
         self.channels
             .iter()
             .map(|channel| ChannelModel {
@@ -532,6 +598,12 @@ impl AppState {
                 exclusive: channel.exclusive,
                 plugin_id: channel.plugin_id.as_str().into(),
                 plugin_bypassed: channel.plugin_bypassed,
+            })
+            .map(|mut model| {
+                if model.name.as_str() == "Unknown" {
+                    model.name = labels.unknown.as_str().into();
+                }
+                model
             })
             .collect()
     }
@@ -1345,10 +1417,23 @@ impl AppState {
                 self.channel_model(),
             )));
         }
+        self.publish_labels(ui);
         ui.set_exclusive_active(self.exclusive_active());
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
         ui.set_plugin_enabled(self.plugin_feature_enabled());
         ui.set_plugin_status(self.plugin_status_label().as_str().into());
+    }
+
+    /// Publishes the translated labels of the active language (§6.4).
+    pub fn publish_labels(&self, ui: &MainWindow) {
+        let labels = self.ui_labels();
+        ui.set_monitor_bus_title(labels.monitor_bus.as_str().into());
+        ui.set_stream_bus_title(labels.stream_bus.as_str().into());
+        ui.set_stream_unavailable_text(labels.stream_unavailable.as_str().into());
+        ui.set_channel_mute_text(labels.mute.as_str().into());
+        ui.set_channel_muted_text(labels.muted.as_str().into());
+        ui.set_channel_pending_text(labels.pending.as_str().into());
+        ui.set_channel_loop_text(labels.loop_warning.as_str().into());
     }
 
     /// Copies the whole view state into the Slint window properties.
@@ -1372,6 +1457,7 @@ impl AppState {
         ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
             self.channel_model(),
         )));
+        self.publish_labels(ui);
         ui.set_exclusive_active(self.exclusive_active());
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
         ui.set_plugin_enabled(self.plugin_feature_enabled());
@@ -2780,6 +2866,91 @@ mod tests {
         assert_eq!(ui.get_master_monitor_peak_l(), f32::NEG_INFINITY);
         assert_eq!(ui.get_master_monitor_peak_text().as_str(), "-inf dB");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn window_labels_follow_the_profile_language() {
+        use super::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
+        use crate::ui::MainWindow;
+        use rm_config::types::{ChannelProfile, RustMixerPaths, SessionGuid};
+
+        // A saved Spanish profile loads with the Spanish startup status.
+        let root_saved = temp_root("i18n-saved");
+        let saved_paths = RustMixerPaths::under(&root_saved);
+        let spanish = rm_config::AppProfile {
+            ui_language: "es".to_owned(),
+            ..rm_config::AppProfile::default()
+        };
+        rm_config::save_profile(&saved_paths, &spanish).expect("save spanish profile");
+        let loaded = AppState::new(RustMixerPaths::under(&root_saved), DEFAULT_PROFILE_NAME, true)
+            .expect("load spanish profile");
+        assert_eq!(loaded.language(), "es");
+        assert_eq!(loaded.status_text, "listo");
+        let _ = std::fs::remove_dir_all(&root_saved);
+
+        // English profile (the default): labels stay in English.
+        let root_en = temp_root("i18n-en");
+        let state_en =
+            AppState::new(RustMixerPaths::under(&root_en), DEFAULT_PROFILE_NAME, true).expect("en");
+        assert_eq!(state_en.language(), "en");
+        assert_eq!(state_en.status_text, "ready");
+        let ui_en = MainWindow::new().expect("window");
+        state_en.sync_to_window(&ui_en);
+        assert_eq!(ui_en.get_monitor_bus_title().as_str(), "Monitor Bus");
+        assert_eq!(ui_en.get_stream_bus_title().as_str(), "Stream Bus");
+        assert_eq!(ui_en.get_channel_pending_text().as_str(), "pending");
+        assert_eq!(ui_en.get_channel_loop_text().as_str(), "! LOOP");
+        assert_eq!(ui_en.get_channel_mute_text().as_str(), "M");
+        assert_eq!(ui_en.get_channel_muted_text().as_str(), "Muted");
+        assert_eq!(
+            ui_en.get_stream_unavailable_text().as_str(),
+            "Stream: unavailable on this Windows build"
+        );
+        assert_eq!(state_en.monitor_device_label(), "(system default)");
+        assert_eq!(state_en.stream_device_label(), "(not configured)");
+        let _ = std::fs::remove_dir_all(&root_en);
+
+        // Spanish profile: every label is loaded from ui/i18n/es.toml.
+        let root_es = temp_root("i18n-es");
+        let mut state_es =
+            AppState::new(RustMixerPaths::under(&root_es), DEFAULT_PROFILE_NAME, true)
+                .expect("es");
+        state_es.profile.ui_language = "es".to_owned();
+        state_es.status_text = state_es.translate("app.status-ready", "ready");
+        assert_eq!(state_es.language(), "es");
+        assert_eq!(state_es.status_text, "listo");
+        assert_eq!(state_es.monitor_device_label(), "(dispositivo predeterminado)");
+        assert_eq!(state_es.stream_device_label(), "(sin configurar)");
+        let labels = state_es.ui_labels();
+        assert_eq!(labels.monitor_bus, "Bus Monitor");
+        assert_eq!(labels.stream_bus, "Bus Stream");
+        assert_eq!(labels.pending, "pendiente");
+        assert_eq!(labels.loop_warning, "! BUCLE");
+        assert_eq!(labels.mute, "S");
+        assert_eq!(labels.muted, "Silenciado");
+        assert_eq!(labels.unknown, "Desconocido");
+
+        // A channel with the "Unknown" fallback name shows the translated text.
+        let profile = ChannelProfile::for_session(SessionGuid("g-unk".to_owned()));
+        state_es.channels.push(ChannelViewModel::from_profile(&profile, "Unknown"));
+        let ui_es = MainWindow::new().expect("window");
+        state_es.sync_to_window(&ui_es);
+        assert_eq!(ui_es.get_monitor_bus_title().as_str(), "Bus Monitor");
+        assert_eq!(ui_es.get_stream_bus_title().as_str(), "Bus Stream");
+        assert_eq!(ui_es.get_channel_pending_text().as_str(), "pendiente");
+        assert_eq!(ui_es.get_channel_loop_text().as_str(), "! BUCLE");
+        assert_eq!(ui_es.get_channel_mute_text().as_str(), "S");
+        assert_eq!(ui_es.get_channel_muted_text().as_str(), "Silenciado");
+        assert_eq!(
+            ui_es.get_stream_unavailable_text().as_str(),
+            "Stream: no disponible en esta versión de Windows"
+        );
+        assert_eq!(ui_es.get_channels()[0].name.as_str(), "Desconocido");
+        // A real display name is never rewritten by the translation layer.
+        state_es.channels[0].name = "Spotify".to_owned();
+        state_es.refresh_meters(&ui_es, true);
+        assert_eq!(ui_es.get_channels()[0].name.as_str(), "Spotify");
+        let _ = std::fs::remove_dir_all(&root_es);
     }
 
     #[test]

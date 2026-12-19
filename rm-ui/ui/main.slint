@@ -24,6 +24,14 @@ export component MainWindow inherits Window {
     in property <string> monitor-device: "(system default)";
     in property <string> stream-device: "(not configured)";
     in property <string> status-text: "ready";
+    // Translated labels published by Rust (`rm-ui::i18n`, §6.4).
+    in property <string> monitor-bus-title: "Monitor Bus";
+    in property <string> stream-bus-title: "Stream Bus";
+    in property <string> stream-unavailable-text: "Stream: unavailable on this Windows build";
+    in property <string> channel-mute-text: "M";
+    in property <string> channel-muted-text: "Muted";
+    in property <string> channel-pending-text: "pending";
+    in property <string> channel-loop-text: "! LOOP";
     in property <bool> stream-bus-enabled: false;
 
     in-out property <float> master-monitor-volume: 1.0;
@@ -120,7 +128,7 @@ export component MainWindow inherits Window {
             Text {
                 text: root.stream-bus-enabled
                     ? ("Stream: " + root.stream-device)
-                    : "Stream: unavailable on this Windows build";
+                    : root.stream-unavailable-text;
                 color: ThemeDark.text-muted;
                 vertical-alignment: center;
                 overflow: elide;
@@ -147,6 +155,10 @@ export component MainWindow inherits Window {
                 exclusive: channel.exclusive;
                 plugin-id: channel.plugin-id;
                 plugin-bypassed: channel.plugin-bypassed;
+                pending-text: root.channel-pending-text;
+                loop-text: root.channel-loop-text;
+                mute-text: root.channel-mute-text;
+                muted-text-label: root.channel-muted-text;
                 surface: ThemeDark.surface;
                 text: ThemeDark.text;
                 muted-text: ThemeDark.text-muted;
@@ -192,7 +204,7 @@ export component MainWindow inherits Window {
             spacing: 8px;
 
             MasterBus {
-                title: "Monitor Bus";
+                title: root.monitor-bus-title;
                 volume-text: root.master-monitor-volume-text;
                 bus-enabled: true;
                 volume: root.master-monitor-volume;
@@ -209,7 +221,7 @@ export component MainWindow inherits Window {
             }
 
             MasterBus {
-                title: "Stream Bus";
+                title: root.stream-bus-title;
                 volume-text: root.master-stream-volume-text;
                 bus-enabled: root.stream-bus-enabled;
                 volume: root.master-stream-volume;

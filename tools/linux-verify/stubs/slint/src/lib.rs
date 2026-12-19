@@ -226,6 +226,13 @@ struct MainWindowProps {
     stream_device: SharedString,
     stream_bus_enabled: bool,
     status_text: SharedString,
+    monitor_bus_title: SharedString,
+    stream_bus_title: SharedString,
+    stream_unavailable_text: SharedString,
+    channel_mute_text: SharedString,
+    channel_muted_text: SharedString,
+    channel_pending_text: SharedString,
+    channel_loop_text: SharedString,
     master_monitor_volume: f32,
     master_monitor_muted: bool,
     master_stream_volume: f32,
@@ -369,6 +376,55 @@ impl MainWindow {
     }
     pub fn set_stream_bus_enabled(&self, value: bool) {
         self.data.props.borrow_mut().stream_bus_enabled = value;
+    }
+    pub fn set_monitor_bus_title(&self, value: SharedString) {
+        self.data.props.borrow_mut().monitor_bus_title = value;
+    }
+    pub fn set_stream_bus_title(&self, value: SharedString) {
+        self.data.props.borrow_mut().stream_bus_title = value;
+    }
+    pub fn set_stream_unavailable_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().stream_unavailable_text = value;
+    }
+    pub fn set_channel_mute_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().channel_mute_text = value;
+    }
+    pub fn set_channel_muted_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().channel_muted_text = value;
+    }
+    pub fn set_channel_pending_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().channel_pending_text = value;
+    }
+    pub fn set_channel_loop_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().channel_loop_text = value;
+    }
+    #[must_use]
+    pub fn get_monitor_bus_title(&self) -> SharedString {
+        self.data.props.borrow().monitor_bus_title.clone()
+    }
+    #[must_use]
+    pub fn get_stream_bus_title(&self) -> SharedString {
+        self.data.props.borrow().stream_bus_title.clone()
+    }
+    #[must_use]
+    pub fn get_stream_unavailable_text(&self) -> SharedString {
+        self.data.props.borrow().stream_unavailable_text.clone()
+    }
+    #[must_use]
+    pub fn get_channel_mute_text(&self) -> SharedString {
+        self.data.props.borrow().channel_mute_text.clone()
+    }
+    #[must_use]
+    pub fn get_channel_muted_text(&self) -> SharedString {
+        self.data.props.borrow().channel_muted_text.clone()
+    }
+    #[must_use]
+    pub fn get_channel_pending_text(&self) -> SharedString {
+        self.data.props.borrow().channel_pending_text.clone()
+    }
+    #[must_use]
+    pub fn get_channel_loop_text(&self) -> SharedString {
+        self.data.props.borrow().channel_loop_text.clone()
     }
     pub fn set_status_text(&self, value: SharedString) {
         self.data.props.borrow_mut().status_text = value;
