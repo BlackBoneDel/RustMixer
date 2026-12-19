@@ -414,9 +414,10 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
-    ui.run().context("running the Slint event loop")?;
     // Hotkey polling happens on the UI thread; `global-hotkey` requires the
-    // Win32 message loop that Slint already runs here.
+    // Win32 message loop that Slint already runs here. The timer is started
+    // before `ui.run()`: starting it after blocks in `ui.run()` until the
+    // event loop exits, so no hotkey would ever be polled (§10 Step 9).
     let hotkey_timer = slint::Timer::default();
     if let Some(manager) = hotkey_manager {
         let state = Arc::clone(&state);
@@ -432,39 +433,12 @@ fn main() -> anyhow::Result<()> {
                     return;
                 };
                 let mut state = state.lock();
-                match action {
-                    hotkeys::HotkeyAction::ToggleMonitorMute => {
-                        if state.toggle_master_mute("Monitor") {
-                            ui.set_master_monitor_muted(state.master_monitor_muted);
-                        }
-                    }
-                    hotkeys::HotkeyAction::ToggleStreamMute => {
-                        if state.toggle_master_mute("Stream") {
-                            ui.set_master_stream_muted(state.master_stream_muted);
-                        }
-                    }
-                    hotkeys::HotkeyAction::VolumeUpMonitor => {
-                        let next = (state.master_monitor_vol + hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
-                        if state.set_master_volume("Monitor", next) {
-                            ui.set_master_monitor_volume(state.master_monitor_vol);
-                            ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
-                        }
-                    }
-                    hotkeys::HotkeyAction::VolumeDownMonitor => {
-                        let next = (state.master_monitor_vol - hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
-                        if state.set_master_volume("Monitor", next) {
-                            ui.set_master_monitor_volume(state.master_monitor_vol);
-                            ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
-                        }
-                    }
-                    hotkeys::HotkeyAction::ToggleMiniMode => {
-                        state.status_text = "mini mode toggled".to_owned();
-                        ui.set_status_text(state.status_text.as_str().into());
-                    }
-                }
+                app::apply_hotkey_action(&mut state, &ui, action);
             },
         );
     }
+
+    ui.run().context("running the Slint event loop")?;
 
 
     // Clean close (§0.9): keep the volumes as they are and persist the profile.

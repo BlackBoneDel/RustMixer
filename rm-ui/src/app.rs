@@ -1558,6 +1558,62 @@ pub fn bus_label(bus: BusKind) -> &'static str {
     }
 }
 
+/// Applies one global-hotkey action to the state and mirrors the affected
+/// master controls into the window.
+///
+/// Called from the hotkey timer on the UI thread; returns `true` when the
+/// action changed the state (so the caller can republish the window).
+pub fn apply_hotkey_action(
+    state: &mut AppState,
+    ui: &MainWindow,
+    action: crate::hotkeys::HotkeyAction,
+) -> bool {
+    use crate::hotkeys::HotkeyAction;
+    match action {
+        HotkeyAction::ToggleMonitorMute => {
+            if state.toggle_master_mute("Monitor") {
+                ui.set_master_monitor_muted(state.master_monitor_muted);
+                true
+            } else {
+                false
+            }
+        }
+        HotkeyAction::ToggleStreamMute => {
+            if state.toggle_master_mute("Stream") {
+                ui.set_master_stream_muted(state.master_stream_muted);
+                true
+            } else {
+                false
+            }
+        }
+        HotkeyAction::VolumeUpMonitor => {
+            let next = (state.master_monitor_vol + crate::hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
+            if state.set_master_volume("Monitor", next) {
+                ui.set_master_monitor_volume(state.master_monitor_vol);
+                ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
+                true
+            } else {
+                false
+            }
+        }
+        HotkeyAction::VolumeDownMonitor => {
+            let next = (state.master_monitor_vol - crate::hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
+            if state.set_master_volume("Monitor", next) {
+                ui.set_master_monitor_volume(state.master_monitor_vol);
+                ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
+                true
+            } else {
+                false
+            }
+        }
+        HotkeyAction::ToggleMiniMode => {
+            state.status_text = "mini mode toggled".to_owned();
+            ui.set_status_text(state.status_text.as_str().into());
+            true
+        }
+    }
+}
+
 /// Wires every Slint callback of `ui` to the shared [`AppState`].
 ///
 /// All callbacks are synchronous and lock a `parking_lot::Mutex` (no poisoning,
@@ -2532,6 +2588,51 @@ mod tests {
             .filter_map(Result::ok)
             .count();
         assert_eq!(backups, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hotkey_actions_update_the_master_state_and_mirror_it_to_the_window() {
+        use super::{apply_hotkey_action, AppState, DEFAULT_PROFILE_NAME};
+        use crate::hotkeys::{HotkeyAction, HOTKEY_VOLUME_STEP};
+        use crate::ui::MainWindow;
+        use rm_config::types::RustMixerPaths;
+
+        let root = temp_root("hotkey-actions");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let ui = MainWindow::new().expect("window");
+        state.sync_to_window(&ui);
+
+        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMonitorMute));
+        assert!(state.master_monitor_muted);
+        assert!(ui.get_master_monitor_muted());
+        assert!(!state.master_stream_muted);
+        assert!(!ui.get_master_stream_muted());
+
+        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleStreamMute));
+        assert!(state.master_stream_muted);
+        assert!(ui.get_master_stream_muted());
+        assert!(state.master_monitor_muted);
+
+        // Volume step: 1.0 -> 0.95 and back up to 1.0, clamped at the ceiling.
+        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::VolumeDownMonitor));
+        assert!((state.master_monitor_vol - (1.0 - HOTKEY_VOLUME_STEP)).abs() < 1e-6);
+        assert!((ui.get_master_monitor_volume() - (1.0 - HOTKEY_VOLUME_STEP)).abs() < 1e-6);
+        assert_eq!(ui.get_master_monitor_volume_text().as_str(), "95%");
+        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::VolumeDownMonitor));
+        assert_eq!(ui.get_master_monitor_volume_text().as_str(), "90%");
+        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::VolumeUpMonitor));
+        assert_eq!(ui.get_master_monitor_volume_text().as_str(), "95%");
+        for _ in 0..5 {
+            apply_hotkey_action(&mut state, &ui, HotkeyAction::VolumeUpMonitor);
+        }
+        assert!((state.master_monitor_vol - 1.0).abs() < 1e-6);
+        assert_eq!(ui.get_master_monitor_volume_text().as_str(), "100%");
+
+        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMiniMode));
+        assert_eq!(state.status_text, "mini mode toggled");
+        assert_eq!(ui.get_status_text().as_str(), "mini mode toggled");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1058 tests unitarios en 18 ejecuciones**
+   `atomic_float`). Cobertura actual: **1068 tests unitarios en 18 ejecuciones**
    (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **306/306 mutantes muertos** en `mutate.py`, en ocho oleadas: constantes de spec, clamps, signos,
+   **309/309 mutantes muertos** en `mutate.py`, en nueve oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -355,6 +355,18 @@ Todas están justificadas y son reversibles en una línea:
     `exe_path`. 8 tests nuevos (`rm-ui` 3, `audio_bridge` 1, `rm-audio` 1 y
     ajustes) y 8 mutantes nuevos.
 
+29. **Timer de hotkeys arrancado antes de `ui.run()` (§10 Step 9):** el
+    `slint::Timer` que hace `poll()` de `global-hotkey` se creaba y arrancaba
+    *después* de `ui.run()`, pero `ui.run()` no retorna hasta que el bucle de
+    eventos termina, así que ningún hotkey se sondeaba durante la vida de la
+    app. Ahora el timer (y el `HotkeyManager`, creado antes como ya estaba) se
+    arrancan antes de `ui.run()`; `ui.run()` sigue siendo la última llamada
+    bloqueante y `drop(hotkey_timer)` ocurre tras él. La lógica de cada
+    `HotkeyAction` se extrajo a `app::apply_hotkey_action(&mut AppState,
+    &MainWindow, HotkeyAction) -> bool` para cubrirla con test sin ventana
+    (`hotkey_actions_update_the_master_state_and_mirror_it_to_the_window`), con
+    3 mutantes nuevos (m307–m309).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -422,14 +434,15 @@ mutantes muertos y notas actualizadas:
 | M5 | `b8e2a0d` | Host de plugins (`rm-audio::plugins`, efectos nativos, buzón por canal, `PluginManager`, IPC `set_channel_plugin`, `plugin_bar.slint` + badge `fx`/bypass) | 18 ejecuciones / 994 tests | 287/287 |
 | M6 | `aec28ae` | Cierre: README, notas, fila IPC actualizada y resumen de hitos (sin cambios de código) | 18 ejecuciones / 994 tests | 287/287 |
 | M7 | `f3b569a` | Corrección de deriva Monitor↔Stream (`rm-audio::drift` sobre `rubato` 0.16.2 real, §0.5 hilo #4, §1), cableado en `StreamBusThread`/`AudioEngine::start`, `rubato` vendorizado en el harness en lugar del stub | 18 ejecuciones / 1018 tests | 298/298 |
-| M8 | este commit | Auto-configuración de sesiones conocidas por GUID y emisión de `ObsLoopWarning` (§0.6, §0.10) | 18 ejecuciones / 1058 tests | 306/306 |
+| M8 | `6622e4e` | Auto-configuración de sesiones conocidas por GUID y emisión de `ObsLoopWarning` (§0.6, §0.10) | 18 ejecuciones / 1058 tests | 306/306 |
+| M9 | este commit | Timer de hotkeys arrancado antes de `ui.run()` y acción de hotkey extraída a `app::apply_hotkey_action` (§10 Step 9) | 18 ejecuciones / 1068 tests | 309/309 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1058 tests, todas
+- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1068 tests, todas
   verdes** (rm-dsp 63, rm-audio 117, rm-audio+`clap-plugins` 132, rm-config 33,
-  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 56/64/60/71/56/65/71/79/59/67).
-- `python3 tools/linux-verify/mutate.py` → **306/306 mutantes muertos**, sin
+  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 58/66/62/73/58/67/73/81/61/69).
+- `python3 tools/linux-verify/mutate.py` → **309/309 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son
