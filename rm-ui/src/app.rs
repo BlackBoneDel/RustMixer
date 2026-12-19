@@ -40,7 +40,9 @@ pub struct ChannelViewModel {
     pub name: String,
     /// Fader volume, linear 0.0..=1.0.
     pub volume: f32,
-    /// Left peak level, linear 0.0..=1.0 (converted to dBFS for display).
+    /// Left peak level, linear 0.0..=1.0 as read from the engine's
+    /// `AtomicF32`; converted to dBFS by [`linear_to_dbfs`] when the Slint
+    /// model is built (§0.6).
     pub peak_l: f32,
     /// Right peak level, linear 0.0..=1.0.
     pub peak_r: f32,
@@ -519,8 +521,8 @@ impl AppState {
             .map(|channel| ChannelModel {
                 name: channel.name.as_str().into(),
                 volume: channel.volume,
-                peak_l: channel.peak_l,
-                peak_r: channel.peak_r,
+                peak_l: linear_to_dbfs(channel.peak_l),
+                peak_r: linear_to_dbfs(channel.peak_r),
                 muted: channel.muted,
                 clipped: channel.clipped,
                 pending: channel.pending,
@@ -1237,6 +1239,18 @@ impl AppState {
         percent_text(self.master_stream_vol)
     }
 
+    /// Returns the dBFS peak read-out of the Monitor Bus master (§0.6).
+    #[must_use]
+    pub fn master_monitor_peak_text(&self) -> String {
+        dbfs_text(linear_to_dbfs(self.master_monitor_peak_l))
+    }
+
+    /// Returns the dBFS peak read-out of the Stream Bus master (§0.6).
+    #[must_use]
+    pub fn master_stream_peak_text(&self) -> String {
+        dbfs_text(linear_to_dbfs(self.master_stream_peak_l))
+    }
+
     /// Moves the channel at `from` to position `to` (drag reorder, §3.3
     /// `ChannelProfile::order`).
     ///
@@ -1318,10 +1332,14 @@ impl AppState {
     /// picks them up (`refresh_channels` republishes the channel model only
     /// when the channel list actually changed).
     pub fn refresh_meters(&self, ui: &MainWindow, refresh_channels: bool) {
-        ui.set_master_monitor_peak_l(self.master_monitor_peak_l);
-        ui.set_master_monitor_peak_r(self.master_monitor_peak_r);
-        ui.set_master_stream_peak_l(self.master_stream_peak_l);
-        ui.set_master_stream_peak_r(self.master_stream_peak_r);
+        // §0.6: the Slint meter properties carry dBFS, not the linear peaks the
+        // engine stores in its `AtomicF32`s.
+        ui.set_master_monitor_peak_l(linear_to_dbfs(self.master_monitor_peak_l));
+        ui.set_master_monitor_peak_r(linear_to_dbfs(self.master_monitor_peak_r));
+        ui.set_master_stream_peak_l(linear_to_dbfs(self.master_stream_peak_l));
+        ui.set_master_stream_peak_r(linear_to_dbfs(self.master_stream_peak_r));
+        ui.set_master_monitor_peak_text(self.master_monitor_peak_text().as_str().into());
+        ui.set_master_stream_peak_text(self.master_stream_peak_text().as_str().into());
         if refresh_channels {
             ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
                 self.channel_model(),
@@ -1345,10 +1363,12 @@ impl AppState {
         ui.set_master_stream_muted(self.master_stream_muted);
         ui.set_master_monitor_volume_text(self.master_monitor_volume_text().as_str().into());
         ui.set_master_stream_volume_text(self.master_stream_volume_text().as_str().into());
-        ui.set_master_monitor_peak_l(self.master_monitor_peak_l);
-        ui.set_master_monitor_peak_r(self.master_monitor_peak_r);
-        ui.set_master_stream_peak_l(self.master_stream_peak_l);
-        ui.set_master_stream_peak_r(self.master_stream_peak_r);
+        ui.set_master_monitor_peak_l(linear_to_dbfs(self.master_monitor_peak_l));
+        ui.set_master_monitor_peak_r(linear_to_dbfs(self.master_monitor_peak_r));
+        ui.set_master_stream_peak_l(linear_to_dbfs(self.master_stream_peak_l));
+        ui.set_master_stream_peak_r(linear_to_dbfs(self.master_stream_peak_r));
+        ui.set_master_monitor_peak_text(self.master_monitor_peak_text().as_str().into());
+        ui.set_master_stream_peak_text(self.master_stream_peak_text().as_str().into());
         ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
             self.channel_model(),
         )));
@@ -1547,6 +1567,56 @@ fn slider_model(
 pub fn percent_text(volume: f32) -> String {
     let clamped = volume.clamp(0.0, 1.0);
     format!("{:.0}%", clamped * 100.0)
+}
+
+/// Floor of the VU meter scale, in dBFS (§0.6). Values at or below it fill
+/// none of the meter bar.
+pub const METER_FLOOR_DBFS: f32 = -60.0;
+
+/// Converts a linear peak (0.0..=1.0 from the engine's `AtomicF32`) to dBFS.
+///
+/// §0.6 fixes the formula `20.0 * log10(val)` and requires `val == 0.0` to
+/// map to -∞ dB (`f32::NEG_INFINITY`). Negative or NaN inputs — impossible
+/// from the engine, but cheap to guard — also return -∞ so the meter never
+/// shows a bogus bar.
+#[must_use]
+pub fn linear_to_dbfs(linear: f32) -> f32 {
+    if linear <= 0.0 || linear.is_nan() {
+        f32::NEG_INFINITY
+    } else {
+        20.0 * linear.log10()
+    }
+}
+
+/// Maps a dBFS value onto the 0.0..=1.0 fill fraction of the VU meter bar.
+///
+/// The bar spans [`METER_FLOOR_DBFS`] (-60 dBFS) to 0 dBFS; values below the
+/// floor (including -∞) fill nothing and values above 0 dBFS fill the bar
+/// completely.
+#[must_use]
+pub fn dbfs_to_fraction(dbfs: f32) -> f32 {
+    if !dbfs.is_finite() {
+        return if dbfs.is_infinite() && dbfs.is_sign_positive() {
+            1.0
+        } else {
+            0.0
+        };
+    }
+    ((dbfs - METER_FLOOR_DBFS) / (0.0 - METER_FLOOR_DBFS)).clamp(0.0, 1.0)
+}
+
+/// Formats a dBFS value as the numeric read-out shown under the meters.
+///
+/// -∞ (a silent bus) renders as `"-inf dB"` instead of a non-finite number.
+#[must_use]
+pub fn dbfs_text(dbfs: f32) -> String {
+    if dbfs.is_finite() {
+        format!("{dbfs:.1} dB")
+    } else if dbfs.is_infinite() && dbfs.is_sign_positive() {
+        "+inf dB".to_owned()
+    } else {
+        "-inf dB".to_owned()
+    }
 }
 
 /// Human-readable bus label for the channel strip badge.
@@ -2644,6 +2714,72 @@ mod tests {
         assert_eq!(percent_text(0.425), "42%");
         assert_eq!(percent_text(2.0), "100%");
         assert_eq!(percent_text(-1.0), "0%");
+    }
+
+    #[test]
+    fn vu_meters_are_published_in_dbfs() {
+        use super::{
+            dbfs_text, dbfs_to_fraction, linear_to_dbfs, AppState, ChannelViewModel,
+            DEFAULT_PROFILE_NAME, METER_FLOOR_DBFS,
+        };
+        use crate::ui::MainWindow;
+        use rm_config::types::{ChannelProfile, RustMixerPaths, SessionGuid};
+
+        // §0.6 formula: 20 * log10(v); 0.0 -> -inf dB.
+        assert_eq!(METER_FLOOR_DBFS, -60.0);
+        assert_eq!(linear_to_dbfs(0.0), f32::NEG_INFINITY);
+        assert_eq!(linear_to_dbfs(-0.5), f32::NEG_INFINITY);
+        assert!(linear_to_dbfs(f32::NAN).is_infinite());
+        assert!(linear_to_dbfs(1.0).abs() < 1e-6);
+        assert!((linear_to_dbfs(0.5) + 6.0206).abs() < 1e-3);
+        assert!((linear_to_dbfs(0.1) + 20.0).abs() < 1e-4);
+        assert!((linear_to_dbfs(0.001) + 60.0).abs() < 1e-3);
+
+        // Fill fraction: floor -60 dBFS -> 0.0, 0 dBFS -> 1.0, silent -> 0.0.
+        assert!((dbfs_to_fraction(-60.0)).abs() < 1e-6);
+        assert!((dbfs_to_fraction(-30.0) - 0.5).abs() < 1e-6);
+        assert!((dbfs_to_fraction(0.0) - 1.0).abs() < 1e-6);
+        assert_eq!(dbfs_to_fraction(f32::NEG_INFINITY), 0.0);
+        assert_eq!(dbfs_to_fraction(-90.0), 0.0);
+        assert_eq!(dbfs_to_fraction(6.0), 1.0);
+
+        // Text read-out handles -inf and finite values.
+        assert_eq!(dbfs_text(f32::NEG_INFINITY), "-inf dB");
+        assert_eq!(dbfs_text(-6.0206), "-6.0 dB");
+        assert_eq!(dbfs_text(0.0), "0.0 dB");
+
+        // Channels: the Slint model carries dBFS, not the linear engine value.
+        let root = temp_root("dbfs");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let profile = ChannelProfile::for_session(SessionGuid("g-db".to_owned()));
+        let mut channel = ChannelViewModel::from_profile(&profile, "Spotify");
+        channel.peak_l = 0.5; // linear half scale = -6.02 dBFS
+        channel.peak_r = 0.0; // silence = -inf dBFS
+        state.channels.push(channel);
+        state.master_monitor_peak_l = 0.25; // linear quarter = -12.04 dBFS
+        state.master_monitor_peak_r = 1.0; // full scale = 0 dBFS
+        state.master_stream_peak_l = 0.0; // silence
+        state.master_stream_peak_r = 0.1; // -20 dBFS
+
+        let ui = MainWindow::new().expect("window");
+        state.sync_to_window(&ui);
+        let channels = ui.get_channels();
+        assert!((channels[0].peak_l + 6.0206).abs() < 1e-3, "{}", channels[0].peak_l);
+        assert_eq!(channels[0].peak_r, f32::NEG_INFINITY);
+        assert!((ui.get_master_monitor_peak_l() + 12.0412).abs() < 1e-3);
+        assert!(ui.get_master_monitor_peak_r().abs() < 1e-6);
+        assert_eq!(ui.get_master_stream_peak_l(), f32::NEG_INFINITY);
+        assert!((ui.get_master_stream_peak_r() + 20.0).abs() < 1e-4);
+        assert_eq!(ui.get_master_monitor_peak_text().as_str(), "-12.0 dB");
+        assert_eq!(ui.get_master_stream_peak_text().as_str(), "-inf dB");
+
+        // The 20 Hz refresh path converts the same way.
+        state.master_monitor_peak_l = 0.0;
+        state.refresh_meters(&ui, false);
+        assert_eq!(ui.get_master_monitor_peak_l(), f32::NEG_INFINITY);
+        assert_eq!(ui.get_master_monitor_peak_text().as_str(), "-inf dB");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

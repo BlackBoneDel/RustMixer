@@ -1,11 +1,15 @@
 #[edition = "1.19"]
-// vu_meter.slint — stereo peak VU meter, driven by linear 0.0..=1.0 values.
-// The engine stores linear peaks in AtomicF32; dBFS conversion
-// (20 * log10(v), v == 0 -> -inf dB) is done by the UI bridge before binding.
+// vu_meter.slint — stereo peak VU meter, driven by dBFS values (§0.6).
+// The engine stores linear peaks in AtomicF32; the dBFS conversion
+// (20 * log10(v), v == 0 -> -inf dB) happens in rm-ui/src/app.rs
+// (`linear_to_dbfs`) before the value reaches this component.
 
 export component VuMeter inherits Rectangle {
-    in property <float> peak-l: 0.0;
-    in property <float> peak-r: 0.0;
+    // Peak levels in dBFS. -inf dB means silence (bar empty).
+    in property <float> peak-l: -1000.0;
+    in property <float> peak-r: -1000.0;
+    // Bottom of the meter scale in dBFS (the bar is empty at or below it).
+    in property <float> floor-dbfs: -60.0;
     in property <bool> clipped: false;
     in property <color> track: #181825;
     in property <color> ok: #a6e3a1;
@@ -18,14 +22,17 @@ export component VuMeter inherits Rectangle {
     background: track;
     border-radius: 3px;
 
-    // Linear level is clamped to 0..1; the bar grows from the bottom.
-    property <length> bar-height-l: root.height * min(root.peak-l, 1.0);
-    property <length> bar-height-r: root.height * min(root.peak-r, 1.0);
+    // The bar spans floor-dbfs..0 dBFS; values below the floor (including
+    // -inf dB) fill nothing and values above 0 dBFS fill the bar completely.
+    property <float> fraction-l: clamp((root.peak-l - root.floor-dbfs) / (0.0 - root.floor-dbfs), 0.0, 1.0);
+    property <float> fraction-r: clamp((root.peak-r - root.floor-dbfs) / (0.0 - root.floor-dbfs), 0.0, 1.0);
+    property <length> bar-height-l: root.height * root.fraction-l;
+    property <length> bar-height-r: root.height * root.fraction-r;
 
-    // Colour zone follows the linear level: >= 0.891 is -1 dBFS, >= 0.708 is -3 dBFS.
-    property <color> zone-color: (root.peak-l > 0.891 || root.peak-r > 0.891)
+    // Colour zone follows dBFS (§0.6): >= -1 dBFS is hot, >= -3 dBFS is warn.
+    property <color> zone-color: (root.peak-l >= -1.0 || root.peak-r >= -1.0)
         ? root.hot
-        : ((root.peak-l > 0.708 || root.peak-r > 0.708) ? root.warn : root.ok);
+        : ((root.peak-l >= -3.0 || root.peak-r >= -3.0) ? root.warn : root.ok);
 
     // Left channel bar.
     Rectangle {

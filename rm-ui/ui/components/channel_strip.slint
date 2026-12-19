@@ -8,8 +8,9 @@ import { VuMeter } from "vu_meter.slint";
 export component ChannelStrip inherits Rectangle {
     in property <string> name: "Unknown";
     in property <float> volume: 1.0;
-    in property <float> peak-l: 0.0;
-    in property <float> peak-r: 0.0;
+    // Peaks in dBFS (§0.6); -inf dB = silence.
+    in property <float> peak-l: -1000.0;
+    in property <float> peak-r: -1000.0;
     in property <bool> muted: false;
     in property <bool> clipped: false;
     in property <bool> pending: false;

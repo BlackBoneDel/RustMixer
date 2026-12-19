@@ -28,14 +28,17 @@ export component MainWindow inherits Window {
 
     in-out property <float> master-monitor-volume: 1.0;
     in property <string> master-monitor-volume-text: "100%";
-    in property <float> master-monitor-peak-l: 0.0;
-    in property <float> master-monitor-peak-r: 0.0;
+    // Peak meters in dBFS (§0.6); -inf dB = silence.
+    in property <float> master-monitor-peak-l: -1000.0;
+    in property <float> master-monitor-peak-r: -1000.0;
+    in property <string> master-monitor-peak-text: "-inf dB";
     in property <bool> master-monitor-muted: false;
 
     in-out property <float> master-stream-volume: 1.0;
     in property <string> master-stream-volume-text: "100%";
-    in property <float> master-stream-peak-l: 0.0;
-    in property <float> master-stream-peak-r: 0.0;
+    in property <float> master-stream-peak-l: -1000.0;
+    in property <float> master-stream-peak-r: -1000.0;
+    in property <string> master-stream-peak-text: "-inf dB";
     in property <bool> master-stream-muted: false;
 
     // One entry per channel, in display order.
@@ -195,6 +198,7 @@ export component MainWindow inherits Window {
                 volume: root.master-monitor-volume;
                 peak-l: root.master-monitor-peak-l;
                 peak-r: root.master-monitor-peak-r;
+                peak-text: root.master-monitor-peak-text;
                 muted: root.master-monitor-muted;
                 surface: ThemeDark.surface;
                 text: ThemeDark.text;
@@ -211,6 +215,7 @@ export component MainWindow inherits Window {
                 volume: root.master-stream-volume;
                 peak-l: root.master-stream-peak-l;
                 peak-r: root.master-stream-peak-r;
+                peak-text: root.master-stream-peak-text;
                 muted: root.master-stream-muted;
                 surface: ThemeDark.surface;
                 text: ThemeDark.text;

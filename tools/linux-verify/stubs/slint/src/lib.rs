@@ -234,8 +234,10 @@ struct MainWindowProps {
     master_stream_volume_text: SharedString,
     master_monitor_peak_l: f32,
     master_monitor_peak_r: f32,
+    master_monitor_peak_text: SharedString,
     master_stream_peak_l: f32,
     master_stream_peak_r: f32,
+    master_stream_peak_text: SharedString,
     hidden: bool,
     dsp_active: bool,
     dsp_channel_name: SharedString,
@@ -400,6 +402,36 @@ impl MainWindow {
     }
     pub fn set_master_stream_peak_r(&self, value: f32) {
         self.data.props.borrow_mut().master_stream_peak_r = value;
+    }
+    pub fn set_master_monitor_peak_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().master_monitor_peak_text = value;
+    }
+    pub fn set_master_stream_peak_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().master_stream_peak_text = value;
+    }
+    #[must_use]
+    pub fn get_master_monitor_peak_l(&self) -> f32 {
+        self.data.props.borrow().master_monitor_peak_l
+    }
+    #[must_use]
+    pub fn get_master_monitor_peak_r(&self) -> f32 {
+        self.data.props.borrow().master_monitor_peak_r
+    }
+    #[must_use]
+    pub fn get_master_stream_peak_l(&self) -> f32 {
+        self.data.props.borrow().master_stream_peak_l
+    }
+    #[must_use]
+    pub fn get_master_stream_peak_r(&self) -> f32 {
+        self.data.props.borrow().master_stream_peak_r
+    }
+    #[must_use]
+    pub fn get_master_monitor_peak_text(&self) -> SharedString {
+        self.data.props.borrow().master_monitor_peak_text.clone()
+    }
+    #[must_use]
+    pub fn get_master_stream_peak_text(&self) -> SharedString {
+        self.data.props.borrow().master_stream_peak_text.clone()
     }
     pub fn set_dsp_active(&self, value: bool) {
         self.data.props.borrow_mut().dsp_active = value;

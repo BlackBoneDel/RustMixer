@@ -77,13 +77,13 @@ Todas están justificadas y son reversibles en una línea:
    compila las dependencias Windows/GUI contra stubs de API exacta en
    `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
    `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1136 tests unitarios en 18 ejecuciones**
+   `atomic_float`). Cobertura actual: **1146 tests unitarios en 18 ejecuciones**
    (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
    rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
    base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
    con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
    `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **316/316 mutantes muertos** en `mutate.py`, en diez oleadas: constantes de spec, clamps, signos,
+   **322/322 mutantes muertos** en `mutate.py`, en once oleadas: constantes de spec, clamps, signos,
    comparaciones de frontera y validación de formato; procesado DSP (techo del
    limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
    de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
@@ -389,6 +389,21 @@ Todas están justificadas y son reversibles en una línea:
     "Show RustMixer" enseña la ventana. 7 tests nuevos (4 en `autostart`, 3 en
     `cli`) y 7 mutantes nuevos (m310–m316).
 
+31. **VU meters en dBFS (§0.6):** el motor sigue guardando picos lineales en
+    sus `AtomicF32`, y la frontera UI los convierte con `20.0 * log10(v)`
+    (`app::linear_to_dbfs`, con `v <= 0.0` → `-∞ dB`). El modelo Slint de
+    canales (`ChannelModel::peak_l/peak_r`) y los cuatro másters
+    (`set_master_*_peak_*`, tanto en `sync_to_window` como en
+    `refresh_meters`) reciben ahora **dBFS**, no el valor lineal; los másters
+    publican además un texto `"-6.0 dB"` / `"-inf dB"` (`master_*_peak_text`)
+    que `master_bus.slint` muestra bajo el fader. `vu_meter.slint` trabaja en
+    dBFS: la barra cubre `floor-dbfs` (-60 dBFS, `app::METER_FLOOR_DBFS`) a
+    0 dBFS (`fraction-l/r` con `clamp`), -∞ llena 0, y la zona de color usa
+    los umbrales reales de la spec: `>= -1 dBFS` rojo y `>= -3 dBFS` ámbar
+    (antes 0.891 / 0.708 lineales). `dbfs_to_fraction` centraliza el mapeo
+    para que Slint y los tests coincidan. 1 test nuevo con todas las
+    conversiones y 6 mutantes nuevos (m317–m322).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -458,14 +473,15 @@ mutantes muertos y notas actualizadas:
 | M7 | `f3b569a` | Corrección de deriva Monitor↔Stream (`rm-audio::drift` sobre `rubato` 0.16.2 real, §0.5 hilo #4, §1), cableado en `StreamBusThread`/`AudioEngine::start`, `rubato` vendorizado en el harness en lugar del stub | 18 ejecuciones / 1018 tests | 298/298 |
 | M8 | `6622e4e` | Auto-configuración de sesiones conocidas por GUID y emisión de `ObsLoopWarning` (§0.6, §0.10) | 18 ejecuciones / 1058 tests | 306/306 |
 | M9 | `a0a054c` | Timer de hotkeys arrancado antes de `ui.run()` y acción de hotkey extraída a `app::apply_hotkey_action` (§10 Step 9) | 18 ejecuciones / 1068 tests | 309/309 |
-| M10 | este commit | Arranque con Windows (§0.11: valor `Run` = `"…\rustmixer.exe" --minimized` en `rm-audio::autostart`) y opciones de línea de comandos (`--minimized`, `--enable-autostart`, `--disable-autostart`) en `rm-ui::cli` | 18 ejecuciones / 1136 tests | 316/316 |
+| M10 | `3f67d19` | Arranque con Windows (§0.11: valor `Run` = `"…\rustmixer.exe" --minimized` en `rm-audio::autostart`) y opciones de línea de comandos (`--minimized`, `--enable-autostart`, `--disable-autostart`) en `rm-ui::cli` | 18 ejecuciones / 1136 tests | 316/316 |
+| M11 | este commit | VU meters en dBFS (§0.6): `linear_to_dbfs`/`dbfs_to_fraction`/`dbfs_text`, modelo de canales y másters en dBFS, `vu_meter.slint` sobre dBFS con zona -1/-3 dBFS | 18 ejecuciones / 1146 tests | 322/322 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1136 tests, todas
+- `bash tools/linux-verify/run-tests.sh` → **18 ejecuciones, 1146 tests, todas
   verdes** (rm-dsp 63, rm-audio 121, rm-audio+`clap-plugins` 136, rm-config 33,
-  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 63/71/67/78/63/72/78/86/66/74).
-- `python3 tools/linux-verify/mutate.py` → **316/316 mutantes muertos**, sin
+  rm-ipc 24, rm-chat 2/36, rm-watchdog 3, rm-ui 64/72/68/79/64/73/79/87/67/75).
+- `python3 tools/linux-verify/mutate.py` → **322/322 mutantes muertos**, sin
   patrones perdidos.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son
