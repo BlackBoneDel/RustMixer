@@ -70,7 +70,7 @@ mod windows_impl {
 
     use super::{
         ProcessLoopbackTarget, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-        PROCESS_LOOPBACK_DEVICE_PATH, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+        PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
     };
     use crate::error::AudioError;
     use std::sync::{Arc, Condvar, Mutex};
@@ -79,13 +79,15 @@ mod windows_impl {
         ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
         IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
         IAudioCaptureClient, IAudioClient, AUDIOCLIENT_ACTIVATION_PARAMS,
-        AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_PARAMS_0_0,
-        AUDCLNT_SHAREMODE_SHARED, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+        AUDCLNT_SHAREMODE_SHARED, PROCESS_LOOPBACK_MODE,
+        PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     };
     use windows::Win32::System::Com::StructuredStorage::{
         PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
     };
-    use windows::Win32::System::Com::{BLOB, IAgileObject};
+    use windows::Win32::System::Com::{BLOB, IAgileObject, IAgileObject_Impl};
     use windows::Win32::System::Variant::VT_BLOB;
 
     /// Shared slot written by the completion handler and read by the activating
@@ -123,6 +125,8 @@ mod windows_impl {
         }
     }
 
+    impl IAgileObject_Impl for ActivationHandler_Impl {}
+
     impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationHandler_Impl {
         fn ActivateCompleted(
             &self,
@@ -137,6 +141,7 @@ mod windows_impl {
             let mut activated_interface: Option<windows::core::IUnknown> = None;
             let get_result = unsafe {
                 activateoperation
+                    .ok()?
                     .GetActivateResult(&mut activate_hresult, &mut activated_interface)
             };
 
@@ -182,20 +187,27 @@ mod windows_impl {
     /// - [`AudioError::AudioClientActivation`] when the returned interface is
     ///   not an `IAudioClient`.
     pub fn activate_process_loopback(target: ProcessLoopbackTarget) -> Result<IAudioClient, AudioError> {
+        // `windows-rs` types the activation type and the loopback mode as
+        // newtype wrappers with their own constants; the crate-level `i32`
+        // constants above document the raw Win32 values (1 and 0) used by the
+        // tests on every host.
+        let _ = (
+            AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+        );
         let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
-            ActivationType: windows::Win32::Media::Audio::AUDIOCLIENT_ACTIVATION_TYPE(
-                AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-            ),
+            ActivationType:
+                windows::Win32::Media::Audio::AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
                     TargetProcessId: target.pid,
-                    ProcessLoopbackMode: windows::Win32::Media::Audio::PROCESS_LOOPBACK_MODE(
-                        if target.include_process_tree {
-                            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
-                        } else {
-                            1
-                        },
-                    ),
+                    ProcessLoopbackMode: if target.include_process_tree {
+                        PROCESS_LOOPBACK_MODE(
+                            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE.0,
+                        )
+                    } else {
+                        PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+                    },
                 },
             },
         };

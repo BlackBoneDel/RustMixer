@@ -420,10 +420,12 @@ mod windows_impl {
 
     impl IAudioSessionNotification_Impl for SessionNotificationSink_Impl {
         fn OnSessionCreated(&self, newsession: Ref<'_, IAudioSessionControl>) -> WinResult<()> {
-            if let Some(descriptor) = describe_session(&newsession) {
-                self.registry.insert(&descriptor, BusKind::Monitor);
-                for event in appeared_events(&descriptor) {
-                    let _ = try_send_event(&self.events, event);
+            if let Some(control) = newsession.as_ref() {
+                if let Some(descriptor) = describe_session(control) {
+                    self.registry.insert(&descriptor, BusKind::Monitor);
+                    for event in appeared_events(&descriptor) {
+                        let _ = try_send_event(&self.events, event);
+                    }
                 }
             }
             // Never propagate an error into Windows: a failed notification must
@@ -797,7 +799,7 @@ mod windows_impl {
         // owned by us and freed by the `PWSTR` drop glue.
         let instance_identifier = unsafe { control2.GetSessionInstanceIdentifier() }
             .ok()
-            .map(|pwstr| unsafe { pwstr.to_string() })
+            .and_then(|pwstr| unsafe { pwstr.to_string() }.ok())
             .unwrap_or_default();
         if instance_identifier.is_empty() {
             return None;
@@ -807,7 +809,7 @@ mod windows_impl {
         // an owned `PWSTR` that is copied into a `String` and freed here.
         let session_display_name = unsafe { control.GetDisplayName() }
             .ok()
-            .map(|pwstr| unsafe { pwstr.to_string() })
+            .and_then(|pwstr| unsafe { pwstr.to_string() }.ok())
             .unwrap_or_default();
 
         // SAFETY: `GetProcessId` has no pointer parameters.

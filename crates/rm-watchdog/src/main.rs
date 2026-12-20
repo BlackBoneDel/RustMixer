@@ -238,10 +238,10 @@ mod windows_impl {
     /// Builds a diagnostic label for a session (display name, then instance
     /// identifier, then PID).
     fn session_label(control: &IAudioSessionControl) -> String {
-        let name = control
-            .GetDisplayName()
+        // SAFETY: `control` is live; `GetDisplayName` returns an owned PWSTR.
+        let name = unsafe { control.GetDisplayName() }
             .ok()
-            .map(|pwstr| pwstr.to_string())
+            .and_then(|pwstr| unsafe { pwstr.to_string() }.ok())
             .unwrap_or_default();
         if !name.is_empty() {
             return name;
