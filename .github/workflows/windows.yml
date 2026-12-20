@@ -41,8 +41,11 @@ jobs:
           $log = "check.log"
           cargo check --workspace --all-features *>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) {
-            $errors = Get-Content $log | Select-String -Pattern "^error|error\[|-->|^\s+\|" | Select-Object -First 200 | Out-String
-            gh issue create --title "CI cargo check failure $env:GITHUB_RUN_ID" --body "``````n$errors``````" --repo $env:GITHUB_REPOSITORY
+            $lines = Get-Content $log
+            $errors = $lines | Select-String -Pattern "^error|error\[|-->|^\s+\||error:|slint|Slint|expected|Syntax|syntax|unknown|Unknown" | Select-String -NotMatch -Pattern "^warning: unused" | Select-Object -First 300 | Out-String
+            $tail = ($lines | Select-Object -Last 120) -join "`n"
+            $body = "``````n$errors`n--- TAIL ---`n$tail`n``````"
+            gh issue create --title "CI cargo check failure $env:GITHUB_RUN_ID" --body $body --repo $env:GITHUB_REPOSITORY
             exit 1
           }
 
