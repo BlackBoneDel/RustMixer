@@ -7,13 +7,13 @@
 # accidental cross compilations.
 
 [target.x86_64-pc-windows-msvc]
-rustflags = [
-    # Windows subsystem: suppresses the console window.
-    # Also set in build.rs with println!("cargo:rustc-link-arg=..."),
-    # but pinned here as reinforcement.
-    "-C", "link-arg=/SUBSYSTEM:WINDOWS",
-    "-C", "link-arg=/ENTRY:mainCRTStartup",
-]
+# NOTE: the /SUBSYSTEM:WINDOWS and /ENTRY:mainCRTStartup link args are NOT set
+# here. Target-level `rustflags` apply to every crate built for the target,
+# including build scripts and proc-macros (dylibs), whose link step does not
+# accept a PE subsystem/entry override — `link.exe` fails with LNK1120
+# ("unresolved externals") before the workspace even starts compiling.
+# The subsystem flags are emitted per binary by the crate's build script:
+# rm-ui/build.rs (rustmixer.exe) and rm-watchdog/build.rs (console subsystem).
 # NEVER use target-cpu=native: it prevents distributing the binary.
 # For local benchmarks with native instructions use:
 #   RUSTFLAGS="-C target-cpu=native" cargo bench
