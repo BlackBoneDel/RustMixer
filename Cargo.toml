@@ -74,6 +74,8 @@ windows = { version = "=0.62.2", features = [
     # ConnectNamedPipe live in Win32_System_Pipes. Required to compile; see
     # docs/implementation-notes.md.
     "Win32_System_Pipes",
+    # ConnectNamedPipe is gated behind Win32_System_IO in windows-rs 0.62.
+    "Win32_System_IO",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
