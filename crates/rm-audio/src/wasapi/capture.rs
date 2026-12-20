@@ -80,8 +80,7 @@ mod windows_impl {
         IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
         IAudioCaptureClient, IAudioClient, AUDIOCLIENT_ACTIVATION_PARAMS,
         AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
-        AUDCLNT_SHAREMODE_SHARED, PROCESS_LOOPBACK_MODE,
-        PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+        AUDCLNT_SHAREMODE_SHARED, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
         VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     };
     use windows::Win32::System::Com::StructuredStorage::{
@@ -202,9 +201,7 @@ mod windows_impl {
                 ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
                     TargetProcessId: target.pid,
                     ProcessLoopbackMode: if target.include_process_tree {
-                        PROCESS_LOOPBACK_MODE(
-                            PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE.0,
-                        )
+                        windows::Win32::Media::Audio::PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
                     } else {
                         PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
                     },
