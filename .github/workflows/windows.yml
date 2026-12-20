@@ -6,19 +6,24 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   build:
     runs-on: windows-latest
     defaults:
       run:
         shell: pwsh
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
           components: rustfmt, clippy
           targets: x86_64-pc-windows-msvc
 
@@ -32,13 +37,34 @@ jobs:
           path: Cargo.lock
 
       - name: cargo check
-        run: cargo check --workspace --all-features
+        run: |
+          $log = "check.log"
+          cargo check --workspace --all-features *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $errors = Get-Content $log | Select-String -Pattern "^error|error\[|-->|^\s+\|" | Select-Object -First 200 | Out-String
+            gh issue create --title "CI cargo check failure $env:GITHUB_RUN_ID" --body "``````n$errors``````" --repo $env:GITHUB_REPOSITORY
+            exit 1
+          }
 
       - name: cargo test
-        run: cargo test --workspace --all-features
+        run: |
+          $log = "test.log"
+          cargo test --workspace --all-features *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $errors = Get-Content $log | Select-String -Pattern "^error|error\[|FAILED|panicked|failures:" -Context 0,3 | Select-Object -First 120 | Out-String
+            gh issue create --title "CI cargo test failure $env:GITHUB_RUN_ID" --body "``````n$errors``````" --repo $env:GITHUB_REPOSITORY
+            exit 1
+          }
 
       - name: cargo build (release)
-        run: cargo build --release --workspace --all-features
+        run: |
+          $log = "build.log"
+          cargo build --release --workspace --all-features *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $errors = Get-Content $log | Select-String -Pattern "^error|error\[|-->|^\s+\|" | Select-Object -First 200 | Out-String
+            gh issue create --title "CI cargo build failure $env:GITHUB_RUN_ID" --body "``````n$errors``````" --repo $env:GITHUB_REPOSITORY
+            exit 1
+          }
 
       - name: Upload binaries
         uses: actions/upload-artifact@v4
@@ -54,4 +80,5 @@ jobs:
 
       - name: cargo clippy
         continue-on-error: true
-        run: cargo clippy --workspace --all-features -- -D warnings
+        run: |
+          cargo clippy --workspace --all-features -- -D warnings *>&1 | Tee-Object -FilePath clippy.log | Select-String -Pattern "^error|^warning|-->" | Select-Object -First 100 | Out-String | Write-Host
