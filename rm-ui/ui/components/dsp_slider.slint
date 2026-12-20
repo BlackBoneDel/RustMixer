@@ -1,4 +1,3 @@
-#[edition = "1.19"]
 // dsp_slider.slint — one labelled horizontal slider used by the DSP editor
 // panel. The label and the formatted numeric read-out are string properties
 // supplied by Rust (Slint cannot concatenate a float and a string, see
@@ -65,9 +64,9 @@ export component DspSlider inherits Rectangle {
         moved => {
             // `self.mouse-x` is relative to the touch area; map it to the
             // configured range and only report an actual change.
-            property <float> ratio: self.mouse-x / 84px;
-            property <float> clamped: ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
-            property <float> next: root.min-value + clamped * (root.max-value - root.min-value);
+            let ratio: float = self.mouse-x / 84px;
+            let clamped: float = ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
+            let next: float = root.min-value + clamped * (root.max-value - root.min-value);
             if (abs(next - root.value) > 0.0005) {
                 root.value = next;
                 root.changed(next);
