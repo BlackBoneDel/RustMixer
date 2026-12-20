@@ -53,9 +53,10 @@ rust-version = "1.95"
 # WINDOWS API
 # ------------------------------------------------------------------------------
 # Umbrella crate pinned to 0.62.2 (see §11.7).
-# IMPORTANT: do NOT declare windows-core separately — it resolves as a
-# transitive dependency of windows 0.62.2 (windows-core ^0.62.2).
-# Declaring it separately would create duplicates in the dependency graph.
+# windows-core is pinned to the SAME exact version below: the generated
+# `#[implement(...)]` macro expands to `::windows_core::...` paths, so the
+# implementing crate (rm-audio) must have `windows_core` as a direct
+# dependency. Pinning `=0.62.2` keeps one copy in the graph (deviation 36).
 # Evaluate migration to the >=0.100 umbrella at the start of Product 3.
 windows = { version = "=0.62.2", features = [
     "Win32_Foundation",
@@ -66,6 +67,8 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_SystemInformation",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Media_Multimedia",
+    "Win32_System_Variant",
     "Win32_Storage_FileSystem",
     # Named pipe server (rm-ipc, thread #6 of §0.5): CreateNamedPipeW /
     # ConnectNamedPipe live in Win32_System_Pipes. Required to compile; see
@@ -78,10 +81,17 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_Registry",
     "Win32_System_ProcessStatus",
     "Win32_Security",
-    # RtlGetVersion (rm-audio::detect_windows_capabilities, §0.3). The umbrella
-    # crate exposes ntdll entry points through the Wdk feature group.
+    # RtlGetVersion (rm-audio::detect_windows_capabilities, §0.3). In
+    # windows-rs 0.62 RtlGetVersion lives in Wdk::System::SystemServices.
+    "Wdk_System_SystemServices",
     "Wdk_System_SystemInformation",
 ] }
+# `#[implement(...)]` expands to `::windows_core::...` paths, so the proc
+# macro requires `windows_core` as a direct dependency of the implementing
+# crate. Same exact version as the transitive dependency of `windows` 0.62.2,
+# so the resolver keeps a single copy; see docs/implementation-notes.md
+# deviation 36.
+windows-core = "=0.62.2"
 
 # ------------------------------------------------------------------------------
 # GUI — Slint 1.19.1 with software renderer

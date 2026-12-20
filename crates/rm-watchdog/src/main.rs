@@ -224,13 +224,13 @@ mod windows_impl {
 
         let label = session_label(control);
 
-        // SAFETY: `volume` is live. `SetMasterVolume(1.0, None)` applies to the
-        // whole session; `None` means no event context.
-        if let Err(error) = unsafe { volume.SetMasterVolume(1.0, None) } {
+        // SAFETY: `volume` is live. `SetMasterVolume(1.0, null)` applies to the
+        // whole session; a null event-context pointer means no context.
+        if let Err(error) = unsafe { volume.SetMasterVolume(1.0, std::ptr::null()) } {
             tracing::warn!(session = %label, %error, "SetMasterVolume failed");
         }
         // SAFETY: `volume` is live; unmuting the session on restore.
-        if let Err(error) = unsafe { volume.SetMute(false, None) } {
+        if let Err(error) = unsafe { volume.SetMute(false, std::ptr::null()) } {
             tracing::warn!(session = %label, %error, "SetMute failed");
         }
     }
