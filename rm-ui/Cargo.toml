@@ -1,0 +1,52 @@
+[package]
+name                   = "rm-ui"
+version.workspace      = true
+edition.workspace      = true
+authors.workspace      = true
+rust-version.workspace = true
+description            = "RustMixer desktop application — Slint GUI"
+
+[[bin]]
+name = "rustmixer"
+path = "src/main.rs"
+
+[features]
+default          = ["audio-core", "ui", "process-loopback"]
+audio-core       = ["rm-audio/audio-core"]
+ui               = []
+# §11.11 resolved: compiled in by default during Product 1, but gated at
+# runtime on WindowsCapabilities::supports_process_loopback() (build >= 20348).
+process-loopback = ["rm-audio/process-loopback"]
+ipc-api          = ["dep:rm-ipc", "rm-ipc/ipc-api"]
+chat             = ["rm-chat/chat"]
+clap-plugins     = ["rm-audio/clap-plugins"] # Product 3
+soundboard       = [] # Product 3
+exclusive-mode   = [] # Product 3
+diagnostics      = ["rm-audio/diagnostics"]
+
+[dependencies]
+slint              = { workspace = true }
+rm-audio           = { path = "../crates/rm-audio" }
+rm-dsp             = { path = "../crates/rm-dsp" }
+rm-config          = { path = "../crates/rm-config" }
+rm-ipc             = { path = "../crates/rm-ipc", optional = true }
+rm-chat            = { path = "../crates/rm-chat", optional = true }
+crossbeam-channel  = { workspace = true }
+parking_lot        = { workspace = true }
+once_cell          = { workspace = true }
+atomic_float       = { workspace = true }
+global-hotkey      = { workspace = true }
+anyhow             = { workspace = true }
+tracing            = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde              = { workspace = true }
+serde_json         = { workspace = true }
+toml               = { workspace = true }
+windows            = { workspace = true }
+
+[build-dependencies]
+slint-build    = { workspace = true }
+embed-resource = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }

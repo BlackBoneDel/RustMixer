@@ -1,0 +1,129 @@
+#[edition = "1.19"]
+// chat_bar.slint — Product 3 Twitch chat strip (feature `chat`).
+//
+// The chat bar is the only UI surface for Twitch chat. It never touches the
+// audio engine: Rust owns the Tokio chat thread (`rm-chat`) and pushes the
+// status line and the transcript through these properties.
+
+export component ChatBar inherits Rectangle {
+    in property <bool> chat-enabled: false;
+    in property <string> status-text: "";
+    in property <string> transcript: "";
+    in-out property <string> channel: "";
+    in property <color> surface: #2a2a3c;
+    in property <color> text: #cdd6f4;
+    in property <color> muted-text: #a6adc8;
+    in property <color> accent: #61afef;
+    in property <color> border: #45475a;
+
+    callback connect-requested(string);
+    callback disconnect-requested();
+
+    height: 84px;
+    background: root.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.border;
+
+    Text {
+        x: 10px;
+        y: 6px;
+        width: 90px;
+        height: 20px;
+        text: "Chat";
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: 84px;
+        y: 6px;
+        width: 180px;
+        height: 20px;
+        background: root.border;
+        border-radius: 3px;
+
+        TextInput {
+            x: 4px;
+            y: 0px;
+            width: parent.width - 8px;
+            height: parent.height;
+            text <=> root.channel;
+            color: root.text;
+            font-size: 11px;
+            vertical-alignment: center;
+            enabled: root.chat-enabled;
+            read-only: !root.chat-enabled;
+        }
+    }
+
+    Rectangle {
+        x: 272px;
+        y: 6px;
+        width: 64px;
+        height: 20px;
+        background: root.chat-enabled ? root.accent : root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Connect";
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.connect-requested(root.channel); }
+        }
+    }
+
+    Rectangle {
+        x: 344px;
+        y: 6px;
+        width: 72px;
+        height: 20px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Disconnect";
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.disconnect-requested(); }
+        }
+    }
+
+    Text {
+        x: 84px;
+        y: 28px;
+        width: parent.width - 96px;
+        height: 16px;
+        text: root.chat-enabled ? root.status-text : (root.status-text + " (feature 'chat' off)");
+        color: root.muted-text;
+        font-size: 10px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Text {
+        x: 10px;
+        y: 46px;
+        width: parent.width - 20px;
+        height: 34px;
+        text: root.transcript;
+        color: root.text;
+        font-size: 10px;
+        overflow: elide;
+    }
+}

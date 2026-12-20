@@ -1,0 +1,425 @@
+#[edition = "1.19"]
+// main.slint — RustMixer main window.
+// First line rule (§5.5): every .slint file starts with #[edition = "1.19"].
+//
+// Product 1 baseline: a scrollable horizontal strip of channels, two master
+// bus panels and a status bar, driven by `MainWindow` in rm-ui/src/app.rs.
+
+import { ChannelStrip } from "components/channel_strip.slint";
+import { DspPanel } from "components/dsp_panel.slint";
+import { MasterBus } from "components/master_bus.slint";
+import { ChatBar } from "components/chat_bar.slint";
+import { SoundboardBar } from "components/soundboard_bar.slint";
+import { PluginBar } from "components/plugin_bar.slint";
+import { ThemeDark } from "themes/dark.slint";
+
+export component MainWindow inherits Window {
+    title: "RustMixer";
+    // Geometry and palette come from the profile (§0.6): Rust publishes them
+    // through `AppState::publish_view_mode` / `publish_theme`.
+    width: root.view-width * 1px;
+    height: root.view-height * 1px;
+    background: root.theme-bg;
+    default-font-size: ThemeDark.font-size-normal;
+
+    // --- View model exposed to Rust ---------------------------------------
+    in property <string> monitor-device: "(system default)";
+    in property <string> stream-device: "(not configured)";
+    in property <string> status-text: "ready";
+    // Translated labels published by Rust (`rm-ui::i18n`, §6.4).
+    in property <string> monitor-bus-title: "Monitor Bus";
+    in property <string> stream-bus-title: "Stream Bus";
+    in property <string> stream-unavailable-text: "Stream: unavailable on this Windows build";
+    in property <string> channel-mute-text: "M";
+    in property <string> channel-muted-text: "Muted";
+    in property <string> channel-pending-text: "pending";
+    in property <string> channel-loop-text: "! LOOP";
+
+    // Theme palette published by Rust (`AppState::publish_theme`, §0.6).
+    // Defaults match `themes/dark.slint`.
+    in property <color> theme-bg: #1e1e2e;
+    in property <color> theme-surface: #2a2a3c;
+    in property <color> theme-surface-raised: #313244;
+    in property <color> theme-border: #45475a;
+    in property <color> theme-text: #cdd6f4;
+    in property <color> theme-text-muted: #a6adc8;
+    in property <color> theme-accent: #61afef;
+    in property <color> theme-meter-track: #181825;
+    in property <color> theme-meter-ok: #a6e3a1;
+    in property <color> theme-meter-warn: #f9e2af;
+    in property <color> theme-meter-hot: #f38ba8;
+    in property <color> theme-clip: #f38ba8;
+    in property <color> theme-error: #f38ba8;
+
+    // View mode published by Rust (`AppState::publish_view_mode`, §0.6).
+    // Defaults are the 820x420 Full Column window.
+    in property <int> view-width: 820;
+    in property <int> view-height: 420;
+    in property <bool> show-channels: true;
+    in property <bool> show-toolbars: true;
+    in property <bool> stream-bus-enabled: false;
+
+    in-out property <float> master-monitor-volume: 1.0;
+    in property <string> master-monitor-volume-text: "100%";
+    // Peak meters in dBFS (§0.6); -inf dB = silence.
+    in property <float> master-monitor-peak-l: -1000.0;
+    in property <float> master-monitor-peak-r: -1000.0;
+    in property <string> master-monitor-peak-text: "-inf dB";
+    in property <bool> master-monitor-muted: false;
+
+    in-out property <float> master-stream-volume: 1.0;
+    in property <string> master-stream-volume-text: "100%";
+    in property <float> master-stream-peak-l: -1000.0;
+    in property <float> master-stream-peak-r: -1000.0;
+    in property <string> master-stream-peak-text: "-inf dB";
+    in property <bool> master-stream-muted: false;
+
+    // One entry per channel, in display order.
+    in property <[ChannelModel]> channels: [];
+
+    // Product 3 DSP editor: visible while the panel is open. `dsp-channel-name`
+    // names the channel being edited; `dsp-active` drives the overlay.
+    in property <bool> dsp-active: false;
+    in property <string> dsp-channel-name: "";
+    in property <DspModel> dsp;
+
+    // Product 3 soundboard: one button per clip, empty when the feature is
+    // off or the clip folder has no valid WAV files.
+    in property <bool> soundboard-enabled: false;
+    in property <[ClipModel]> soundboard-clips: [];
+    in property <string> soundboard-status: "";
+
+    // Product 3 exclusive mode: visible while one session owns the output.
+    in property <bool> exclusive-active: false;
+    in property <string> exclusive-owner: "";
+
+    // Product 3 Twitch chat (feature `chat`): disabled in default builds.
+    // Product 3 channel plugins (feature `clap-plugins`): disabled when absent.
+    in property <bool> plugin-enabled: false;
+    in property <string> plugin-status: "plugins disabled in this build";
+    in property <bool> chat-enabled: false;
+    in property <string> chat-status: "chat off";
+    in property <string> chat-transcript: "";
+    in-out property <string> chat-channel: "";
+
+    // --- Callbacks to Rust ------------------------------------------------
+    callback channel-volume-changed(int, float);
+    callback channel-mute-toggled(int);
+    callback channel-bus-toggled(int);
+    callback channel-moved(int, int);
+    callback master-volume-changed(string, float);
+    callback master-mute-toggled(string);
+    callback quit-requested();
+    callback channel-dsp-requested(int);
+    callback dsp-stage-toggled(string, bool);
+    callback dsp-param-changed(string, float);
+    callback dsp-eq-band-changed(int, string, float);
+    callback dsp-reset-requested();
+    callback dsp-commit-requested();
+    callback dsp-closed();
+    callback soundboard-triggered(string);
+    callback soundboard-stop-requested();
+    callback channel-exclusive-toggled(int);
+    callback exclusive-leave-requested();
+    callback chat-connect-requested(string);
+    callback chat-disconnect-requested();
+    callback channel-plugin-requested(int);
+    callback channel-plugin-bypass-toggled(int);
+
+    // --- Layout -----------------------------------------------------------
+    VerticalLayout {
+        padding: ThemeDark.padding;
+        spacing: 8px;
+
+        // Header
+        HorizontalLayout {
+            height: 24px;
+            spacing: 12px;
+
+            Text {
+                text: "RustMixer";
+                color: root.theme-accent;
+                font-size: ThemeDark.font-size-large;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: "Monitor: " + root.monitor-device;
+                color: root.theme-text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.stream-bus-enabled
+                    ? ("Stream: " + root.stream-device)
+                    : root.stream-unavailable-text;
+                color: root.theme-text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Channel strip row (hidden in Mini view mode, §0.6)
+        if root.show-channels : HorizontalLayout {
+            height: 280px;
+            spacing: 8px;
+            alignment: start;
+
+            for channel[idx] in root.channels : ChannelStrip {
+                name: channel.name;
+                volume: channel.volume;
+                peak-l: channel.peak-l;
+                peak-r: channel.peak-r;
+                muted: channel.muted;
+                clipped: channel.clipped;
+                pending: channel.pending;
+                loop-warning: channel.loop-warning;
+                has-error: channel.has-error;
+                bus: channel.bus;
+                exclusive: channel.exclusive;
+                plugin-id: channel.plugin-id;
+                plugin-bypassed: channel.plugin-bypassed;
+                pending-text: root.channel-pending-text;
+                loop-text: root.channel-loop-text;
+                mute-text: root.channel-mute-text;
+                muted-text-label: root.channel-muted-text;
+                surface: root.theme-surface;
+                text: root.theme-text;
+                muted-text: root.theme-text-muted;
+                accent: root.theme-accent;
+                border: root.theme-border;
+                error: root.theme-error;
+                volume-changed(v) => { root.channel-volume-changed(idx, v); }
+                mute-toggled => { root.channel-mute-toggled(idx); }
+                bus-toggled => { root.channel-bus-toggled(idx); }
+                move-left => { root.channel-moved(idx, idx - 1); }
+                move-right => { root.channel-moved(idx, idx + 1); }
+                dsp-requested => { root.channel-dsp-requested(idx); }
+                exclusive-toggled => { root.channel-exclusive-toggled(idx); }
+                plugin-toggled => { root.channel-plugin-requested(idx); }
+                plugin-bypass-toggled => { root.channel-plugin-bypass-toggled(idx); }
+            }
+        }
+
+        // Product 3 DSP editor overlay: shown over the window while open.
+        if root.dsp-active : DspPanel {
+            x: 150px;
+            y: 24px;
+            channel-name: root.dsp-channel-name;
+            dsp: root.dsp;
+            surface: root.theme-surface;
+            surface-raised: root.theme-surface-raised;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
+            error: root.theme-error;
+            closed => { root.dsp-closed(); }
+            committed => { root.dsp-commit-requested(); }
+            reset-requested => { root.dsp-reset-requested(); }
+            stage-toggled(key, enabled) => { root.dsp-stage-toggled(key, enabled); }
+            param-changed(key, value) => { root.dsp-param-changed(key, value); }
+            eq-band-changed(band, field, value) => { root.dsp-eq-band-changed(band, field, value); }
+        }
+
+        // Master buses
+        HorizontalLayout {
+            height: 120px;
+            spacing: 8px;
+
+            MasterBus {
+                title: root.monitor-bus-title;
+                volume-text: root.master-monitor-volume-text;
+                bus-enabled: true;
+                volume: root.master-monitor-volume;
+                peak-l: root.master-monitor-peak-l;
+                peak-r: root.master-monitor-peak-r;
+                peak-text: root.master-monitor-peak-text;
+                muted: root.master-monitor-muted;
+                surface: root.theme-surface;
+                text: root.theme-text;
+                accent: root.theme-accent;
+                border: root.theme-border;
+                volume-changed(v) => { root.master-volume-changed("Monitor", v); }
+                mute-toggled => { root.master-mute-toggled("Monitor"); }
+            }
+
+            MasterBus {
+                title: root.stream-bus-title;
+                volume-text: root.master-stream-volume-text;
+                bus-enabled: root.stream-bus-enabled;
+                volume: root.master-stream-volume;
+                peak-l: root.master-stream-peak-l;
+                peak-r: root.master-stream-peak-r;
+                peak-text: root.master-stream-peak-text;
+                muted: root.master-stream-muted;
+                surface: root.theme-surface;
+                text: root.theme-text;
+                accent: root.theme-accent;
+                border: root.theme-border;
+                volume-changed(v) => { root.master-volume-changed("Stream", v); }
+                mute-toggled => { root.master-mute-toggled("Stream"); }
+            }
+        }
+
+        // Product 3 exclusive-mode banner: replaces the hint that every other
+        // session and the Stream Bus are suspended while one app plays.
+        if root.exclusive-active : Rectangle {
+            height: 22px;
+            background: root.theme-error;
+            border-radius: 4px;
+
+            Text {
+                x: 8px;
+                y: 0px;
+                width: parent.width - 90px;
+                height: 22px;
+                text: "Exclusive mode: " + root.exclusive-owner;
+                color: root.theme-text;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                x: parent.width - 80px;
+                y: 2px;
+                width: 72px;
+                height: 18px;
+                background: root.theme-surface;
+                border-radius: 3px;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "Release";
+                    color: root.theme-text;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                TouchArea {
+                    clicked => { root.exclusive-leave-requested(); }
+                }
+            }
+        }
+
+        // Product 3 toolbars (hidden in Compact and Mini view modes, §0.6)
+        if root.show-toolbars : SoundboardBar {
+            width: parent.width;
+            clips: root.soundboard-clips;
+            status-text: root.soundboard-status;
+            opacity: root.soundboard-enabled ? 1.0 : 0.55;
+            surface: root.theme-surface;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
+            clip-triggered(clip-id) => { root.soundboard-triggered(clip-id); }
+            stop-requested => { root.soundboard-stop-requested(); }
+        }
+
+        // Product 3 plugin strip
+        if root.show-toolbars : PluginBar {
+            width: parent.width;
+            plugins-enabled: root.plugin-enabled;
+            status-text: root.plugin-status;
+            surface: root.theme-surface;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
+        }
+
+        // Product 3 chat strip
+        if root.show-toolbars : ChatBar {
+            width: parent.width;
+            chat-enabled: root.chat-enabled;
+            status-text: root.chat-status;
+            transcript: root.chat-transcript;
+            channel <=> root.chat-channel;
+            surface: root.theme-surface;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
+            connect-requested(channel) => { root.chat-connect-requested(channel); }
+            disconnect-requested => { root.chat-disconnect-requested(); }
+        }
+
+        // Status bar
+        HorizontalLayout {
+            height: 22px;
+            spacing: 8px;
+
+            Text {
+                text: root.status-text;
+                color: root.theme-text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// View-model entry for one channel (data only: rendered by ChannelStrip).
+export struct ChannelModel {
+    name: string,
+    volume: float,
+    peak-l: float,
+    peak-r: float,
+    muted: bool,
+    clipped: bool,
+    pending: bool,
+    loop-warning: bool,
+    has-error: bool,
+    bus: string,
+    exclusive: bool,
+    plugin-id: string,
+    plugin-bypassed: bool,
+}
+
+// View-model for one DSP stage toggle.
+export struct StageModel {
+    key: string,
+    label: string,
+    enabled: bool,
+}
+
+// View-model for one DSP parameter slider.
+export struct SliderModel {
+    key: string,
+    label: string,
+    value: float,
+    value-text: string,
+    min-value: float,
+    max-value: float,
+}
+
+// View-model for one EQ band row.
+export struct EqBandModel {
+    label: string,
+    freq: float,
+    freq-text: string,
+    gain: float,
+    gain-text: string,
+    enabled: bool,
+}
+
+// View-model for the whole DSP editor panel.
+export struct DspModel {
+    dirty: bool,
+    error-text: string,
+    stages: [StageModel],
+    sliders: [SliderModel],
+    eq-bands: [EqBandModel],
+}
+
+// View-model for one soundboard clip button.
+export struct ClipModel {
+    id: string,
+    label: string,
+    bus: string,
+}

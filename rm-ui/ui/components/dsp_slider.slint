@@ -1,0 +1,91 @@
+#[edition = "1.19"]
+// dsp_slider.slint — one labelled horizontal slider used by the DSP editor
+// panel. The label and the formatted numeric read-out are string properties
+// supplied by Rust (Slint cannot concatenate a float and a string, see
+// docs/implementation-notes.md item 10); only pointer-driven changes emit
+// `changed`, so a value written back from Rust never echoes.
+
+export component DspSlider inherits Rectangle {
+    in property <string> label: "";
+    in property <string> value-text: "";
+    in property <float> value: 0.0;
+    in property <float> min-value: 0.0;
+    in property <float> max-value: 1.0;
+    in property <color> text: #cdd6f4;
+    in property <color> muted-text: #a6adc8;
+    in property <color> accent: #61afef;
+    in property <color> track: #181825;
+    callback changed(float);
+
+    width: 230px;
+    height: 24px;
+
+    // Clamp expressed with ternary expressions: Slint has no clamp().
+    property <float> normalized: root.max-value == root.min-value
+        ? 0.0
+        : ((min(max(root.value, root.min-value), root.max-value) - root.min-value)
+            / (root.max-value - root.min-value));
+
+    Text {
+        x: 0;
+        y: 0;
+        width: 92px;
+        height: parent.height;
+        text: root.label;
+        color: root.text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 96px;
+        y: 9px;
+        width: 84px;
+        height: 6px;
+        background: root.track;
+        border-radius: 3px;
+    }
+
+    Rectangle {
+        x: 96px;
+        y: 9px;
+        width: 84px * root.normalized;
+        height: 6px;
+        background: root.accent;
+        border-radius: 3px;
+    }
+
+    TouchArea {
+        x: 96px;
+        y: 0;
+        width: 84px;
+        height: root.height;
+
+        moved => {
+            // `self.mouse-x` is relative to the touch area; map it to the
+            // configured range and only report an actual change.
+            property <float> ratio: self.mouse-x / 84px;
+            property <float> clamped: ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
+            property <float> next: root.min-value + clamped * (root.max-value - root.min-value);
+            if (abs(next - root.value) > 0.0005) {
+                root.value = next;
+                root.changed(next);
+            }
+        }
+
+        mouse-cursor: pointer;
+    }
+
+    Text {
+        x: 184px;
+        y: 0;
+        width: 46px;
+        height: parent.height;
+        text: root.value-text;
+        color: root.muted-text;
+        font-size: 11px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}

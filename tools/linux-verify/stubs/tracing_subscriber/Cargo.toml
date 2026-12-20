@@ -1,0 +1,4 @@
+[package]
+name = "tracing-subscriber"
+version = "0.3.19"
+edition = "2021"

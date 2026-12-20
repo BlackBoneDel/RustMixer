@@ -1,0 +1,128 @@
+#[edition = "1.19"]
+// master_bus.slint — master volume, numeric percentage and meters for one
+// output bus (Monitor or Stream).
+
+import { Fader } from "fader.slint";
+import { VuMeter } from "vu_meter.slint";
+
+export component MasterBus inherits Rectangle {
+    in property <string> title: "Monitor";
+    in property <float> volume: 1.0;
+    // Peaks in dBFS (§0.6); -inf dB = silence.
+    in property <float> peak-l: -1000.0;
+    in property <float> peak-r: -1000.0;
+    in property <bool> muted: false;
+    // Percentage text formatted by Rust: Slint cannot concatenate a float and
+    // a string with `+` (see docs/implementation-notes.md item 10).
+    in property <string> volume-text: "100%";
+    // Peak read-out in dBFS formatted by Rust (`dbfs_text`), e.g. "-6.0 dB".
+    in property <string> peak-text: "-inf dB";
+    in property <bool> bus-enabled: true;
+    in property <color> surface: #2a2a3c;
+    in property <color> text: #cdd6f4;
+    in property <color> accent: #61afef;
+    in property <color> border: #45475a;
+    in property <color> muted-text: #a6adc8;
+
+    callback volume-changed(float);
+    callback mute-toggled();
+
+    width: 180px;
+    height: 120px;
+    background: root.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.border;
+    opacity: root.bus-enabled ? 1.0 : 0.55;
+
+    Text {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 20px;
+        height: 18px;
+        text: root.title;
+        color: root.text;
+        font-size: 13px;
+    }
+
+    VuMeter {
+        x: 12px;
+        y: 32px;
+        width: 18px;
+        height: 76px;
+        peak-l: root.peak-l;
+        peak-r: root.peak-r;
+    }
+
+    Fader {
+        x: 44px;
+        y: 32px;
+        width: 22px;
+        height: 76px;
+        value: root.volume;
+        accent: root.accent;
+        changed(v) => {
+            if (root.bus-enabled) {
+                root.volume-changed(v);
+            }
+        }
+    }
+
+    Text {
+        x: 78px;
+        y: 30px;
+        width: 90px;
+        height: 20px;
+        text: root.volume-text;
+        color: root.text;
+        font-size: 13px;
+    }
+
+    Rectangle {
+        x: 78px;
+        y: 58px;
+        width: 90px;
+        height: 28px;
+        background: root.muted ? root.accent : root.border;
+        border-radius: 4px;
+        opacity: root.bus-enabled ? 1.0 : 0.5;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.muted ? "Muted" : "Mute";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => {
+                if (root.bus-enabled) {
+                    root.mute-toggled();
+                }
+            }
+        }
+    }
+
+    Text {
+        x: 78px;
+        y: 92px;
+        width: 94px;
+        height: 16px;
+        text: root.peak-text;
+        color: root.muted-text;
+        font-size: 11px;
+    }
+
+    if !root.bus-enabled : Text {
+        x: 78px;
+        y: 108px;
+        width: 94px;
+        height: 16px;
+        text: "unavailable";
+        color: root.muted-text;
+        font-size: 11px;
+    }
+}

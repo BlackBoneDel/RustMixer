@@ -1,0 +1,4 @@
+[package]
+name = "parking_lot"
+version = "0.12.4"
+edition = "2021"

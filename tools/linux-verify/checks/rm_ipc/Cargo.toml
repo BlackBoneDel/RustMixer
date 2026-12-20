@@ -1,0 +1,19 @@
+[package]
+name = "rm-ipc"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = []
+ipc-api = []
+
+[lib]
+path = "../../../../crates/rm-ipc/src/lib.rs"
+
+[dependencies]
+windows = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+crossbeam-channel = { workspace = true }

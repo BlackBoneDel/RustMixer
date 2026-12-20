@@ -1,0 +1,24 @@
+# RustMixer UI strings — English (reference locale, BCP-47 "en").
+# Default language of the application: see §11.4 resolution in
+# docs/implementation-notes.md (AppProfile::default().ui_language == "en").
+# Keys mirror the identifiers used in rm-ui/ui/*.slint.
+
+[app]
+name = "RustMixer"
+status-ready = "ready"
+
+[bus]
+monitor = "Monitor Bus"
+stream = "Stream Bus"
+monitor-placeholder = "(system default)"
+stream-placeholder = "(not configured)"
+# Shown instead of the device name when process loopback is unavailable
+# (Windows build < 20348).
+stream-unavailable = "Stream: unavailable on this Windows build"
+
+[channel]
+muted = "Muted"
+mute = "M"
+pending = "pending"
+loop-warning = "! LOOP"
+unknown = "Unknown"

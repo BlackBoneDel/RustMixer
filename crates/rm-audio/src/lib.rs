@@ -1,0 +1,91 @@
+//! RustMixer WASAPI audio engine — zero UI dependencies.
+//!
+//! This crate owns every interaction with the Windows audio stack: COM session
+//! discovery, per-process loopback capture, the Monitor/Stream render buses and
+//! the real-time state shared with the UI through atomics and the session event
+//! channel. The UI crate never calls WASAPI directly.
+//!
+//! See `docs/pre-code-package-v2.0.md` §3.1 for the public types and §0.5 for
+//! the thread model.
+
+// ============================================================================
+// CLIPPY POLICY — canonical §6.2
+// ============================================================================
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::arithmetic_side_effects,
+    clippy::missing_docs_in_private_items,
+    clippy::must_use_candidate,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+)]
+#![warn(
+    clippy::todo,
+    clippy::dbg_macro,
+    clippy::print_stdout,
+    clippy::print_stderr,
+    clippy::pedantic,
+    clippy::nursery,
+)]
+#![allow(
+    clippy::module_name_repetitions,
+    // §6.2 crate exception: WASAPI signatures have many parameters.
+    clippy::too_many_arguments,
+)]
+
+pub mod error;
+pub mod types;
+
+// Re-export the public API surface
+pub use error::AudioError;
+pub use types::{
+    AudioEngineConfig, BusKind, ChannelProfile, ChannelState, SessionEvent, SessionGuid, SessionId,
+    WindowsCapabilities,
+};
+
+pub mod autostart;
+pub mod capture;
+pub mod diagnostics;
+pub mod drift;
+mod engine;
+pub mod exclusive;
+pub mod mixer;
+mod process;
+pub mod session;
+pub mod soundboard;
+pub mod stream;
+#[cfg(feature = "clap-plugins")]
+pub mod plugins;
+mod system;
+pub mod watchdog;
+mod wasapi;
+
+pub use capture::{CaptureController, CaptureWorker};
+pub use engine::{AudioEngine, MasterMeters};
+pub use exclusive::{ExclusiveMode, ExclusiveOwner};
+pub use mixer::{capture_ring, CaptureConsumer, CaptureHub, CaptureProducer, ChannelProcessor, StreamBlockQueue};
+pub use process::{
+    display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of,
+};
+pub use autostart::{
+    autostart_command, disable_autostart, enable_autostart, is_autostart_command,
+    is_autostart_enabled, read_autostart_command, AUTOSTART_VALUE_NAME, MINIMIZED_FLAG,
+    RUN_KEY_PATH,
+};
+pub use session::{appeared_events, default_device_changed_event, is_obs_executable};
+pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
+pub use watchdog::WatchdogState;
+pub use drift::{stream_needs_drift_correction, DriftController, DriftResampler};
+pub use stream::{StreamBusThread, StreamRenderSource};
+#[cfg(feature = "clap-plugins")]
+pub use plugins::{
+    NativeGainInstance, NativePluginHost, PluginCommand, PluginDescriptor, PluginError,
+    PluginFormat, PluginHost, PluginInstance, PluginMailbox, PluginSlot, PluginSlotHandle,
+};
+pub use system::detect_windows_capabilities;

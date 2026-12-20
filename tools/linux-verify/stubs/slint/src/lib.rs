@@ -1,0 +1,1018 @@
+//! Minimal offline stand-in for `slint` 1.19.
+//!
+//! The real crate needs network downloads and a GUI backend, so the Linux
+//! verification harness type-checks `rm-ui/src/main.rs` and `app.rs` against
+//! this stub. It mirrors the API surface generated from `ui/*.slint`:
+//! properties, callbacks, `Weak`/`upgrade`, models and timers.
+#![allow(clippy::all)]
+
+use std::cell::RefCell;
+use std::rc::{Rc, Weak as RcWeak};
+use std::time::Duration;
+
+// ---------------------------------------------------------------------------
+// Strings and models
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SharedString(pub String);
+
+impl From<&str> for SharedString {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+impl From<String> for SharedString {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+impl std::fmt::Display for SharedString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl SharedString {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug)]
+pub struct VecModel<T> {
+    items: Vec<T>,
+}
+
+impl<T> VecModel<T> {
+    #[must_use]
+    pub fn from(items: Vec<T>) -> Self {
+        Self { items }
+    }
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+pub trait Model<T> {
+    fn items(&self) -> Vec<T>;
+}
+
+impl<T: Clone> Model<T> for VecModel<T> {
+    fn items(&self) -> Vec<T> {
+        self.items.clone()
+    }
+}
+
+pub struct ModelRc<T> {
+    inner: Rc<dyn Model<T>>,
+}
+
+impl<T: Clone + 'static> ModelRc<T> {
+    pub fn new(model: impl Model<T> + 'static) -> Self {
+        Self {
+            inner: Rc::new(model),
+        }
+    }
+    #[must_use]
+    pub fn row_count(&self) -> usize {
+        self.inner.items().len()
+    }
+    #[must_use]
+    pub fn iter(&self) -> Vec<T> {
+        self.inner.items()
+    }
+}
+
+impl<T> Clone for ModelRc<T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Rc::clone(&self.inner),
+        }
+    }
+}
+impl<T: Clone + 'static> Default for ModelRc<T> {
+    fn default() -> Self {
+        Self {
+            inner: Rc::new(VecModel::from(Vec::new())),
+        }
+    }
+}
+impl<T> std::fmt::Debug for ModelRc<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ModelRc")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Color (mirror of slint::Color, argb-encoded 0xAARRGGBB)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Color(pub u32);
+
+impl Color {
+    /// Constructs a colour from `0xAARRGGBB`.
+    #[must_use]
+    pub const fn from_argb_encoded(encoded: u32) -> Self {
+        Self(encoded)
+    }
+    /// Returns `0xAARRGGBB`.
+    #[must_use]
+    pub const fn as_argb_encoded(&self) -> u32 {
+        self.0
+    }
+    /// Constructs a colour from alpha/red/green/blue bytes.
+    #[must_use]
+    pub const fn from_argb_u8(alpha: u8, red: u8, green: u8, blue: u8) -> Self {
+        Self(((alpha as u32) << 24) | ((red as u32) << 16) | ((green as u32) << 8) | (blue as u32))
+    }
+    /// Constructs an opaque colour from red/green/blue bytes.
+    #[must_use]
+    pub const fn from_rgb_u8(red: u8, green: u8, blue: u8) -> Self {
+        Self::from_argb_u8(255, red, green, blue)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Platform error
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+pub struct PlatformError;
+
+impl std::fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Slint platform error (stub)")
+    }
+}
+impl std::error::Error for PlatformError {}
+
+// ---------------------------------------------------------------------------
+// Timers
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerMode {
+    SingleShot,
+    Repeated,
+}
+
+#[derive(Default)]
+pub struct Timer {
+    callback: Rc<RefCell<Option<Box<dyn FnMut()>>>>,
+}
+impl Timer {
+    pub fn default_stub() -> Self {
+        Self::default()
+    }
+    pub fn start(&self, _mode: TimerMode, _interval: Duration, callback: impl FnMut() + 'static) {
+        *self.callback.borrow_mut() = Some(Box::new(callback));
+    }
+    pub fn stop(&self) {
+        *self.callback.borrow_mut() = None;
+    }
+    /// Test-only helper: runs the registered callback once.
+    pub fn fire(&self) {
+        if let Some(callback) = self.callback.borrow_mut().as_mut() {
+            callback();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generated UI bindings (mirror of `ui/main.slint` + `ui/tray.slint`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChannelModel {
+    pub name: SharedString,
+    pub volume: f32,
+    pub peak_l: f32,
+    pub peak_r: f32,
+    pub muted: bool,
+    pub clipped: bool,
+    pub pending: bool,
+    pub loop_warning: bool,
+    pub has_error: bool,
+    pub bus: SharedString,
+    pub exclusive: bool,
+    pub plugin_id: SharedString,
+    pub plugin_bypassed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StageModel {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SliderModel {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub value: f32,
+    pub value_text: SharedString,
+    pub min_value: f32,
+    pub max_value: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EqBandModel {
+    pub label: SharedString,
+    pub freq: f32,
+    pub freq_text: SharedString,
+    pub gain: f32,
+    pub gain_text: SharedString,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DspModel {
+    pub dirty: bool,
+    pub error_text: SharedString,
+    pub stages: ModelRc<StageModel>,
+    pub sliders: ModelRc<SliderModel>,
+    pub eq_bands: ModelRc<EqBandModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ClipModel {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub bus: SharedString,
+}
+
+#[derive(Default)]
+struct MainWindowProps {
+    channels: Option<ModelRc<ChannelModel>>,
+    monitor_device: SharedString,
+    stream_device: SharedString,
+    stream_bus_enabled: bool,
+    status_text: SharedString,
+    monitor_bus_title: SharedString,
+    stream_bus_title: SharedString,
+    stream_unavailable_text: SharedString,
+    channel_mute_text: SharedString,
+    channel_muted_text: SharedString,
+    channel_pending_text: SharedString,
+    channel_loop_text: SharedString,
+    theme_bg: Color,
+    theme_surface: Color,
+    theme_surface_raised: Color,
+    theme_border: Color,
+    theme_text: Color,
+    theme_text_muted: Color,
+    theme_accent: Color,
+    theme_meter_track: Color,
+    theme_meter_ok: Color,
+    theme_meter_warn: Color,
+    theme_meter_hot: Color,
+    theme_clip: Color,
+    theme_error: Color,
+    view_width: i32,
+    view_height: i32,
+    show_channels: bool,
+    show_toolbars: bool,
+    master_monitor_volume: f32,
+    master_monitor_muted: bool,
+    master_stream_volume: f32,
+    master_stream_muted: bool,
+    master_monitor_volume_text: SharedString,
+    master_stream_volume_text: SharedString,
+    master_monitor_peak_l: f32,
+    master_monitor_peak_r: f32,
+    master_monitor_peak_text: SharedString,
+    master_stream_peak_l: f32,
+    master_stream_peak_r: f32,
+    master_stream_peak_text: SharedString,
+    hidden: bool,
+    dsp_active: bool,
+    dsp_channel_name: SharedString,
+    dsp: Option<DspModel>,
+    soundboard_enabled: bool,
+    soundboard_clips: Option<ModelRc<ClipModel>>,
+    soundboard_status: SharedString,
+    exclusive_active: bool,
+    exclusive_owner: SharedString,
+    chat_enabled: bool,
+    chat_status: SharedString,
+    chat_transcript: SharedString,
+    chat_channel: SharedString,
+    plugin_enabled: bool,
+    plugin_status: SharedString,
+}
+
+#[allow(clippy::type_complexity)]
+#[derive(Default)]
+struct MainWindowCallbacks {
+    channel_volume_changed: Option<Box<dyn FnMut(i32, f32)>>,
+    channel_mute_toggled: Option<Box<dyn FnMut(i32)>>,
+    master_volume_changed: Option<Box<dyn FnMut(SharedString, f32)>>,
+    channel_bus_toggled: Option<Box<dyn FnMut(i32)>>,
+    channel_moved: Option<Box<dyn FnMut(i32, i32)>>,
+    master_mute_toggled: Option<Box<dyn FnMut(SharedString)>>,
+    quit_requested: Option<Box<dyn FnMut()>>,
+    channel_dsp_requested: Option<Box<dyn FnMut(i32)>>,
+    dsp_stage_toggled: Option<Box<dyn FnMut(SharedString, bool)>>,
+    dsp_param_changed: Option<Box<dyn FnMut(SharedString, f32)>>,
+    dsp_eq_band_changed: Option<Box<dyn FnMut(i32, SharedString, f32)>>,
+    dsp_reset_requested: Option<Box<dyn FnMut()>>,
+    dsp_commit_requested: Option<Box<dyn FnMut()>>,
+    dsp_closed: Option<Box<dyn FnMut()>>,
+    soundboard_triggered: Option<Box<dyn FnMut(SharedString)>>,
+    soundboard_stop_requested: Option<Box<dyn FnMut()>>,
+    channel_exclusive_toggled: Option<Box<dyn FnMut(i32)>>,
+    exclusive_leave_requested: Option<Box<dyn FnMut()>>,
+    chat_connect_requested: Option<Box<dyn FnMut(SharedString)>>,
+    chat_disconnect_requested: Option<Box<dyn FnMut()>>,
+    channel_plugin_requested: Option<Box<dyn FnMut(i32)>>,
+    channel_plugin_bypass_toggled: Option<Box<dyn FnMut(i32)>>,
+}
+
+struct WindowData {
+    props: RefCell<MainWindowProps>,
+    callbacks: RefCell<MainWindowCallbacks>,
+}
+
+pub struct MainWindow {
+    data: Rc<WindowData>,
+}
+
+impl Clone for MainWindow {
+    fn clone(&self) -> Self {
+        Self {
+            data: Rc::clone(&self.data),
+        }
+    }
+}
+
+/// Mirror of `slint::Weak<MainWindow>`.
+pub struct Weak {
+    data: RcWeak<WindowData>,
+}
+
+impl Clone for Weak {
+    fn clone(&self) -> Self {
+        Self {
+            data: self.data.clone(),
+        }
+    }
+}
+
+impl Weak {
+    #[must_use]
+    pub fn upgrade(&self) -> Option<MainWindow> {
+        self.data.upgrade().map(|data| MainWindow { data })
+    }
+}
+
+impl MainWindow {
+    /// Creates the window instance.
+    ///
+    /// # Errors
+    ///
+    /// Never fails in the stub; the signature matches Slint.
+    pub fn new() -> Result<Self, PlatformError> {
+        Ok(Self {
+            data: Rc::new(WindowData {
+                props: RefCell::new(MainWindowProps {
+                    channels: None,
+                    master_monitor_volume: 1.0,
+                    master_stream_volume: 1.0,
+                    ..MainWindowProps::default()
+                }),
+                callbacks: RefCell::new(MainWindowCallbacks::default()),
+            }),
+        })
+    }
+
+    #[must_use]
+    pub fn as_weak(&self) -> Weak {
+        Weak {
+            data: Rc::downgrade(&self.data),
+        }
+    }
+    pub fn run(&self) -> Result<(), PlatformError> {
+        Ok(())
+    }
+    pub fn show(&self) -> Result<(), PlatformError> {
+        self.data.props.borrow_mut().hidden = false;
+        Ok(())
+    }
+    pub fn hide(&self) -> Result<(), PlatformError> {
+        self.data.props.borrow_mut().hidden = true;
+        Ok(())
+    }
+
+    // -- setters ---------------------------------------------------------
+    pub fn set_channels(&self, value: ModelRc<ChannelModel>) {
+        self.data.props.borrow_mut().channels = Some(value);
+    }
+    pub fn set_monitor_device(&self, value: SharedString) {
+        self.data.props.borrow_mut().monitor_device = value;
+    }
+    pub fn set_stream_device(&self, value: SharedString) {
+        self.data.props.borrow_mut().stream_device = value;
+    }
+    pub fn set_stream_bus_enabled(&self, value: bool) {
+        self.data.props.borrow_mut().stream_bus_enabled = value;
+    }
+    pub fn set_monitor_bus_title(&self, value: SharedString) {
+        self.data.props.borrow_mut().monitor_bus_title = value;
+    }
+    pub fn set_stream_bus_title(&self, value: SharedString) {
+        self.data.props.borrow_mut().stream_bus_title = value;
+    }
+    pub fn set_stream_unavailable_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().stream_unavailable_text = value;
+    }
+    pub fn set_channel_mute_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().channel_mute_text = value;
+    }
+    pub fn set_channel_muted_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().channel_muted_text = value;
+    }
+    pub fn set_channel_pending_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().channel_pending_text = value;
+    }
+    pub fn set_channel_loop_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().channel_loop_text = value;
+    }
+    pub fn set_theme_bg(&self, value: Color) {
+        self.data.props.borrow_mut().theme_bg = value;
+    }
+    pub fn set_theme_surface(&self, value: Color) {
+        self.data.props.borrow_mut().theme_surface = value;
+    }
+    pub fn set_theme_surface_raised(&self, value: Color) {
+        self.data.props.borrow_mut().theme_surface_raised = value;
+    }
+    pub fn set_theme_border(&self, value: Color) {
+        self.data.props.borrow_mut().theme_border = value;
+    }
+    pub fn set_theme_text(&self, value: Color) {
+        self.data.props.borrow_mut().theme_text = value;
+    }
+    pub fn set_theme_text_muted(&self, value: Color) {
+        self.data.props.borrow_mut().theme_text_muted = value;
+    }
+    pub fn set_theme_accent(&self, value: Color) {
+        self.data.props.borrow_mut().theme_accent = value;
+    }
+    pub fn set_theme_meter_track(&self, value: Color) {
+        self.data.props.borrow_mut().theme_meter_track = value;
+    }
+    pub fn set_theme_meter_ok(&self, value: Color) {
+        self.data.props.borrow_mut().theme_meter_ok = value;
+    }
+    pub fn set_theme_meter_warn(&self, value: Color) {
+        self.data.props.borrow_mut().theme_meter_warn = value;
+    }
+    pub fn set_theme_meter_hot(&self, value: Color) {
+        self.data.props.borrow_mut().theme_meter_hot = value;
+    }
+    pub fn set_theme_clip(&self, value: Color) {
+        self.data.props.borrow_mut().theme_clip = value;
+    }
+    pub fn set_theme_error(&self, value: Color) {
+        self.data.props.borrow_mut().theme_error = value;
+    }
+    pub fn set_view_width(&self, value: i32) {
+        self.data.props.borrow_mut().view_width = value;
+    }
+    pub fn set_view_height(&self, value: i32) {
+        self.data.props.borrow_mut().view_height = value;
+    }
+    pub fn set_show_channels(&self, value: bool) {
+        self.data.props.borrow_mut().show_channels = value;
+    }
+    pub fn set_show_toolbars(&self, value: bool) {
+        self.data.props.borrow_mut().show_toolbars = value;
+    }
+    #[must_use]
+    pub fn get_theme_bg(&self) -> Color {
+        self.data.props.borrow().theme_bg
+    }
+    #[must_use]
+    pub fn get_theme_accent(&self) -> Color {
+        self.data.props.borrow().theme_accent
+    }
+    #[must_use]
+    pub fn get_view_width(&self) -> i32 {
+        self.data.props.borrow().view_width
+    }
+    #[must_use]
+    pub fn get_view_height(&self) -> i32 {
+        self.data.props.borrow().view_height
+    }
+    #[must_use]
+    pub fn get_show_channels(&self) -> bool {
+        self.data.props.borrow().show_channels
+    }
+    #[must_use]
+    pub fn get_show_toolbars(&self) -> bool {
+        self.data.props.borrow().show_toolbars
+    }
+    #[must_use]
+    pub fn get_monitor_bus_title(&self) -> SharedString {
+        self.data.props.borrow().monitor_bus_title.clone()
+    }
+    #[must_use]
+    pub fn get_stream_bus_title(&self) -> SharedString {
+        self.data.props.borrow().stream_bus_title.clone()
+    }
+    #[must_use]
+    pub fn get_stream_unavailable_text(&self) -> SharedString {
+        self.data.props.borrow().stream_unavailable_text.clone()
+    }
+    #[must_use]
+    pub fn get_channel_mute_text(&self) -> SharedString {
+        self.data.props.borrow().channel_mute_text.clone()
+    }
+    #[must_use]
+    pub fn get_channel_muted_text(&self) -> SharedString {
+        self.data.props.borrow().channel_muted_text.clone()
+    }
+    #[must_use]
+    pub fn get_channel_pending_text(&self) -> SharedString {
+        self.data.props.borrow().channel_pending_text.clone()
+    }
+    #[must_use]
+    pub fn get_channel_loop_text(&self) -> SharedString {
+        self.data.props.borrow().channel_loop_text.clone()
+    }
+    pub fn set_status_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().status_text = value;
+    }
+    pub fn set_master_monitor_volume(&self, value: f32) {
+        self.data.props.borrow_mut().master_monitor_volume = value;
+    }
+    pub fn set_master_monitor_muted(&self, value: bool) {
+        self.data.props.borrow_mut().master_monitor_muted = value;
+    }
+    pub fn set_master_stream_volume(&self, value: f32) {
+        self.data.props.borrow_mut().master_stream_volume = value;
+    }
+    pub fn set_master_stream_muted(&self, value: bool) {
+        self.data.props.borrow_mut().master_stream_muted = value;
+    }
+    pub fn set_master_monitor_volume_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().master_monitor_volume_text = value;
+    }
+    pub fn set_master_stream_volume_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().master_stream_volume_text = value;
+    }
+    pub fn set_master_monitor_peak_l(&self, value: f32) {
+        self.data.props.borrow_mut().master_monitor_peak_l = value;
+    }
+    pub fn set_master_monitor_peak_r(&self, value: f32) {
+        self.data.props.borrow_mut().master_monitor_peak_r = value;
+    }
+    pub fn set_master_stream_peak_l(&self, value: f32) {
+        self.data.props.borrow_mut().master_stream_peak_l = value;
+    }
+    pub fn set_master_stream_peak_r(&self, value: f32) {
+        self.data.props.borrow_mut().master_stream_peak_r = value;
+    }
+    pub fn set_master_monitor_peak_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().master_monitor_peak_text = value;
+    }
+    pub fn set_master_stream_peak_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().master_stream_peak_text = value;
+    }
+    #[must_use]
+    pub fn get_master_monitor_peak_l(&self) -> f32 {
+        self.data.props.borrow().master_monitor_peak_l
+    }
+    #[must_use]
+    pub fn get_master_monitor_peak_r(&self) -> f32 {
+        self.data.props.borrow().master_monitor_peak_r
+    }
+    #[must_use]
+    pub fn get_master_stream_peak_l(&self) -> f32 {
+        self.data.props.borrow().master_stream_peak_l
+    }
+    #[must_use]
+    pub fn get_master_stream_peak_r(&self) -> f32 {
+        self.data.props.borrow().master_stream_peak_r
+    }
+    #[must_use]
+    pub fn get_master_monitor_peak_text(&self) -> SharedString {
+        self.data.props.borrow().master_monitor_peak_text.clone()
+    }
+    #[must_use]
+    pub fn get_master_stream_peak_text(&self) -> SharedString {
+        self.data.props.borrow().master_stream_peak_text.clone()
+    }
+    pub fn set_dsp_active(&self, value: bool) {
+        self.data.props.borrow_mut().dsp_active = value;
+    }
+    pub fn set_dsp_channel_name(&self, value: SharedString) {
+        self.data.props.borrow_mut().dsp_channel_name = value;
+    }
+    pub fn set_dsp(&self, value: DspModel) {
+        self.data.props.borrow_mut().dsp = Some(value);
+    }
+    pub fn set_soundboard_enabled(&self, value: bool) {
+        self.data.props.borrow_mut().soundboard_enabled = value;
+    }
+    pub fn set_soundboard_clips(&self, value: ModelRc<ClipModel>) {
+        self.data.props.borrow_mut().soundboard_clips = Some(value);
+    }
+    pub fn set_soundboard_status(&self, value: SharedString) {
+        self.data.props.borrow_mut().soundboard_status = value;
+    }
+    pub fn set_exclusive_active(&self, value: bool) {
+        self.data.props.borrow_mut().exclusive_active = value;
+    }
+    pub fn set_exclusive_owner(&self, value: SharedString) {
+        self.data.props.borrow_mut().exclusive_owner = value;
+    }
+    pub fn get_exclusive_active(&self) -> bool {
+        self.data.props.borrow().exclusive_active
+    }
+    pub fn get_exclusive_owner(&self) -> SharedString {
+        self.data.props.borrow().exclusive_owner.clone()
+    }
+    pub fn set_chat_enabled(&self, value: bool) {
+        self.data.props.borrow_mut().chat_enabled = value;
+    }
+    pub fn set_chat_status(&self, value: SharedString) {
+        self.data.props.borrow_mut().chat_status = value;
+    }
+    pub fn set_chat_transcript(&self, value: SharedString) {
+        self.data.props.borrow_mut().chat_transcript = value;
+    }
+    pub fn set_chat_channel(&self, value: SharedString) {
+        self.data.props.borrow_mut().chat_channel = value;
+    }
+    pub fn set_plugin_enabled(&self, value: bool) {
+        self.data.props.borrow_mut().plugin_enabled = value;
+    }
+    pub fn set_plugin_status(&self, value: SharedString) {
+        self.data.props.borrow_mut().plugin_status = value;
+    }
+    #[must_use]
+    pub fn get_plugin_enabled(&self) -> bool {
+        self.data.props.borrow().plugin_enabled
+    }
+    #[must_use]
+    pub fn get_plugin_status(&self) -> SharedString {
+        self.data.props.borrow().plugin_status.clone()
+    }
+    #[must_use]
+    pub fn get_chat_enabled(&self) -> bool {
+        self.data.props.borrow().chat_enabled
+    }
+    #[must_use]
+    pub fn get_chat_status(&self) -> SharedString {
+        self.data.props.borrow().chat_status.clone()
+    }
+    #[must_use]
+    pub fn get_chat_transcript(&self) -> SharedString {
+        self.data.props.borrow().chat_transcript.clone()
+    }
+    #[must_use]
+    pub fn get_chat_channel(&self) -> SharedString {
+        self.data.props.borrow().chat_channel.clone()
+    }
+    #[must_use]
+    pub fn get_soundboard_enabled(&self) -> bool {
+        self.data.props.borrow().soundboard_enabled
+    }
+    #[must_use]
+    pub fn get_soundboard_clips(&self) -> Vec<ClipModel> {
+        self.data
+            .props
+            .borrow()
+            .soundboard_clips
+            .as_ref()
+            .map(ModelRc::iter)
+            .unwrap_or_default()
+    }
+    #[must_use]
+    pub fn get_soundboard_status(&self) -> SharedString {
+        self.data.props.borrow().soundboard_status.clone()
+    }
+    #[must_use]
+    pub fn get_dsp_active(&self) -> bool {
+        self.data.props.borrow().dsp_active
+    }
+    #[must_use]
+    pub fn get_dsp_channel_name(&self) -> SharedString {
+        self.data.props.borrow().dsp_channel_name.clone()
+    }
+    #[must_use]
+    pub fn get_dsp(&self) -> Option<DspModel> {
+        self.data.props.borrow().dsp.clone()
+    }
+
+    // -- getters (tests) -------------------------------------------------
+    #[must_use]
+    pub fn get_channels(&self) -> Vec<ChannelModel> {
+        self.data
+            .props
+            .borrow()
+            .channels
+            .as_ref()
+            .map(ModelRc::iter)
+            .unwrap_or_default()
+    }
+    #[must_use]
+    pub fn get_status_text(&self) -> SharedString {
+        self.data.props.borrow().status_text.clone()
+    }
+    #[must_use]
+    pub fn get_master_monitor_volume(&self) -> f32 {
+        self.data.props.borrow().master_monitor_volume
+    }
+    #[must_use]
+    pub fn get_master_monitor_muted(&self) -> bool {
+        self.data.props.borrow().master_monitor_muted
+    }
+    #[must_use]
+    pub fn get_master_stream_muted(&self) -> bool {
+        self.data.props.borrow().master_stream_muted
+    }
+    #[must_use]
+    pub fn get_master_monitor_volume_text(&self) -> SharedString {
+        self.data.props.borrow().master_monitor_volume_text.clone()
+    }
+    #[must_use]
+    pub fn get_stream_bus_enabled(&self) -> bool {
+        self.data.props.borrow().stream_bus_enabled
+    }
+    #[must_use]
+    pub fn is_hidden(&self) -> bool {
+        self.data.props.borrow().hidden
+    }
+
+    // -- callbacks -------------------------------------------------------
+    pub fn on_channel_volume_changed(&self, callback: impl FnMut(i32, f32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_volume_changed = Some(Box::new(callback));
+    }
+    pub fn on_channel_mute_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_mute_toggled = Some(Box::new(callback));
+    }
+    pub fn on_master_volume_changed(&self, callback: impl FnMut(SharedString, f32) + 'static) {
+        self.data.callbacks.borrow_mut().master_volume_changed = Some(Box::new(callback));
+    }
+    pub fn on_channel_bus_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_bus_toggled = Some(Box::new(callback));
+    }
+    pub fn on_channel_moved(&self, callback: impl FnMut(i32, i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_moved = Some(Box::new(callback));
+    }
+    pub fn on_master_mute_toggled(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().master_mute_toggled = Some(Box::new(callback));
+    }
+    pub fn on_quit_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().quit_requested = Some(Box::new(callback));
+    }
+    pub fn on_channel_dsp_requested(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_dsp_requested = Some(Box::new(callback));
+    }
+    pub fn on_dsp_stage_toggled(&self, callback: impl FnMut(SharedString, bool) + 'static) {
+        self.data.callbacks.borrow_mut().dsp_stage_toggled = Some(Box::new(callback));
+    }
+    pub fn on_dsp_param_changed(&self, callback: impl FnMut(SharedString, f32) + 'static) {
+        self.data.callbacks.borrow_mut().dsp_param_changed = Some(Box::new(callback));
+    }
+    pub fn on_dsp_eq_band_changed(
+        &self,
+        callback: impl FnMut(i32, SharedString, f32) + 'static,
+    ) {
+        self.data.callbacks.borrow_mut().dsp_eq_band_changed = Some(Box::new(callback));
+    }
+    pub fn on_dsp_reset_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().dsp_reset_requested = Some(Box::new(callback));
+    }
+    pub fn on_dsp_commit_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().dsp_commit_requested = Some(Box::new(callback));
+    }
+    pub fn on_dsp_closed(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().dsp_closed = Some(Box::new(callback));
+    }
+    pub fn on_soundboard_triggered(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().soundboard_triggered = Some(Box::new(callback));
+    }
+    pub fn on_soundboard_stop_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().soundboard_stop_requested = Some(Box::new(callback));
+    }
+    pub fn on_channel_exclusive_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_exclusive_toggled = Some(Box::new(callback));
+    }
+    pub fn on_exclusive_leave_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().exclusive_leave_requested = Some(Box::new(callback));
+    }
+    pub fn on_chat_connect_requested(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().chat_connect_requested = Some(Box::new(callback));
+    }
+    pub fn on_chat_disconnect_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().chat_disconnect_requested = Some(Box::new(callback));
+    }
+    pub fn on_channel_plugin_requested(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_plugin_requested = Some(Box::new(callback));
+    }
+    pub fn on_channel_plugin_bypass_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_plugin_bypass_toggled = Some(Box::new(callback));
+    }
+
+    // -- test invokers ---------------------------------------------------
+    pub fn invoke_channel_volume_changed(&self, index: i32, volume: f32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_volume_changed.as_mut() {
+            cb(index, volume);
+        }
+    }
+    pub fn invoke_channel_mute_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_mute_toggled.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_master_volume_changed(&self, bus: &str, volume: f32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().master_volume_changed.as_mut() {
+            cb(SharedString::from(bus), volume);
+        }
+    }
+    pub fn invoke_channel_bus_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_bus_toggled.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_channel_moved(&self, from: i32, to: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_moved.as_mut() {
+            cb(from, to);
+        }
+    }
+    pub fn invoke_master_mute_toggled(&self, bus: &str) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().master_mute_toggled.as_mut() {
+            cb(SharedString::from(bus));
+        }
+    }
+    pub fn invoke_quit_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().quit_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_channel_dsp_requested(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_dsp_requested.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_dsp_stage_toggled(&self, key: &str, enabled: bool) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_stage_toggled.as_mut() {
+            cb(SharedString::from(key), enabled);
+        }
+    }
+    pub fn invoke_dsp_param_changed(&self, key: &str, value: f32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_param_changed.as_mut() {
+            cb(SharedString::from(key), value);
+        }
+    }
+    pub fn invoke_dsp_eq_band_changed(&self, band: i32, field: &str, value: f32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_eq_band_changed.as_mut() {
+            cb(band, SharedString::from(field), value);
+        }
+    }
+    pub fn invoke_dsp_reset_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_reset_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_dsp_commit_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_commit_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_dsp_closed(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().dsp_closed.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_soundboard_triggered(&self, clip_id: &str) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().soundboard_triggered.as_mut() {
+            cb(SharedString::from(clip_id));
+        }
+    }
+    pub fn invoke_soundboard_stop_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().soundboard_stop_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_channel_exclusive_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_exclusive_toggled.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_exclusive_leave_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().exclusive_leave_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_chat_connect_requested(&self, channel: &str) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().chat_connect_requested.as_mut() {
+            cb(SharedString::from(channel));
+        }
+    }
+    pub fn invoke_chat_disconnect_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().chat_disconnect_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_channel_plugin_requested(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_plugin_requested.as_mut() {
+            cb(index);
+        }
+    }
+    pub fn invoke_channel_plugin_bypass_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_plugin_bypass_toggled.as_mut() {
+            cb(index);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tray icon
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct TrayCallbacks {
+    show_window: Option<Box<dyn FnMut()>>,
+    quit_requested: Option<Box<dyn FnMut()>>,
+    toggle_monitor_mute: Option<Box<dyn FnMut()>>,
+}
+
+pub struct TrayIcon {
+    callbacks: Rc<RefCell<TrayCallbacks>>,
+}
+impl Clone for TrayIcon {
+    fn clone(&self) -> Self {
+        Self {
+            callbacks: Rc::clone(&self.callbacks),
+        }
+    }
+}
+
+impl TrayIcon {
+    /// Creates the tray icon.
+    ///
+    /// # Errors
+    ///
+    /// Never fails in the stub; the signature matches Slint.
+    pub fn new() -> Result<Self, PlatformError> {
+        Ok(Self {
+            callbacks: Rc::new(RefCell::new(TrayCallbacks::default())),
+        })
+    }
+    pub fn on_show_window(&self, callback: impl FnMut() + 'static) {
+        self.callbacks.borrow_mut().show_window = Some(Box::new(callback));
+    }
+    pub fn on_quit_requested(&self, callback: impl FnMut() + 'static) {
+        self.callbacks.borrow_mut().quit_requested = Some(Box::new(callback));
+    }
+    pub fn on_toggle_monitor_mute(&self, callback: impl FnMut() + 'static) {
+        self.callbacks.borrow_mut().toggle_monitor_mute = Some(Box::new(callback));
+    }
+    pub fn invoke_show_window(&self) {
+        if let Some(cb) = self.callbacks.borrow_mut().show_window.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_quit_requested(&self) {
+        if let Some(cb) = self.callbacks.borrow_mut().quit_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_toggle_monitor_mute(&self) {
+        if let Some(cb) = self.callbacks.borrow_mut().toggle_monitor_mute.as_mut() {
+            cb();
+        }
+    }
+}
+
+pub mod stub_generated {
+    pub use super::{
+        ChannelModel, ClipModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel,
+        TrayIcon,
+    };
+}
+
+/// Mirror of Slint's `slint::run_event_loop` (used when starting minimized).
+pub fn run_event_loop() -> Result<(), PlatformError> {
+    Ok(())
+}
+
+/// Mirror of Slint's `include_modules!()` build-script macro.
+#[macro_export]
+macro_rules! include_modules {
+    () => {
+        pub use $crate::stub_generated::*;
+    };
+}

@@ -1,0 +1,31 @@
+# .cargo/config.toml
+# Linker, flags and aliases for the Windows MSVC target.
+# This file lives at the workspace root next to Cargo.toml.
+
+[build]
+# No global rustflags here — flags go per target to avoid applying them to
+# accidental cross compilations.
+
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    # Windows subsystem: suppresses the console window.
+    # Also set in build.rs with println!("cargo:rustc-link-arg=..."),
+    # but pinned here as reinforcement.
+    "-C", "link-arg=/SUBSYSTEM:WINDOWS",
+    "-C", "link-arg=/ENTRY:mainCRTStartup",
+]
+# NEVER use target-cpu=native: it prevents distributing the binary.
+# For local benchmarks with native instructions use:
+#   RUSTFLAGS="-C target-cpu=native" cargo bench
+linker = "link.exe"
+
+# ==============================================================================
+# CARGO ALIASES (available as `cargo <alias>`)
+# ==============================================================================
+[alias]
+check-all  = "check --workspace --all-features"
+test-all   = "test --workspace --all-features"
+clippy-all = "clippy --workspace --all-features -- -D warnings"
+fmt-check  = "fmt --all --check"
+bench-hot  = "bench --package rm-audio --package rm-dsp"
+doc-open   = "doc --workspace --open"

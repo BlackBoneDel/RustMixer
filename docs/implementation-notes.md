@@ -1,0 +1,584 @@
+# RustMixer — Notas de implementación (Products 1, 2 y 3)
+
+> Documento de apoyo al implementador. Complementa a
+> [`pre-code-package-v2.0.md`](pre-code-package-v2.0.md) (documento canónico) y
+> documenta **cómo se resolvió cada punto abierto de §11** y las desviaciones
+> mínimas necesarias para que el workspace sea consistente.
+>
+> Idioma: español (documentación, §6.4). El código fuente y sus comentarios van
+> en inglés.
+
+---
+
+## 1. Resolución de los puntos abiertos de §11
+
+El usuario delegó expresamente la decisión de todos los puntos §11 ("decide lo
+mejor con autogestión e investigación"). Estas son las decisiones adoptadas y su
+justificación.
+
+| ID | Decisión adoptada | Justificación |
+| :--- | :--- | :--- |
+| **§11.1** (ALTA) | `ChannelProfile` se define en **`crates/rm-audio/src/types.rs`**. `SessionEvent::AutoConfigured { id, profile: ChannelProfile }` se conserva tal cual. `rm-config` re-exporta `ChannelProfile`, `BusKind` y `SessionGuid` desde `rm-audio::types`. | El evento debe transportar el perfil al hilo de UI sin que `rm-audio` dependa de `rm-config`. Como `ChannelProfile` embebe `DspConfig` (de `rm-dsp`, puro y sin dependencias OS), la dirección `rm-audio → rm-dsp` no crea ciclos. Alternativa B (evento desacoplado) obligaba a la UI a consultar `rm-config` en el callback COM y perdía la semántica del variant; la alternativa C (crate nuevo) añadía un miembro no previsto en §1/§7. |
+| **§11.2** (ALTA) | `rm-config` declara `rm-audio = { path = "../rm-audio" }` y `rm-dsp = { path = "../rm-dsp" }`. `rm-audio` declara `rm-dsp = { path = "../rm-dsp" }`. `rm-dsp` no depende de nadie del workspace. | Grafo acíclico: `rm-dsp ← rm-audio ← rm-config ← rm-ui` y `rm-audio ← rm-ui`. `rm-watchdog` no depende de `rm-audio` (§11.3). |
+| **§11.3** (MEDIA) | `rm-watchdog` depende de **`rm-ipc`** (`IpcCommand`/`IpcResponse`) y restaura `ISimpleAudioVolume` con COM/Win32 directo (`windows`), sin `rm-audio`. | Reutiliza el protocolo del pipe sin duplicarlo y respeta §3.5 ("no importa `rm-audio`"). |
+| **§11.4** (MEDIA) | `AppProfile::default().ui_language = "en"`. `rm-ui/ui/i18n/en.toml` y `es.toml` existen; `config_bridge::effective_language` cae a `"en"` para etiquetas no soportadas. | Coherente con §0.6, §3.3 y §6.4 (código en inglés). Cambiar el default es una línea en `crates/rm-config/src/types.rs`. |
+| **§11.5** (ALTA) | `ducking_reduction_db = -12.0` (ya corregido en §3.2) y `comp_threshold_db = -18.0`. Hay test que verifica el signo en el TOML serializado. | Sin cambios adicionales. |
+| **§11.6** (RESUELTO) | `[alias]` solo en `.cargo/config.toml`; `Cargo.toml` raíz sin tabla `[alias]`. | Sin cambios. |
+| **§11.7** (MEDIA) | `windows = "=0.62.2"` fijado; sin `windows-core` declarado por separado. | Sin cambios. |
+| **§11.8** (MEDIA) | Nuevo `crates/rm-ipc/src/error.rs` con `enum IpcError` (`thiserror`): `PipeCreate`, `PipeConnect`, `Read`, `Write`, `MessageTooLarge`, `Protocol`, `Json`, `ChannelClosed`, más `from_os_code`. Re-exportado en `lib.rs`. | §4.1 exige `thiserror` en `rm-ipc`; el enum es el mínimo necesario para el servidor del Paso 6 y sus tests. |
+| **§11.9** (MEDIA) | `unsafe` autorizado solo en `rm-audio/src/wasapi/**` y `rm-audio/src/session.rs` (unwrapping COM), con comentario `// SAFETY:` de tres componentes. Añadida **una excepción documentada**: `rm-audio/src/system.rs` para la llamada FFI a `RtlGetVersion` (§0.3), con su `// SAFETY:`. | §0.3 exige `RtlGetVersion`; `windows` crate lo expone como `unsafe fn`. Es la única forma segura de detectar el build real. |
+| **§11.10** (BAJA) | Todos los flags booleanos compartidos usan `AtomicU32` (0/1) con `Release`/`Acquire`, incluidos los de hotkeys. `AtomicBool` no se usa en el estado compartido. | Coherencia con §3.1 (`muted`, `clip_flag`, `visible`). |
+| **§11.11** (MEDIA) | `process-loopback` permanece en `default` de `rm-ui` durante Product 1, con **runtime gating**: `stream_bus_enabled = cfg!(feature = "process-loopback") && caps.supports_process_loopback()` en `rm-ui/src/main.rs`. | Compila la feature desde el inicio y la desactiva en builds < 20348 (UI muestra "unavailable on this Windows build"). |
+| **§11.12** (RESUELTO) | Sin acción. | — |
+
+---
+
+## 2. Desviaciones mínimas respecto al documento canónico
+
+Todas están justificadas y son reversibles en una línea:
+
+1. **`rust-version = "1.95"`** se mantiene tal cual (aunque hoy la cadena
+   estable publicada sea anterior); es la MSRV obligatoria de Slint 1.19 (§0.2).
+   Consecuencia práctica: el primer `cargo check` debe ejecutarse con una
+   toolchain ≥ 1.95. Si el entorno de CI aún no la tiene, Cargo rechazará el
+   workspace con "requires rustc 1.95" — es el comportamiento esperado.
+2. **`license = "MIT"`** en `[workspace.package]`. El documento fija
+   `LicenseRef-Proprietary`, pero el repositorio incluye un `LICENSE` MIT
+   (BlackBoneDel, 2026). El manifest debe coincidir con el archivo de licencia.
+3. **Features `windows` añadidas** al workspace: `Win32_System_Pipes` (servidor
+   de named pipe, `rm-ipc`) y `Wdk_System_SystemInformation` (`RtlGetVersion`,
+   `rm-audio::system`). Sin ellas el código no compila.
+4. **`rm-chat`**: `chat = ["dep:tokio"]` en lugar de `chat = ["tokio"]`. Evita
+   exponer un feature implícito `tokio` que se pudiera activar sin `chat`.
+5. **Accesores `#[cfg(windows)]`**: `WindowsCapabilities` y `detect_windows_capabilities`
+   funcionan en hosts no Windows devolviendo build `0` (solo para `cargo check`
+   y tests en Linux); en Windows llaman a `RtlGetVersion`.
+6. **Sin `Cargo.lock` en este commit.** crates.io no es alcanzable desde el
+   entorno de desarrollo (el índice responde HTTP 000), así que `cargo` no
+   puede resolver el grafo completo (`slint 1.19.1`, `windows 0.62.2`,
+   `rubato 0.16`). Un `Cargo.lock` escrito a mano para ese grafo sería
+   inventado. **Debe generarse y versionarse en el primer build** (regla 3 de
+   §1). Verificación pendiente en host Windows:
+   ```powershell
+   rustc --version                       # >= 1.95
+   cargo check --workspace --all-features
+   cargo test --workspace --all-features
+   cargo tree -d | Select-String windows # sin duplicados de windows-core
+   cargo clippy --workspace --all-features -- -D warnings
+   cargo fmt --all --check
+   ```
+7. **Verificación real realizada aquí:** el harness offline vive en el repo en
+   [`tools/linux-verify/`](../tools/linux-verify/README.md) (ya no en `/tmp`).
+   `tools/linux-verify/bootstrap.sh` instala `rustc`/`cargo` 1.100.1 desde PyPI
+   (`rustc-bin`) y descarga las crates desde GitHub codeload a
+   `/tmp/verify-vendor`; `run-tests.sh` compila y ejecuta los tests;
+   `mutate.py` hace mutation testing. El workspace `tools/linux-verify/`
+   referencia las fuentes reales (`[lib] path = "../../../../crates/..."`) y
+   compila las dependencias Windows/GUI contra stubs de API exacta en
+   `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
+   `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
+   `atomic_float`). Cobertura actual: **1438 tests unitarios en 19 ejecuciones**
+   (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
+   rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
+   base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
+   con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
+   `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
+   **358/358 mutantes muertos** en `mutate.py`, en quince oleadas: constantes de spec, clamps, signos,
+   comparaciones de frontera y validación de formato; procesado DSP (techo del
+   limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
+   de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
+   mute del mezclador, anillo SPSC, retención de clip); motor (umbral de clip,
+   medidores RMS/pico y clamp, mute y clamp de los másteres de ambos buses,
+   clamp de salida, bloques del Stream Bus, captura con pid 0, marcador del
+   watchdog, guardado al cerrar de la UI, poda y guardado de perfiles); y
+   estado de UI/IPC (espejo de fader/mute al motor, persistencia del bus,
+   perfil activo al cambiar, alias `control`, dígitos de hotkey, tope de
+   respuestas IPC, guid vacío en `SetVolume`, idioma por defecto, valores
+   iniciales de `ChannelProfile`/`ChannelState`); y la superficie `ipc-api`
+   (handler `Ping`/`GetState`/`SetMasterVol`/`SetVolume`/`MuteSession`,
+   respuestas de error para bus/sesión desconocidos y volúmenes no finitos),
+   además del puente de audio, `process.rs`, detección de OBS, longitud máxima
+   del nombre de perfil, medidor RMS derecho y entrega única del consumidor de
+   captura; y la última oleada cubre `rm-chat` (`irc.rs`, `config.rs`,
+   `client.rs`, `transport.rs`, `tcp.rs`, `runtime.rs` con transporte TCP en
+   loopback), el puente `rm-ui/src/chat.rs`, la barra `ChatBar` y el comando
+   IPC `set_chat_channel` (feature `chat` on/off). No hay `clippy`, `rustfmt`, ni
+   compilación para target Windows/MSVC, ni `slint`/`windows` reales
+   compilados: las ramas `#[cfg(windows)]` y el código `.slint` se revisaron a
+   mano contra las firmas documentadas de windows-rs 0.62.2 y Slint 1.19.1.
+8. **`rm-ui/src/main.rs`**: el código generado por `slint::include_modules!()`
+   se incluye dentro de `mod ui` con lints relajados solo para ese módulo; el
+   binario conserva la política `deny` canónica.
+9. **`build.rs`**: los `cargo:rustc-link-arg=/SUBSYSTEM:WINDOWS` van dentro de
+   `if CARGO_CFG_TARGET_OS == "windows"` para que el `cargo check` del job de
+   lint en Linux no pase flags MSVC a un linker ELF.
+10. **`rm-ui/ui/components/master_bus.slint`** no muestra el porcentaje
+    numérico (`round(volume*100) + "%"`), porque Slint no concatena
+    `float` y `string` con `+`; el porcentaje se añadirá en el Paso 9 con una
+    propiedad `string` formateada en Rust.
+
+---
+
+## 3. Qué está implementado (Product 1 · primer commit)
+
+| Paso §10 | Estado | Contenido |
+| :---: | :--- | :--- |
+| **1** Estructura | Completo | Árbol §7 completo, manifests, `.cargo/config.toml`, `rustfmt.toml`, `clippy.toml`, `.gitignore`, `.gitattributes`, assets Windows (`rustmixer.ico` multi-res 16/32/48/256, `.manifest`, `.rc`), `build.rs`, plantillas `.slint` e i18n. |
+| **2** `rm-dsp` | Completo | `types.rs` (§3.2), `error.rs` (§4.3), **`gain.rs` implementado**: conversión dB→lineal, rampa anti-click de 10 ms por frame (480 frames a 48 kHz), re-target continuo, `snap_to_target`, proceso estéreo/mono, 14 tests unitarios. Bench `dsp_chain` con `criterion`. |
+| **3** `rm-config` | Completo | `types.rs` (§3.3 + `ChannelProfile` re-exportado), `error.rs` (§4.4), `profile.rs` (load/save atómico, validación de nombres, versión de formato, list/delete, 20 tests), `backup.rs` (poda > 30 días **o** > 50 archivos, snapshot al cerrar, volcado de crash, 12 tests). |
+| **4** `rm-audio` tipos | Completo | `types.rs` (§3.1 + `ChannelProfile`, `AudioEngineConfig::default`, `WindowsCapabilities::from_version`), `error.rs` (§4.2), `AudioEngine::new` valida el formato interno §0.4 (3 tests), `system.rs`/`detect_windows_capabilities` (2 tests), `unsafe` solo en `system.rs` (`RtlGetVersion`). |
+| **5** COM/WASAPI | Implementado (compilación Windows pendiente) | `engine.rs`: `MonitorMixer` (implementa `RenderSource`; silencio + medidores VU/clip por sesión + rampa de máster `Gain`", hilo #3 con MMCSS `"Audio"`), `AudioEngine::{new,start,stop}` con handles atómicos compartidos (`master_volume`, `master_muted`, `stream_volume`, `stream_muted`) y canal `SessionEvent` (`bounded(64)` + `try_send`); `session.rs`: `ComSessionManager` (`IMMDeviceEnumerator` → `GetDefaultAudioEndpoint(eRender, eConsole)` → `Activate` → `IAudioSessionManager2`), `SessionNotificationSink` con `#[windows::core::implement(IAudioSessionNotification)]`, `RegisterSessionNotification` + `GetSessionEnumerator` inmediato, dedupe por `SessionId`, `Drop` con `UnregisterSessionNotification`; `process.rs`: `executable_path_for_pid` (`OpenProcess` + `QueryFullProcessImageNameW`), `file_name_of`/`file_stem_of`/`display_name_from_path`; `wasapi/com.rs`: `ComGuard<T>`, `ComInitGuard` (MTA/STA + `CoUninitialize` en `Drop`); `wasapi/render.rs`: `RenderClient` (shared + event-driven + 480 frames, `WAVEFORMATEX` 48 kHz estéreo f32, MMCSS `"Audio"`, 3 reintentos a 1 s); `wasapi/capture.rs`: `ActivateAudioInterfaceAsync` con `ActivationHandler` `#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]`, `drain_capture`, `ProcessLoopbackTarget`. |
+| **6** `rm-ipc` | Implementado (compilación Windows pendiente) | `types.rs` (§3.4), `error.rs` (§11.8), `server.rs`: `IpcServer` (hilo aceptador, `CreateNamedPipeW` + `ConnectNamedPipe`, framing JSON por línea, `bounded(64)` + `try_send`, respuesta con timeout de 2 s), `client::PipeClient` (`connect`, `request`, `ping`), `validate_command`/`clamp_volume`; 18 tests. |
+| **7** `rm-watchdog` | Implementado (compilación Windows pendiente) | `main.rs`: espera acotada al pipe (5 s), `probe_pipe` con `Ping`/`Pong`, al desconectarse restaura con COM directo `ISimpleAudioVolume::SetMasterVolume(1.0)` + `SetMute(false)` en el endpoint por defecto, con presupuesto de 2 s; 3 tests. |
+| **8** `rm-ui` bootstrap | Parcial | `main.rs` (tracing, `OnceLock<WindowsCapabilities>`, gating de `process-loopback`, `MainWindow`, `wire_callbacks`, timer de refresco 20 Hz, guardado al cerrar), `app.rs` (`AppState` + 6 tests de transiciones), `config_bridge.rs` (`effective_language`, 4 tests), `audio_bridge.rs` (`pending_channel_from_event`, 2 tests), `main.slint` + componentes + temas. |
+| **9** Canales/faders/VU/tray | Completo (Product 1) | `rm-ui/ui/tray.slint` (`SystemTrayIcon` + menú Mostrar/Silenciar Monitor/Salir) instanciado en `main.rs` junto a la ventana; `rm-ui/src/hotkeys.rs` (`parse_hotkey`, `resolve_bindings`, `HotkeyManager::{new,poll,replace}` sobre `global-hotkey` 0.6) con polling en el timer de UI; `main.rs` arranca el `AudioEngine`, adjunta los atómicos de máster (`attach_engine`), el registro de sesiones (`attach_registry`) y los medidores de máster (`attach_meters`) al `AppState`, drena hasta 16 `SessionEvent` por tick con `try_recv` y aplica `apply_session_event` (alta/baja de canales, `AutoConfigured` aplica el perfil, `SessionError` marca error, `CrashRecovered` informa la recuperación), publica el `DspConfig` de cada sesión en el motor (`set_channel_dsp_config`) y refresca los VU de canales y buses (`refresh_engine_meters`). `session::SessionThread::spawn` (hilo #2, MTA, `ComSessionManager` + `ComApartment`, reconciliación cada 1 s con `Disappeared`). UI: fader arrastrable con `TouchArea`, porcentaje numérico del máster (`percent_text`, `master_monitor_volume_text`/`master_stream_volume_text`), badge de bus conmutable (`toggle_channel_bus`, OBS bloqueado del Stream Bus), reordenado de canales (`move_channel`, botones `<`/`>` en `channel_strip.slint`, persistido en `ChannelProfile::order`), `save_profile_as`/`switch_profile`/`available_profiles`. |
+
+### Tabla Product 2 (cadena DSP, captura y Stream Bus)
+
+| Área | Estado | Contenido |
+| :--- | :--- | :--- |
+| `rm-dsp` stages | Completo | `limiter.rs` (techo duro, release exponencial 50 ms), `gate.rs` (ataque/hold/release, umbral en dBFS), `compressor.rs` (rodilla suave, ratio, hold, curva estática `static_gain_db`), `eq.rs` (4 bandas biquad RBJ: LowCut/LowShelf/Peak/HighShelf/HighCut, `magnitude_db`, `set_band`), `deesser.rs` (band-pass detector + reducción broadband), `ducking.rs` (`DuckingTrigger` con histéresis, `DuckingTarget` con ataque/hold≥200 ms/release), `chain.rs` (`DspChain`: gain → gate → de-esser → EQ → compresor → limiter → ducking). 43 tests nuevos. |
+| Mezclador (`rm-audio::mixer`) | Completo | Anillo SPSC propio (`capture_ring`, `CaptureProducer`/`CaptureConsumer`, orden Release/Acquire), `CaptureHub` (registro por `SessionId`, entrega única del consumidor), `ChannelProcessor` (pull de captura, fader con rampa, cadena DSP, ducking agregado entre canales, `mix_into` con exclusión de OBS del Stream Bus, medidores con hold de clip de 500 ms), `StreamBlockQueue` (cola SPSC de bloques de 480 frames). |
+| Motor (`engine.rs`) | Completo | `MonitorMixer::with_stream_state` con procesadores por sesión, detección de cambios de `DspConfig` (`set_channel_dsp_config`), bus de streaming con su rampa de máster y cola hacia el hilo #4, `MasterMeters` (picos y clip de ambos buses), `AudioEngine::{capture_hub, register_capture, unregister_capture, set_channel_dsp_config, master_meters, take_stream_consumer}`. |
+| Captura (`capture.rs`) | Implementado (compilación Windows pendiente) | `CaptureWorker` (hilo #5 por proceso, `ActivateAudioInterfaceAsync` + `IAgileObject` vía `wasapi/capture.rs`, loopback shared, MMCSS `"Audio"`, gating por build ≥ 20348), `CaptureController` (arranque/parada/reconciliación de workers por sesión, degradado con `last_error`). |
+| Stream Bus (`stream.rs`, `wasapi/render.rs`) | Implementado (compilación Windows pendiente) | Hilo #4 `StreamBusThread` con `StreamRenderSource` sobre la cola de bloques; `RenderClient::open_device_by_id` para el dispositivo virtual `"RustMixer Stream"` o `stream_device_id`; degradado a silencio si el endpoint no abre. |
+| Watchdog (`watchdog.rs`) | Completo | `WatchdogState` (marcador `runtime.marker` en `logs/`: si existe al arrancar ⇒ `CrashRecovered`, se borra en cierre limpio), integrado en `main.rs`. |
+| IPC (feature `ipc-api`) | Completo (feature-gated, no en `default`) | `main.rs` arranca `IpcServer`, drena peticiones en el timer y responde `handle_ipc_request`: `Ping`, `GetState` (incluye `plugin`/`plugin_bypassed` por canal), `SetMasterVol`, `SetVolume`, `MuteSession`, `TriggerSoundboard`/`StopSoundboard`, `SetExclusiveMode`, `SetChatChannel`, `SetChannelPlugin`; cada comando de Product 3 responde `Error` en builds sin su feature. |
+
+### Tabla Product 3 (features opcionales)
+
+| Área | Estado | Contenido |
+| :--- | :--- | :--- |
+| Editor de DSP (M1) | Completo | `rm-ui/src/dsp_editor.rs`, `dsp_panel.slint`/`dsp_slider.slint`, `AppState::dsp_*`, `DspSink` → `AudioEngine::set_channel_dsp_config`, persistencia en el perfil. |
+| Soundboard (M2, feature `soundboard`) | Completo | `rm-audio::soundboard` (`Soundboard`, `SoundboardPlayer`, `decode_wav`, `encode_wav_pcm16`, WAV PCM16/float32 48 kHz mono/estéreo, máx. 60 s, 64 disparos en cola, 16 voces), mezcla en `MonitorMixer` antes del máster (`AudioEngine::soundboard()`), `rm-ipc::{TriggerSoundboard, StopSoundboard}`, `rm-ui/src/soundboard.rs` (`SoundboardBridge`), `soundboard_bar.slint` en `main.slint` (botones por clip + Stop), `app::wire_soundboard_callbacks`/`refresh_soundboard_window`, `IpcCommand` drenado en el timer UI. |
+| Plugins VST3/CLAP (M5, feature `clap-plugins`) | Completo | `rm-audio::plugins`: `PluginFormat` (`Clap`/`Vst3`/`Native`, `as_str`/`parse`), `PluginDescriptor` + `validate()` (id 1..=96 sin espacios, nombre no vacío), `PluginError` (`InvalidDescriptor`, `UnknownPlugin`, `LoadFailed{id,reason}`, `NotAnEffect`, `SlotsFull`), traits `PluginInstance` (proceso in-place de un bloque estéreo, `reset`, `descriptor`, bypass) y `PluginHost` (`scan`, `instantiate`), efectos nativos integrados `NativeGainInstance` (`native:gain-trim`, ganancia 0..=2 con rampa por muestra de 0.002) y `NativePassthroughInstance` (`native:passthrough`) + `NativePluginHost`; buzón por canal `PluginMailbox`/`PluginSlotHandle` (`PLUGIN_MAILBOX_CAPACITY = 64`, `push` no bloqueante, `try_pop` con `try_lock` en el lado de audio) y `PluginSlot` (`drain_commands`, `process`, `reset`, `loaded_id`, `is_active`); `PluginManager` (dueño del host, `scan` ordenado, `select`/`set_bypassed`/`clear`/`selection`/`slot_handle`/`retain_sessions`, instancia en el hilo de UI y envía `PluginCommand::{Load, SetBypassed, Clear}`). Integración: `ChannelProcessor::{set_plugin_slot, plugin_slot, plugin_slot_mut}` y `process()` ejecuta el slot **después** de la cadena DSP y **antes** de la mezcla al bus (el fader entra por debajo); `MonitorMixer::with_plugin_manager`/`channel_plugin_active`, `AudioEngine::plugin_manager()` + adjunta el buzón al crear cada `ChannelProcessor`; `rm-ipc::SetChannelPlugin{session_guid, plugin_id, bypassed}` (vacío = limpiar, `bypassed` aplicado tras seleccionar); `rm-ui`: `AppState::{attach_plugin_manager, plugin_choices, set_channel_plugin, set_channel_plugin_bypassed, toggle_channel_plugin_bypass, clear_channel_plugin, cycle_channel_plugin, channel_has_plugin, plugin_status_label, plugin_feature_enabled}`, campos `plugin_id`/`plugin_bypassed` en `ChannelViewModel`/`ChannelModel`, `plugin_bar.slint` + badge `fx`/bypass en `channel_strip.slint`, callbacks `channel-plugin-requested`/`channel-plugin-bypass-toggled` vía `app::wire_plugin_callbacks`; builds sin la feature muestran `"plugins disabled in this build"` y el comando IPC responde `Error`. |
+| Modo exclusivo (M3, feature `exclusive-mode`) | Completo | `rm-audio::exclusive::{ExclusiveMode, ExclusiveOwner}` (flag `AtomicU32` + dueño `AtomicU64`, etiqueta en mutex fuera del hilo de audio), `MonitorMixer::with_exclusive_mode` (solo el dueño se mezcla, al Monitor; resto silenciado; Stream Bus en silencio; soundboard en pausa; sin ducking de canales suspendidos), `AudioEngine::exclusive_mode()`/`build_mixer`, `rm-ipc::SetExclusiveMode{session_guid}`, `AppState::{attach_exclusive_mode,enter_exclusive,leave_exclusive,toggle_channel_exclusive,exclusive_active,exclusive_owner_label}`, botón `EX` en `channel_strip.slint` + banner `exclusive-active/exclusive-owner` en `main.slint`, `app::wire_exclusive_callbacks`/`refresh_exclusive_window`. |
+| Chat de Twitch (M4, feature `chat`) | Completo | `rm-chat`: `error.rs` (`ChatError`), `config.rs` (`ChatConfig`, validación de host/port/nick/token/canales, `pass_command_value`, `is_anonymous`, canales normalizados `#lowercase`), `irc.rs` (parser IRCv3 puro: tags con desescape `\s \: \r \n \\`, prefijo, `PRIVMSG`/`PING`/`PONG`/`001`/`JOIN`/`ERROR`, tope `MAX_LINE_BYTES = 8 KiB`), `transport.rs` (`ChatTransport` + `LineRead::{Line,Eof,WouldBlock}` + `MemoryTransport`), `client.rs` (`ChatClient`: handshake `CAP REQ`/`PASS`/`NICK`/`JOIN`, presupuesto `HANDSHAKE_MAX_LINES = 32`, respuesta `PONG`, eventos en cola acotada `CHAT_EVENT_CHANNEL_CAPACITY = 64`, `drain_events`, `say()` con sanitizado y `MAX_OUTGOING_CHARS = 500`), `tcp.rs` (`TcpTransport` con timeouts de lectura/escritura, framing CRLF y `TcpTransportFactory`), `runtime.rs` (`ChatRuntime`: hilo dedicado `rm-chat` con runtime Tokio multi-hilo propio — hilo #7 de §0.5 — y `stop()` con join). `rm-ipc::SetChatChannel{channel}`; `rm-ui/src/chat.rs` (`ChatBridge`, tope `MAX_VISIBLE_MESSAGES = 8`, variables `RUSTMIXER_TWITCH_{TOKEN,NICK,HOST,PORT}`), `AppState::{attach_chat_bridge, chat_bridge, poll_chat, connect_chat, disconnect_chat, set_chat_transport}`, `ChatTransportProvider`, `chat_bar.slint` en `main.slint` (`chat-enabled`/`chat-status`/`chat-transcript`/`chat-channel`, callbacks `chat-connect-requested`/`chat-disconnect-requested`), `app::{wire_chat_callbacks, refresh_chat_window, refresh_chat_disabled}`. En builds sin `chat` la barra queda deshabilitada y el comando IPC responde `Error`. |
+
+### Notas de diseño de lo implementado
+
+- **`Gain`** (`rm-dsp`): `DEFAULT_RAMP_MS = 10` (480 frames a 48 kHz, 1 frame
+  por paso, ambos canales con el mismo valor). `square(0) > silence` para
+  `gain_db = -inf`. `MAX_GAIN_DB = 12.0` rechaza por encima con
+  `DspError::InvalidParameter`.
+- **Persistencia atómica** (`rm-config`): se escribe `<perfil>.toml.tmp`, se
+  hace `sync_all()` y se renombra sobre `<perfil>.toml`; en error se borra el
+  temporal. Los nombres de perfil se validan contra los 9 caracteres
+  prohibidos en Windows y contra `.`/espacios al inicio o fin.
+- **Poda de backups**: "más de 30 días" = edad **estrictamente mayor** que
+  `max_age_days`; "más de 50 archivos" = se eliminan los más antiguos hasta
+  dejar exactamente `max_files`. Solo se tocan archivos regulares.
+- **`AppState`** (`rm-ui`): las transiciones (`set_channel_volume`,
+  `toggle_channel_mute`, `set_master_volume`, `set_master_mute`) son `&mut self`,
+  con clamping y sin pánicos aunque el índice esté fuera de rango o el nombre de
+  bus sea desconocido. Los callbacks Slint toman el `Arc<Mutex<AppState>>` y no
+  bloquean en I/O.
+- **Idioma**: `dashboard` de i18n con claves espejo de los textos visibles;
+  `"en"` es el default efectivo (`effective_language`).
+
+---
+
+11. **`unsafe` en `rm-ipc` (desviación necesaria):** §6.3 prohíbe `unsafe` en
+    `rm-ipc`, pero `windows` 0.62 expone `CreateNamedPipeW` y `ConnectNamedPipe`
+    como `unsafe fn` y no ofrece wrapper seguro de named pipes; el crate
+    `tokio`/`named-pipes` está prohibido por §0.1. `rm-ipc/src/server.rs`
+    contiene cuatro bloques `unsafe` mínimos (crear, conectar, cerrar en error,
+    envolver en `File`), cada uno con comentario `// SAFETY:` de tres partes y
+    handle siempre propietario de un RAII (`std::fs::File`). Alternativa
+    descartada: añadir la crate `uds_windows`/`windows-sys` (fuera de §0.1).
+12. **`rm-ui/src/hotkeys.rs`:** el mapa de hotkeys se registra una vez al
+    arranque; `HotkeyManager::replace` permite reregistrar desde el hilo de UI.
+    `global-hotkey` 0.6 exige el message loop Win32 en el mismo hilo que creó
+    el manager: el manager se crea en el hilo principal (donde corre Slint) y
+    el poll ocurre en el timer de UI de 50 ms.
+13. **Harness de verificación versionado (`tools/linux-verify/`):** además de
+    los stubs, el harness incluye `fetch-crates.sh` (descarga y parchea los
+    manifests de `serde`, `serde_json`, `toml`, `thiserror`, `tracing`,
+    `indexmap`, `winnow`, `crossbeam-*`, etc. para usar rutas locales y
+    eliminar herencia de workspace/`[lints]`), `bootstrap.sh`, `run-tests.sh`
+    y `mutate.py` (287 mutantes, informe JSON en
+    `tools/linux-verify/mutants-report.json`, ignorado por git). No es miembro
+    del workspace principal y no entra en el producto.
+14. **`rm-config` re-exporta `DspConfig`:** `rm-config::types` re-exporta
+    `rm_dsp::types::DspConfig` además de `ChannelProfile`/`BusKind`/`SessionGuid`
+    para que consumidores y tests construyan `ChannelProfile` sin depender
+    directamente de `rm-dsp`.
+15. **Soundboard sin remuestreo (feature `soundboard`):** el documento canónico
+    (§3.11) no fija el formato de los clips. Decisión: solo se aceptan WAV al
+    formato interno de §0.4 — **48 kHz**, 1 o 2 canales, PCM 16 bits o float
+    32 bits — y los demás se rechazan con `AudioError::Soundboard`. No se
+    remuestrea (evita añadir `rubato` al camino de audio y mantiene el coste
+    de mezcla constante). Duración máxima: **60 s** (`MAX_CLIP_FRAMES`).
+16. **Directorio de clips del soundboard:** `%LOCALAPPDATA%\RustMixer\soundboard\*.wav`
+    (`SoundboardBridge::for_base_path` lo deriva de `RustMixerPaths`), con el
+    *stem* del archivo como id de clip y extensión comparada sin distinguir
+    mayúsculas. Los archivos inválidos se registran en el log y se omiten sin
+    abortar la carga.
+17. **Ajustes de clip en memoria:** el bus (Monitor por defecto) y el volumen
+    (1.0) de cada clip viven en `SoundboardBridge` y se conservan a través de
+    `reload()`; no se persisten en el perfil en este hito. El comando IPC
+    `trigger_soundboard` ignora esos ajustes y usa el bus/volumen explícitos de
+    la petición (validados con `clamp_volume` sobre `0.0..=1.0`).
+19. **Modo exclusivo sin endpoints exclusivos reales (feature `exclusive-mode`):**
+    el documento canónico solo nombra la feature. Decisión: el modo exclusivo es
+    una **suspensión lógica** del mix — `rm-audio::exclusive::ExclusiveMode`
+    (flag `AtomicU32` + id de dueño `AtomicU64` + etiqueta tras un mutex que el
+    hilo de audio nunca toma). Mientras hay dueño, `MonitorMixer` solo procesa
+    ese canal (enrutado al **Monitor Bus** aunque su bus normal sea Stream), el
+    resto de canales se drena pero no se mezcla, sus medidores y su
+    *clip hold* se ponen a cero, el soundboard queda en pausa (los disparos
+    encolados no se consumen hasta salir) y el bloque del **Stream Bus es
+    silencio**. No se abre el endpoint en `AUDCLNT_SHAREMODE_EXCLUSIVE`.
+20. **Duckings en modo exclusivo:** los canales suspendidos no contribuyen al
+    OR de disparadores de ducking; el dueño sí. Así una app callada puede
+    sonar sin que un canal suspendido la atenúe.
+21. **Control del modo exclusivo:** botón `EX` por canal en
+    `channel_strip.slint`, banner con botón `Release` en `main.slint`
+    (`exclusive-active` / `exclusive-owner`), `AppState::{attach_exclusive_mode,
+    enter_exclusive, leave_exclusive, toggle_channel_exclusive}`, y comando IPC
+    `set_exclusive_mode { session_guid }` (`""` = salir). El dueño se libera
+    solo cuando su sesión desaparece (`SessionEvent::Disappeared`). En builds
+    sin `exclusive-mode` el comando IPC responde `Error`.
+22. **Cola de disparos acotada:** `Soundboard::trigger` usa un canal
+    `bounded(64)` con `try_send`, de modo que un burst nunca bloquea al hilo de
+    UI ni al hilo de audio (§3.1); con la cola llena devuelve `false`
+    ("soundboard queue full"). El render tiene como máximo **16 voces**
+    simultáneas y descarta la más antigua (`SOUNDBOARD_MAX_VOICES`). Las voces
+    se mezclan en el bloque del bus **antes** de la ganancia de máster, de modo
+    que el mute/volumen del máster las afecta igual que al resto del bus.
+23. **Chat de Twitch sobre IRC/TCP sin TLS (feature `chat`):** el documento
+    canónico fija Twitch IRC con `tokio` aislado, pero no incluye una crate TLS
+    (y crates.io no es alcanzable aquí). `rm-chat` implementa el protocolo IRC
+    completo sobre una abstracción de líneas (`ChatTransport`/`LineRead`): el
+    parser IRCv3, la configuración, el handshake (`CAP REQ`/`PASS`/`NICK`/
+    `JOIN`), `PING`/`PONG`, la cola acotada de eventos y el runtime Tokio
+    (hilo `rm-chat`, hilo #7 de §0.5, nunca toca el audio) están cubiertos por
+    tests con `MemoryTransport`, y `TcpTransport` añade el framing CRLF real
+    sobre `TcpStream` con timeouts (probado con un servidor loopback en los
+    tests). El endpoint por defecto sigue siendo `irc.chat.twitch.tv:6697`;
+    para producción real sobre TLS basta envolver el `TcpStream` en un
+    `Stream` TLS que implemente la misma interfaz de líneas (`ChatTransport`),
+    sin tocar `client.rs` ni el runtime. Documentado como desviación hasta
+    disponer de una crate TLS vendorizada (p. ej. `rustls`/`tokio-rustls`).
+24. **Autenticación y sólo lectura:** `ChatConfig::validate` exige al menos un
+    canal, rechaza nicks con espacios, tokens > 256 bytes o con espacios,
+    puertos 0 y `send_enabled` sin token (`justinfanNNNN` no puede publicar).
+    `ChatClient::say` vuelve a comprobar `send_enabled` y que la sesión no sea
+    anónima, elimina caracteres de control (un `
+` inyectaría un segundo
+    comando IRC) y recorta a 500 caracteres. El token nunca aparece en `Debug`
+    (se muestra sólo `token_len`). Variables de entorno admitidas por el puente
+    UI: `RUSTMIXER_TWITCH_TOKEN`, `RUSTMIXER_TWITCH_NICK`,
+    `RUSTMIXER_TWITCH_HOST`, `RUSTMIXER_TWITCH_PORT`.
+25. **Superficie UI/IPC del chat:** `chat_bar.slint` es la única superficie de
+    chat; en builds sin `chat` la barra se publica deshabilitada
+    (`AppState` no tiene `chat_bridge`) y `SetChatChannel` responde
+    `Error("chat feature is disabled in this build")`. Con `chat`, un canal
+    vacío desconecta (`Error("chat is not connected")` si no había sesión) y
+    un canal inválido responde `Error` con el motivo de validación. El
+    transporte lo inyecta `ChatTransportProvider` (producción:
+    `TcpTransportFactory`; tests: `HoldOpenFactory`), de modo que la UI nunca
+    abre sockets en tests. El bridge recorta el transcript a 8 líneas
+    (`MAX_VISIBLE_MESSAGES`) y se desconecta solo si llega
+    `ChatEvent::Disconnected`.
+26. **Host de plugins como frontera de traits (feature `clap-plugins`):** el
+    documento canónico nombra `clack-host` (y el wrapper CLAP-VST3) para
+    Windows, pero `clack-host` y el SDK de VST3 no son vendorizables en este
+    entorno offline y crates.io/red no están disponibles. `rm-audio::plugins`
+    define la **frontera** exacta que consume el mezclador: `PluginHost`
+    (`scan` → `Vec<PluginDescriptor>`, `instantiate` → `Box<dyn PluginInstance>`)
+    y `PluginInstance` (`process(&mut [f32], frames)` in-place, `reset`,
+    `descriptor`, `is_bypassed`/`set_bypassed`). Un host `clack-host` o VST3
+    real sólo implementa esos dos traits; no cambian el mezclador, el protocolo
+    IPC ni la UI. Para ejercitar el camino completo sin archivos dinámicos se
+    incluyen dos **efectos nativos** (`native:gain-trim`, `native:passthrough`)
+    y `NativePluginHost`; el formato `Native` los distingue de `Clap`/`Vst3`
+    (todos los formatos comparten `PluginDescriptor`, validación y buzón).
+    Orden en el canal: la cadena DSP integrada (ganancia → puerta → de-esser →
+    EQ → compresor → limitador → ducking) y **después** el plugin, **antes** de
+    la mezcla al bus, de modo que el fader/mute del canal y los másteres siguen
+    gobernando la salida del plugin. Sin bloqueo en el hilo de audio: el slot
+    sólo usa `try_lock` sobre el buzón (si está contendido, el comando espera
+    al siguiente bloque) y el host se consulta **únicamente** en el hilo de UI
+    (que instancia el plugin y envía `Box<dyn PluginInstance>` por el buzón).
+    La feature de `rm-ui` (`clap-plugins = ["rm-audio/clap-plugins"]`) activa
+    la de `rm-audio` para que la frontera viva en el crate de audio y la UI no
+    duplique tipos; sigue sin estar en `default`.
+    Un solo slot por canal (`MAX_PLUGINS_PER_CHANNEL = 1`); los instrumentos se
+    rechazan con `PluginError::NotAnEffect` (`is_effect == false`) y el
+    identificador se limita a 96 caracteres sin espacios. Los plugins no
+    participan en el modo exclusivo distinto del resto del canal (el canal
+    suspendido no se procesa, así que su plugin tampoco suena) y no se
+    persisten en el perfil (selección efímera de sesión).
+
+27. **Corrección de deriva Monitor↔Stream con `rubato` real (§0.5 hilo #4, §1):**
+    `crates/rm-audio/src/drift.rs` implementa el `SlipResampler` que el
+    documento canónico exige cuando el Monitor Bus y el Stream Bus apuntan a
+    endpoints distintos (`drift::stream_needs_drift_correction`, comparación de
+    `monitor_device_id` con `stream_device_id`; con ambos en el endpoint por
+    defecto no se remuestrea). Es un `rubato::SincFixedOut` de bloques de 480
+    frames estéreo (sinc de 64 taps, ventana Blackman-Harris², sobremuestreo 16,
+    corte 0.95, interpolación cúbica; ~33 µs por bloque, 0.3 % del presupuesto
+    de 10 ms) con un **controlador proporcional** `DriftController` que fija el
+    ratio en `1.0 ± 0.5 %` (`MAX_RELATIVE_RATIO_DELTA = 0.005`, ganancia
+    `0.001`) según el llenado de la cola respecto al objetivo de 1 920 frames
+    (mitad de los 8 bloques). Un FIFO interno entrega exactamente los frames que
+    pide el cliente de render, acotado a `wanted/block + 2` pasadas por bloque
+    para que el hilo de audio nunca pueda quedar girando; un fallo del
+    resampler emite silencio y registra un `warn` (§4.5, nunca pánico). El motor
+    decide `needs_drift` en `AudioEngine::start` y lo pasa a
+    `StreamBusThread::spawn(device_id, consumer, drift)`; el hilo lo expone en
+    `is_drift_corrected()`. `StreamRenderSource::with_drift` cae a pass-through
+    si `rubato` rechaza la configuración. El harness offline ahora vendoriza
+    **`rubato` 0.16.2 real** desde GitHub codeload (con `num-integer`,
+    `num-traits`, `autocfg`; backend FFT opcional desactivado porque
+    `realfft`/`num-complex` no están vendorizados) y se eliminó el stub
+    `stubs/rubato`; 14 tests nuevos en `drift.rs` y `stream.rs` cubren el
+    controlador, la construcción (incluido `DspError::ResamplerInit` con bloque
+    de 0 frames), el paso de señal, la deriva y el cableado del motor.
+
+28. **Auto-configuración de sesiones conocidas y badge OBS (§0.6, §0.10):**
+    al llegar `SessionEvent::Appeared`, `AppState::apply_session_event` busca
+    ahora el perfil guardado por `SessionInstanceIdentifier` (clave
+    `SessionGuid`): si existe, el canal nace con el perfil aplicado
+    (`pending = false`, fader/mute/bus/nombre propio, cadena DSP en
+    `dsp_configs`), y si no existe se crea el perfil por defecto y el canal
+    queda en `pending = true`, tal como fija §0.6. Un canal OBS (`obs64.exe`,
+    detección insensible a mayúsculas por nombre de archivo) se marca
+    `loop_warning = true` y **nunca** se enruta al Stream Bus (§0.10): si un
+    perfil antiguo guardaba el bus Stream, se fuerza a Monitor.
+    `SessionEvent::ObsLoopWarning` ya se emite: `session::appeared_events`
+    devuelve `Appeared` seguido de `ObsLoopWarning` para OBS y lo usan el sink
+    COM (`OnSessionCreated`), `observe`, `reconcile` y el bloqueo de
+    `OnSessionCreated`; el evento además fija el badge y limpia el bus Stream en
+    la UI. `audio_bridge::pending_channel_from_event` marca también el OBS por
+    `exe_path`. 8 tests nuevos (`rm-ui` 3, `audio_bridge` 1, `rm-audio` 1 y
+    ajustes) y 8 mutantes nuevos.
+
+29. **Timer de hotkeys arrancado antes de `ui.run()` (§10 Step 9):** el
+    `slint::Timer` que hace `poll()` de `global-hotkey` se creaba y arrancaba
+    *después* de `ui.run()`, pero `ui.run()` no retorna hasta que el bucle de
+    eventos termina, así que ningún hotkey se sondeaba durante la vida de la
+    app. Ahora el timer (y el `HotkeyManager`, creado antes como ya estaba) se
+    arrancan antes de `ui.run()`; `ui.run()` sigue siendo la última llamada
+    bloqueante y `drop(hotkey_timer)` ocurre tras él. La lógica de cada
+    `HotkeyAction` se extrajo a `app::apply_hotkey_action(&mut AppState,
+    &MainWindow, HotkeyAction) -> bool` para cubrirla con test sin ventana
+    (`hotkey_actions_update_the_master_state_and_mirror_it_to_the_window`), con
+    3 mutantes nuevos (m307–m309).
+
+30. **Arranque con Windows y línea de comandos (§0.11):** `rm-audio::autostart`
+    escribe/borra/lee el valor `RustMixer` de
+    `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` con el comando
+    exacto que fija §0.11: `"C:\...\rustmixer.exe" --minimized` (ruta entre
+    comillas dobles + `--minimized`; `autostart_command`, `is_autostart_command`,
+    `enable_autostart`, `disable_autostart`, `read_autostart_command`,
+    `is_autostart_enabled`, `RUN_KEY_PATH`, `AUTOSTART_VALUE_NAME`,
+    `MINIMIZED_FLAG`). Vive en `rm-audio` porque §6.3 solo permite `unsafe`
+    allí y `windows` 0.62 expone `RegCreateKeyExW`/`RegSetValueExW`/
+    `RegQueryValueExW`/`RegDeleteValueW` como `unsafe fn`; cada bloque lleva
+    `// SAFETY:` de tres componentes y el `HKEY` se cierra en un `KeyGuard`
+    RAII. En hosts no Windows las funciones son no-op seguras. `rm-ui::cli`
+    parsea `--minimized` (alias `-m`), `--enable-autostart`,
+    `--disable-autostart`; las dos últimas ejecutan la acción y salen antes de
+    crear la ventana o el motor (punto de entrada para el instalador MSI y
+    scripts), y los argumentos desconocidos se registran y se ignoran. Con
+    `--minimized` la ventana se oculta (`ui.hide()`) y el bucle se conduce con
+    `slint::run_event_loop()` en vez de `ui.run()` (que siempre llama a
+    `show()` primero); el icono de bandeja mantiene vivo el bucle y su menú
+    "Show RustMixer" enseña la ventana. 7 tests nuevos (4 en `autostart`, 3 en
+    `cli`) y 7 mutantes nuevos (m310–m316).
+
+31. **VU meters en dBFS (§0.6):** el motor sigue guardando picos lineales en
+    sus `AtomicF32`, y la frontera UI los convierte con `20.0 * log10(v)`
+    (`app::linear_to_dbfs`, con `v <= 0.0` → `-∞ dB`). El modelo Slint de
+    canales (`ChannelModel::peak_l/peak_r`) y los cuatro másters
+    (`set_master_*_peak_*`, tanto en `sync_to_window` como en
+    `refresh_meters`) reciben ahora **dBFS**, no el valor lineal; los másters
+    publican además un texto `"-6.0 dB"` / `"-inf dB"` (`master_*_peak_text`)
+    que `master_bus.slint` muestra bajo el fader. `vu_meter.slint` trabaja en
+    dBFS: la barra cubre `floor-dbfs` (-60 dBFS, `app::METER_FLOOR_DBFS`) a
+    0 dBFS (`fraction-l/r` con `clamp`), -∞ llena 0, y la zona de color usa
+    los umbrales reales de la spec: `>= -1 dBFS` rojo y `>= -3 dBFS` ámbar
+    (antes 0.891 / 0.708 lineales). `dbfs_to_fraction` centraliza el mapeo
+    para que Slint y los tests coincidan. 1 test nuevo con todas las
+    conversiones y 6 mutantes nuevos (m317–m322).
+
+32. **i18n operativo (§0.6, §6.4, §11.4):** `rm-ui/src/i18n.rs` embebe
+    `ui/i18n/en.toml` y `ui/i18n/es.toml` con `include_str!` (sin dependencia
+    de archivos en tiempo de ejecución), los parsea una vez
+    (`OnceLock<Catalogs>`) con `toml::Table` y aplana `seccion.clave`; las
+    claves no traducidas caen al catálogo inglés y, si tampoco existen, al
+    valor por defecto del llamador (`translate_or`), nunca a cadena vacía.
+    `AppState::language()` delega en `config_bridge::effective_language`;
+    `AppState::ui_labels()` produce un `UiLabels` (títulos de MasterBus,
+    texto de "stream no disponible", botón de mute "M"/"S", badge
+    "pending"/"pendiente" y "! LOOP"/"! BUCLE") y `publish_labels` lo publica
+    en la ventana (`monitor-bus-title`, `stream-bus-title`,
+    `stream-unavailable-text`, `channel-*-text`); `channel_model()` traduce el
+    nombre de reserva "Unknown" (solo ese literal; los nombres reales nunca se
+    tocan) y el estado inicial `status_text` se toma de `app.status-ready`
+    ("ready"/"listo"); los placeholders de dispositivo salen de
+    `bus.monitor-placeholder`/`bus.stream-placeholder`. `main.slint`,
+    `channel_strip.slint` y `master_bus.slint` consumen esas propiedades en
+    lugar de literales. 5 tests nuevos en `i18n` + 1 en `app` y 9 mutantes
+    nuevos (m323–m331).
+
+33. **Temas y modos de vista (§0.6):** `rm-ui/src/theme.rs` resuelve
+    `UiTheme` y `UiViewMode` del perfil. Paletas: `ThemePalette::dark()` y
+    `light()` contienen los 13 tokens de color de `themes/*.slint` en
+    `0xAARRGGBB` (opaco, listo para `slint::Color::from_argb_encoded`);
+    `UiTheme::System` se resuelve a oscuro (el registro `AppsUseLightTheme` no
+    se consulta; queda documentado y logeado) y `UiTheme::Custom` carga
+    `palette.toml` (`parse_palette` acepta `#rrggbb`/`#aarrggbb`, las claves
+    ausentes conservan el valor oscuro, un color inválido conserva solo ese
+    token; la ruta relativa se resuelve contra `paths.profiles`; archivo
+    ausente o TOML roto → paleta oscura). Modos de vista: `view_mode_layout`
+    define geometría y visibilidad (`FullColumn` 820×420 con canales y
+    toolbars, `Compact` 640×320 sin toolbars, `Mini` 400×160 solo buses
+    maestros), `next_view_mode` cicla y `AppState::toggle_mini_mode` alterna
+    Mini↔FullColumn (acción del hotkey `ToggleMiniMode`, que ahora publica el
+    layout y muestra "view mode: Mini/Full Column"). `AppState::publish_theme`
+    y `publish_view_mode` se llaman desde `sync_to_window` y
+    `refresh_meters`; `main.slint` conduce `background`/colores de todos los
+    componentes por propiedades `theme-*`, el tamaño por `view-width`/
+    `view-height`, y oculta la fila de canales (`show-channels`) y las
+    toolbars (`show-toolbars`). 7 tests nuevos (5 en `theme`, 1 en `app`, y el
+    de hotkeys ampliado) y 12 mutantes nuevos (m332–m343, m308 reescrito).
+
+34. **Grabador WAV de diagnóstico (§3.1, feature `diagnostics`):**
+    `crates/rm-audio/src/diagnostics.rs` implementa el grabador que
+    `AudioEngineConfig::diagnostic_wav`/`diagnostic_path` describían y que
+    hasta ahora no tenía consumidor. El hilo de audio **solo** acumula muestras
+    en memoria (chunks de 1 s = 96 000 muestras estéreo,
+    `CHUNK_SAMPLES`) y encola el chunk completo por un canal acotado de 8
+    (`try_send`; si el escritor va atrasado el chunk se descarta y
+    `dropped_chunks()` lo cuenta — nunca bloquea el render). Un hilo escritor
+    por bus (`rm-audio-diag-monitor`/`-stream`) codifica con
+    `soundboard::encode_wav_pcm16` (48 kHz/16 bits) y escribe
+    `monitor-000001.wav`, `stream-000001.wav`, …; las muestras impares de un
+    bloque se arrastran para no partir frames estéreo, un bus silencioso no
+    produce WAV vacío y `finish()`/`Drop` vuelcan el chunk parcial y unen el
+    hilo. `MonitorMixer::with_diagnostics` se activa en
+    `AudioEngine::build_mixer` (`attach_diagnostics`): sin la feature
+    `diagnostics` un `diagnostic_wav=true` registra un `warn` y no graba; con
+    la feature y `diagnostic_path=None` también avisa; un fallo al crear el
+    directorio degrada sin grabación (§4.5). `rm-ui::cli::engine_config`
+    construye la configuración del motor desde `RUSTMIXER_DIAGNOSTIC_WAV`
+    (`1`/`true`/`yes`) y `RUSTMIXER_DIAGNOSTIC_PATH` (por defecto
+    `<logs>/diagnostics`) y `main.rs` la usa al crear el `AudioEngine`. El
+    harness añade la novena ejecución `rm-audio-diag`
+    (`--features diagnostics`). 6 tests nuevos (5 en `diagnostics`, 1 en
+    `engine`, 1 en `cli`) y 9 mutantes nuevos (m344–m352, con la nueva clase
+    `diag` en `mutate.py`).
+
+35. **`SessionEvent::DefaultDeviceChanged` real (§3.1):** el evento se construye
+    ya en el hilo COM. `session::default_device_changed_event(is_render,
+    is_console_role, new_device_id)` (pura, testeable) devuelve el evento solo
+    para endpoints de **render** en el rol **console** con id no vacío; el
+    callback `IMMNotificationClient::OnDefaultDeviceChanged` mapea
+    `flow == eRender` / `role == eConsole` y copia el `PCWSTR` sin retenerlo.
+    `DefaultDeviceSink` (nuevo `#[implement(IMMNotificationClient)]`) se
+    registra con `IMMDeviceEnumerator::RegisterEndpointNotificationCallback`
+    dentro de `ComSessionManager::new` (el enumerador se guarda como campo
+    para poder desregistrar en `Drop`); un fallo de registro se registra y el
+    descubrimiento de sesiones sigue funcionando (§4.5). En la UI,
+    `AppState::apply_session_event` guarda el nuevo id en
+    `monitor_device_changed_to`: `monitor_device_label()` lo muestra cuando no
+    hay `monitor_device_id` explícito en el perfil (el pin del usuario manda)
+    y el estado pasa a `"default output device changed: <id>"`. 3 tests nuevos
+    (1 en `session`, 1 en `app`, el helper ya cubierto) y 7 mutantes nuevos
+    (m353–m359).
+
+---
+
+## 4. Próximos pasos recomendados
+
+1. En un host **Windows con Rust ≥ 1.95**: `cargo check --workspace --all-features`,
+   corregir cualquier aviso de Clippy que no se haya podido ver aquí, generar
+   `Cargo.lock` y commitearlo.
+2. **Validación en Windows real (Product 1):** apertura del endpoint
+   (`RenderClient::open_default`), hilo MTA y recepción de `SessionEvent` con
+   sesiones reales; ajustar si `WAVEFORMATEX` debe ser `WAVEFORMATEXTENSIBLE`.
+3. **Validación en Windows real (Product 2):** `CaptureWorker` con un proceso
+   real (Spotify/Discord), `RenderClient::open_device_by_id` contra el
+   dispositivo virtual `"RustMixer Stream"`, y la cola `StreamBlockQueue` desde
+   el hilo #4. Verificar latencia Monitor Bus < 30 ms y CPU < 10 % (§9.3).
+4. **Product 3 (feature-gated, no en default):**
+   - **Editor de DSP (hecho):** `rm-ui/src/dsp_editor.rs` (modelo puro del
+     borrador `DspConfig` con clamp por etapa y validación `DspChain`),
+     `rm-ui/ui/components/dsp_panel.slint` + `dsp_slider.slint` (overlay en
+     `main.slint`, botón `fx` en `channel_strip.slint`), y en `app.rs`: mapa
+     `dsp_configs` por GUID, `open/close/dsp_toggle_stage/dsp_set_param/
+     dsp_set_eq_band/dsp_reset/dsp_commit`, `DspSink` hacia
+     `AudioEngine::set_channel_dsp_config`, `dsp_model`/`refresh_dsp_panel`,
+     persistencia en el perfil (incluido `save_on_close`) y recarga al
+     aparecer la sesión o al cambiar de perfil.
+   - **Soundboard (hecho):** `rm-audio/src/soundboard.rs` (decodificador WAV
+     interno, cola acotada de disparos, hasta 16 voces, `SoundboardPlayer`
+     mezclando por bus antes del máster), `MonitorMixer::with_soundboard` +
+     `AudioEngine::soundboard()`, comandos IPC `trigger_soundboard` /
+     `stop_soundboard`, `rm-ui/src/soundboard.rs` (`SoundboardBridge` sobre
+     `%LOCALAPPDATA%\RustMixer\soundboard\*.wav`), `soundboard_bar.slint` y
+     `AppState`/`app.rs` (`wire_soundboard_callbacks`, `refresh_soundboard_window`).
+     Builds sin la feature responden `Error` a ambos comandos IPC.
+   - **Modo exclusivo (hecho):** `rm-audio/src/exclusive.rs` (handle
+     compartido), suspensión en `MonitorMixer::render_block`, comando IPC
+     `set_exclusive_mode`, botón `EX` por canal y banner con `Release`, con
+     liberación automática si la sesión dueña desaparece.
+   - **Chat de Twitch (hecho):** `rm-chat` (parser IRCv3, `ChatConfig`,
+     `ChatClient`, `ChatTransport`/`MemoryTransport`/`TcpTransport`,
+     `ChatRuntime` sobre Tokio en hilo dedicado), `rm-ui/src/chat.rs`
+     (`ChatBridge`), `ChatBar` en `main.slint`, `SetChatChannel` en el API IPC
+     y `app::{wire_chat_callbacks, refresh_chat_window, refresh_chat_disabled}`.
+   - **Plugins VST3/CLAP (hecho):** `rm-audio/src/plugins.rs` (frontera
+     `PluginHost`/`PluginInstance`, efectos nativos `native:gain-trim` y
+     `native:passthrough`, buzón por canal `PluginMailbox`/`PluginSlot`,
+     `PluginManager`), integración en `ChannelProcessor`/`MonitorMixer`/
+     `AudioEngine`, comando IPC `set_channel_plugin`, `PluginBar` + badge `fx`
+     y bypass en `channel_strip.slint`, y `app::{wire_plugin_callbacks}`.
+     Queda como trabajo de host real implementar `PluginHost` sobre
+     `clack-host`/VST3 (desviación 26).
+
+---
+
+## 5. Cierre del proyecto (hitos M1–M6)
+
+Los cinco hitos de Product 3 y el cierre se completaron en la rama
+`arena/37e8c166-rustmixer`, cada uno con harness offline verde, 100 % de
+mutantes muertos y notas actualizadas:
+
+| Hito | Commit | Contenido | Tests (hasta ese hito) | Mutantes |
+| :--- | :--- | :--- | :---: | :---: |
+| M1 | `4ba4505` | Editor de DSP por canal (`dsp_editor.rs`, `dsp_panel.slint`, `DspSink` → `set_channel_dsp_config`, persistencia en el perfil) | acumulado hasta el hito | acumulado hasta el hito |
+| M2 | `bb7bfd8` | Soundboard (`rm-audio::soundboard`, `SoundboardBridge`, `soundboard_bar.slint`, IPC `trigger_soundboard`/`stop_soundboard`) | ↑ | ↑ |
+| M3 | `82497cb` | Modo exclusivo (`rm-audio::exclusive`, suspensión en el mezclador, IPC `set_exclusive_mode`, botón `EX` + banner) | ↑ | ↑ |
+| M4 | `3871fd9` | Chat de Twitch (`rm-chat`, `ChatBridge`, `chat_bar.slint`, IPC `set_chat_channel`, hilo Tokio #7 aislado) | 15 ejecuciones / 738 tests | 227/227 |
+| M5 | `b8e2a0d` | Host de plugins (`rm-audio::plugins`, efectos nativos, buzón por canal, `PluginManager`, IPC `set_channel_plugin`, `plugin_bar.slint` + badge `fx`/bypass) | 18 ejecuciones / 994 tests | 287/287 |
+| M6 | `aec28ae` | Cierre: README, notas, fila IPC actualizada y resumen de hitos (sin cambios de código) | 18 ejecuciones / 994 tests | 287/287 |
+| M7 | `f3b569a` | Corrección de deriva Monitor↔Stream (`rm-audio::drift` sobre `rubato` 0.16.2 real, §0.5 hilo #4, §1), cableado en `StreamBusThread`/`AudioEngine::start`, `rubato` vendorizado en el harness en lugar del stub | 18 ejecuciones / 1018 tests | 298/298 |
+| M8 | `6622e4e` | Auto-configuración de sesiones conocidas por GUID y emisión de `ObsLoopWarning` (§0.6, §0.10) | 18 ejecuciones / 1058 tests | 306/306 |
+| M9 | `a0a054c` | Timer de hotkeys arrancado antes de `ui.run()` y acción de hotkey extraída a `app::apply_hotkey_action` (§10 Step 9) | 18 ejecuciones / 1068 tests | 309/309 |
+| M10 | `3f67d19` | Arranque con Windows (§0.11: valor `Run` = `"…\rustmixer.exe" --minimized` en `rm-audio::autostart`) y opciones de línea de comandos (`--minimized`, `--enable-autostart`, `--disable-autostart`) en `rm-ui::cli` | 18 ejecuciones / 1136 tests | 316/316 |
+| M11 | `3b7bd3c` | VU meters en dBFS (§0.6): `linear_to_dbfs`/`dbfs_to_fraction`/`dbfs_text`, modelo de canales y másters en dBFS, `vu_meter.slint` sobre dBFS con zona -1/-3 dBFS | 18 ejecuciones / 1146 tests | 322/322 |
+| M12 | `6996c85` | i18n real (§0.6, §6.4, §11.4): `rm-ui::i18n` carga `ui/i18n/{en,es}.toml` embebidos, `AppState::ui_labels`/`publish_labels` traducen títulos de bus, placeholders, mute y badges | 18 ejecuciones / 1206 tests | 331/331 |
+| M13 | `2c8747b` | Temas y modos de vista (§0.6): `rm-ui::theme` (paletas oscuro/claro/system/custom `palette.toml`, geometría y filas por modo, ciclo y toggle Mini), `publish_theme`/`publish_view_mode`, `main.slint` con propiedades de paleta y visibilidad | 18 ejecuciones / 1276 tests | 343/343 |
+| M14 | `c3c5769` | Grabador WAV de diagnóstico (§3.1 `diagnostic_wav`/`diagnostic_path`, feature `diagnostics`): `rm-audio::diagnostics` con hilo escritor y chunks de 1 s, cableado en `MonitorMixer::render_block`/`AudioEngine::build_mixer`, `rm-ui::cli::engine_config` desde `RUSTMIXER_DIAGNOSTIC_WAV`/`_PATH` | 19 ejecuciones / 1425 tests | 352/352 |
+| M15 | este commit | `SessionEvent::DefaultDeviceChanged` real (§3.1): `session::default_device_changed_event` + `IMMNotificationClient` (`DefaultDeviceSink`) registrado en `ComSessionManager`, UI actualiza etiqueta del Monitor y estado | 19 ejecuciones / 1438 tests | 358/358 |
+
+### Estado final de verificación
+
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 1438 tests, todas
+  verdes** (rm-dsp 63, rm-audio 128, rm-audio+`clap-plugins` 143,
+  rm-audio+`diagnostics` 128, rm-config 33, rm-ipc 24, rm-chat 2/36,
+  rm-watchdog 3, rm-ui 79/87/83/94/79/88/94/102/82/90).
+- `python3 tools/linux-verify/mutate.py` → **358/358 mutantes muertos**, sin
+  patrones perdidos.
+- `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
+  `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son
+  feature-gated y ninguno entra en `default`.
+- Pendiente fuera de este entorno (documentado en §4): compilación y QA en un
+  host Windows real (`cargo clippy --workspace --all-features`, `cargo fmt
+  --check`, `Cargo.lock`, validación de WASAPI/pipe/Slint reales y las métricas
+  de §9.3), y el host `clack-host`/VST3 real sobre la frontera de traits
+  (desviación 26).

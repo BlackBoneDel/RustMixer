@@ -1,0 +1,320 @@
+#[edition = "1.19"]
+// channel_strip.slint — one audio session column: name, bus badge, VU meter,
+// fader, mute button, DSP button and the pending / loop / error badges.
+
+import { Fader } from "fader.slint";
+import { VuMeter } from "vu_meter.slint";
+
+export component ChannelStrip inherits Rectangle {
+    in property <string> name: "Unknown";
+    in property <float> volume: 1.0;
+    // Peaks in dBFS (§0.6); -inf dB = silence.
+    in property <float> peak-l: -1000.0;
+    in property <float> peak-r: -1000.0;
+    in property <bool> muted: false;
+    in property <bool> clipped: false;
+    in property <bool> pending: false;
+    in property <bool> loop-warning: false;
+    in property <bool> has-error: false;
+    in property <string> bus: "Monitor";
+    // Translated badge/label strings published by Rust (`rm-ui::i18n`).
+    in property <string> pending-text: "pending";
+    in property <string> loop-text: "! LOOP";
+    in property <string> mute-text: "M";
+    in property <string> muted-text-label: "Muted";
+    // Product 3 exclusive mode: true while this channel owns the output.
+    in property <bool> exclusive: false;
+    // Product 3 plugin slot: selected plugin id (empty = none) and bypass.
+    in property <string> plugin-id: "";
+    in property <bool> plugin-bypassed: false;
+
+    in property <color> surface: #2a2a3c;
+    in property <color> text: #cdd6f4;
+    in property <color> muted-text: #a6adc8;
+    in property <color> accent: #61afef;
+    in property <color> border: #45475a;
+    in property <color> error: #f38ba8;
+
+    callback volume-changed(float);
+    callback mute-toggled();
+    callback bus-toggled();
+    callback move-left();
+    callback move-right();
+    callback dsp-requested();
+    callback exclusive-toggled();
+    callback plugin-toggled();
+    callback plugin-bypass-toggled();
+
+    width: 96px;
+    height: 260px;
+    background: root.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.has-error ? root.error : root.border;
+
+    // Session name.
+    Text {
+        x: 8px;
+        y: 4px;
+        width: parent.width - 16px;
+        height: 18px;
+        text: root.name;
+        color: root.muted ? root.muted-text : root.text;
+        font-size: 12px;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+
+    // Bus badge: click toggles Monitor <-> Stream.
+    Rectangle {
+        x: 10px;
+        y: 22px;
+        width: parent.width - 20px;
+        height: 16px;
+        background: root.bus == "Stream" ? root.accent : root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.bus;
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.bus-toggled(); }
+        }
+    }
+
+    // VU meter (left of the fader).
+    VuMeter {
+        x: 12px;
+        y: 42px;
+        width: 14px;
+        height: 142px;
+        peak-l: root.peak-l;
+        peak-r: root.peak-r;
+        clipped: root.clipped;
+    }
+
+    // Fader (right of the meter).
+    Fader {
+        x: 40px;
+        y: 42px;
+        width: 24px;
+        height: 142px;
+        value: root.volume;
+        accent: root.accent;
+        changed(v) => { root.volume-changed(v); }
+    }
+
+    // Move-left / move-right buttons (channel order, §3.3 profile.order).
+    Rectangle {
+        x: 64px;
+        y: 42px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "<";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.move-left(); }
+        }
+    }
+
+    Rectangle {
+        x: 64px;
+        y: 68px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: ">";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.move-right(); }
+        }
+    }
+
+    // DSP editor button (Product 3): opens the per-channel DspPanel.
+    Rectangle {
+        x: 64px;
+        y: 94px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "fx";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.dsp-requested(); }
+        }
+    }
+
+    // Exclusive-mode button (Product 3): hands the output to this channel.
+    Rectangle {
+        x: 64px;
+        y: 120px;
+        width: 24px;
+        height: 22px;
+        background: root.exclusive ? root.error : root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "EX";
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.exclusive-toggled(); }
+        }
+    }
+
+    // Plugin badge (Product 3, feature `clap-plugins`): shows the loaded
+    // plugin id, dimmed while bypassed. Click cycles the plugin picker
+    // (none -> each plugin offered by the host -> none).
+    Rectangle {
+        x: 8px;
+        y: 146px;
+        width: parent.width - 16px;
+        height: 22px;
+        background: root.plugin-id == "" ? root.border : (root.plugin-bypassed ? root.border : root.accent);
+        border-radius: 4px;
+
+        Text {
+            x: 2px;
+            y: 1px;
+            width: parent.width - 4px;
+            height: parent.height - 2px;
+            text: root.plugin-id == "" ? "fx: none" : root.plugin-id;
+            color: root.text;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        TouchArea {
+            clicked => { root.plugin-toggled(); }
+        }
+    }
+
+    // Plugin bypass toggle (Product 3): green while the plugin runs, grey
+    // while it is bypassed or when the slot is empty.
+    Rectangle {
+        x: 8px;
+        y: 172px;
+        width: parent.width - 16px;
+        height: 16px;
+        background: (root.plugin-id != "" && !root.plugin-bypassed) ? root.accent : root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.plugin-bypassed ? "bypassed" : "on";
+            color: root.text;
+            font-size: 9px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.plugin-bypass-toggled(); }
+        }
+    }
+
+    // Mute button.
+    Rectangle {
+        x: 12px;
+        y: 192px;
+        width: parent.width - 24px;
+        height: 26px;
+        background: root.muted ? root.error : root.accent;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.muted ? root.muted-text-label : root.mute-text;
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.mute-toggled(); }
+        }
+    }
+
+    // Badges (pending / loop / error) in a single row.
+    if root.loop-warning : Text {
+        x: 8px;
+        y: 226px;
+        width: parent.width - 16px;
+        height: 16px;
+        text: root.loop-text;
+        color: root.error;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+
+    if root.pending && !root.loop-warning : Text {
+        x: 8px;
+        y: 226px;
+        width: parent.width - 16px;
+        height: 16px;
+        text: root.pending-text;
+        color: root.muted-text;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+
+    if root.has-error : Text {
+        x: 8px;
+        y: 242px;
+        width: parent.width - 16px;
+        height: 16px;
+        text: "error";
+        color: root.error;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+}

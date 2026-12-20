@@ -1,0 +1,62 @@
+#[edition = "1.19"]
+// fader.slint — vertical linear fader, 0.0..=1.0 (shown as 0..100%).
+//
+// The thumb follows the pointer while the user drags: `TouchArea` reports the
+// relative y position of the pointer and the fader converts it to the
+// 0.0..=1.0 range (top = max, bottom = min). Only changes coming from the
+// pointer emit `changed`, so a value written from Rust never echoes back.
+
+export component Fader inherits Rectangle {
+    in-out property <float> value: 1.0;
+    in property <float> min-value: 0.0;
+    in property <float> max-value: 1.0;
+    in property <color> accent: #61afef;
+    in property <color> track: #181825;
+    in property <length> thumb-height: 14px;
+    callback changed(float);
+
+    width: 24px;
+    height: 120px;
+    background: track;
+    border-radius: 4px;
+
+    // Clamp is expressed with ternary expressions: Slint has no clamp().
+    property <float> normalized: root.max-value == root.min-value
+        ? 0.0
+        : ((min(root.value, root.max-value) - root.min-value) / (root.max-value - root.min-value));
+    property <length> thumb-y: (root.height - root.thumb-height) * (1.0 - root.normalized);
+
+    // The thumb: a raised handle showing the current position.
+    Rectangle {
+        width: parent.width;
+        height: root.thumb-height;
+        y: root.thumb-y;
+        background: root.accent;
+        border-radius: 4px;
+    }
+
+    // Pointer interaction: map the pointer position to the value range.
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+
+        moved => {
+            // `self.mouse-y` is relative to the touch area. Map the usable
+            // track (height - thumb) so the thumb centre reaches both ends.
+            property <length> travel: root.height - root.thumb-height;
+            property <float> ratio: travel <= 0px
+                ? 0.0
+                : 1.0 - (self.mouse-y / travel);
+            property <float> clamped: ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
+            property <float> next: root.min-value + clamped * (root.max-value - root.min-value);
+            if (abs(next - root.value) > 0.0005) {
+                root.value = next;
+                root.changed(next);
+            }
+        }
+
+        mouse-cursor: pointer;
+    }
+}
