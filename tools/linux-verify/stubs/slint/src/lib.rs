@@ -373,6 +373,20 @@ impl Weak {
     }
 }
 
+/// Mirror of `slint::ComponentHandle` (the real trait that carries `run`,
+/// `show`, `hide`, `as_weak` and `clone_strong` for generated components).
+pub trait ComponentHandle: Sized {
+    /// Mirrors `ComponentHandle::as_weak`.
+    fn as_weak(&self) -> Weak;
+    /// Mirrors `ComponentHandle::clone_strong`.
+    #[must_use]
+    fn clone_strong(&self) -> Self;
+    /// Mirrors `ComponentHandle::show`.
+    fn show(&self) -> Result<(), PlatformError>;
+    /// Mirrors `ComponentHandle::hide`.
+    fn hide(&self) -> Result<(), PlatformError>;
+}
+
 impl MainWindow {
     /// Creates the window instance.
     ///
@@ -994,6 +1008,21 @@ impl TrayIcon {
         if let Some(cb) = self.callbacks.borrow_mut().toggle_monitor_mute.as_mut() {
             cb();
         }
+    }
+}
+
+impl ComponentHandle for MainWindow {
+    fn as_weak(&self) -> Weak {
+        MainWindow::as_weak(self)
+    }
+    fn clone_strong(&self) -> Self {
+        MainWindow::clone(self)
+    }
+    fn show(&self) -> Result<(), PlatformError> {
+        MainWindow::show(self)
+    }
+    fn hide(&self) -> Result<(), PlatformError> {
+        MainWindow::hide(self)
     }
 }
 

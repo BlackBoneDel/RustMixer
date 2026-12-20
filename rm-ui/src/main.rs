@@ -76,6 +76,7 @@ mod soundboard;
 
 use crate::app::ChannelsRefresh;
 use crate::ui::{MainWindow, TrayIcon};
+use slint::ComponentHandle;
 use anyhow::Context;
 use once_cell::sync::OnceLock;
 use parking_lot::Mutex;

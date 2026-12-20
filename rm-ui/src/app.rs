@@ -13,6 +13,7 @@ use crate::dsp_editor::{DspEditor, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB};
 use crate::ui::{
     ChannelModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel,
 };
+use slint::ComponentHandle;
 use anyhow::Context;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
