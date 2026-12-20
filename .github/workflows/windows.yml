@@ -1,0 +1,57 @@
+name: windows
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Generate Cargo.lock
+        run: cargo generate-lockfile
+
+      - name: Upload Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cargo.lock
+          path: Cargo.lock
+
+      - name: cargo check
+        run: cargo check --workspace --all-features
+
+      - name: cargo test
+        run: cargo test --workspace --all-features
+
+      - name: cargo build (release)
+        run: cargo build --release --workspace --all-features
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustmixer-windows
+          path: |
+            target/release/rustmixer.exe
+            target/release/rm-watchdog.exe
+
+      - name: cargo fmt --check
+        continue-on-error: true
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        continue-on-error: true
+        run: cargo clippy --workspace --all-features -- -D warnings
