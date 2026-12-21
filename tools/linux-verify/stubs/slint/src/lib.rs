@@ -1081,6 +1081,64 @@ pub mod stub_generated {
     };
 }
 
+// ---------------------------------------------------------------------------
+// Headless platform API (mirror of `slint::platform`, used by
+// `rm-ui/src/test_platform.rs` under `#[cfg(test)]`)
+// ---------------------------------------------------------------------------
+
+pub mod platform {
+    use std::rc::Rc;
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum PlatformError {
+        NoPlatform,
+        NoEventLoopProvider,
+        Unsupported,
+        Other(String),
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum SetPlatformError {
+        AlreadySet,
+    }
+
+    /// Marker trait for window adapters (real Slint: many required methods).
+    pub trait WindowAdapter {}
+
+    /// Mirror of `slint::platform::Platform`.
+    pub trait Platform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError>;
+    }
+
+    pub fn set_platform(_platform: Box<dyn Platform + 'static>) -> Result<(), SetPlatformError> {
+        Ok(())
+    }
+
+    pub mod software_renderer {
+        use super::WindowAdapter;
+        use std::rc::Rc;
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub enum RepaintBufferType {
+            #[default]
+            NewBuffer,
+        }
+
+        /// Mirror of `MinimalSoftwareWindow`.
+        #[derive(Default)]
+        pub struct MinimalSoftwareWindow;
+
+        impl MinimalSoftwareWindow {
+            #[must_use]
+            pub fn new(_repaint_buffer_type: RepaintBufferType) -> Rc<Self> {
+                Rc::new(Self)
+            }
+        }
+
+        impl WindowAdapter for MinimalSoftwareWindow {}
+    }
+}
+
 /// Mirror of Slint's `slint::run_event_loop` (used when starting minimized).
 pub fn run_event_loop() -> Result<(), PlatformError> {
     Ok(())

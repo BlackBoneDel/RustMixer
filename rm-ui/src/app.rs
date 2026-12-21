@@ -2404,7 +2404,7 @@ mod tests {
     #[cfg(feature = "chat")]
     #[test]
     fn chat_window_refresh_mirrors_the_bridge_state() {
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         let bridge = crate::chat::ChatBridge::new();
         super::refresh_chat_window(&ui, &bridge);
         assert!(ui.get_chat_enabled());
@@ -2449,7 +2449,7 @@ mod tests {
                 Box::new(crate::chat::test_support::HoldOpenFactory::new())
             }));
         }
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         super::wire_chat_callbacks(&ui, Arc::clone(&state), Arc::clone(&bridge));
 
         // The bar is enabled and starts in the off state.
@@ -2498,7 +2498,7 @@ mod tests {
     #[cfg(not(feature = "chat"))]
     #[test]
     fn default_build_keeps_the_chat_bar_disabled() {
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         super::refresh_chat_disabled(&ui);
         assert!(!ui.get_chat_enabled());
         assert_eq!(ui.get_chat_status().as_str(), "chat off");
@@ -2612,7 +2612,7 @@ mod tests {
     #[test]
     fn exclusive_window_helpers_publish_and_wire_the_banner() {
         let (state, mode, root) = exclusive_state("exclusive-window");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         assert!(!ui.get_exclusive_active());
         assert_eq!(ui.get_exclusive_owner().as_str(), "");
@@ -2851,7 +2851,7 @@ mod tests {
         let root = temp_root("hotkey-actions");
         let mut state =
             AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
 
         assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMonitorMute));
@@ -2951,7 +2951,7 @@ mod tests {
         state.master_stream_peak_l = 0.0; // silence
         state.master_stream_peak_r = 0.1; // -20 dBFS
 
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         let channels = ui.get_channels();
         let first = channels.row_data(0).expect("channel 0");
@@ -2998,7 +2998,7 @@ mod tests {
             AppState::new(RustMixerPaths::under(&root_en), DEFAULT_PROFILE_NAME, true).expect("en");
         assert_eq!(state_en.language(), "en");
         assert_eq!(state_en.status_text, "ready");
-        let ui_en = MainWindow::new().expect("window");
+        let ui_en = crate::test_platform::new_window();
         state_en.sync_to_window(&ui_en);
         assert_eq!(ui_en.get_monitor_bus_title().as_str(), "Monitor Bus");
         assert_eq!(ui_en.get_stream_bus_title().as_str(), "Stream Bus");
@@ -3037,7 +3037,7 @@ mod tests {
         // A channel with the "Unknown" fallback name shows the translated text.
         let profile = ChannelProfile::for_session(SessionGuid("g-unk".to_owned()));
         state_es.channels.push(ChannelViewModel::from_profile(&profile, "Unknown"));
-        let ui_es = MainWindow::new().expect("window");
+        let ui_es = crate::test_platform::new_window();
         state_es.sync_to_window(&ui_es);
         assert_eq!(ui_es.get_monitor_bus_title().as_str(), "Bus Monitor");
         assert_eq!(ui_es.get_stream_bus_title().as_str(), "Bus Stream");
@@ -3067,7 +3067,7 @@ mod tests {
         let root = temp_root("theme-publish");
         let mut state =
             AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
 
         // Default profile: dark palette and the Full Column geometry.
         state.sync_to_window(&ui);
@@ -3676,7 +3676,7 @@ mod tests {
     #[test]
     fn refresh_dsp_panel_publishes_the_open_draft_to_the_window() {
         let (mut state, _published, _id, root) = state_with_dsp_channel("dsp-window");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.refresh_dsp_panel(&ui);
         assert!(!ui.get_dsp_active());
 
@@ -3766,7 +3766,7 @@ mod tests {
         assert_eq!(state.status_text, "ready");
         assert!(state.channels[0].plugin_id.is_empty());
         // The window properties reflect the disabled build.
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         assert!(!ui.get_plugin_enabled());
         assert_eq!(ui.get_plugin_status().as_str(), "plugins disabled in this build");
@@ -3946,7 +3946,7 @@ mod tests {
     #[test]
     fn plugin_callbacks_reach_the_window_and_the_window_mirrors_the_model() {
         let (state, _manager, root) = plugin_state("plugin-window");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         assert!(ui.get_plugin_enabled());
         assert_eq!(

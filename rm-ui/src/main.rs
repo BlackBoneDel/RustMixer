@@ -74,6 +74,9 @@ mod theme;
 #[cfg(feature = "soundboard")]
 mod soundboard;
 
+#[cfg(test)]
+mod test_platform;
+
 use crate::app::ChannelsRefresh;
 use crate::ui::{MainWindow, TrayIcon};
 use slint::ComponentHandle;
@@ -1319,7 +1322,7 @@ mod ui_tests {
     #[test]
     fn dsp_panel_callbacks_drive_the_editor_through_the_window() {
         let state = Arc::new(Mutex::new(temp_state("dsp")));
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         crate::app::wire_callbacks(&ui, Arc::clone(&state));
 
         ui.invoke_channel_dsp_requested(0);
@@ -1530,7 +1533,7 @@ mod ipc_soundboard_tests {
     #[test]
     fn soundboard_callbacks_trigger_and_stop_through_the_window() {
         let (_state, bridge, handle, mut player, root) = setup("window");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         crate::app::wire_soundboard_callbacks(&ui, Arc::clone(&bridge));
         assert!(ui.get_soundboard_enabled());
         assert_eq!(ui.get_soundboard_clips().row_count(), 1);
