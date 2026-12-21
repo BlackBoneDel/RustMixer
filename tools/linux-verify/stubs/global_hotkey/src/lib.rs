@@ -61,7 +61,9 @@ pub mod hotkey {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct HotKey {
         pub id: u32,
-        pub mods: Option<Modifiers>,
+        /// Public field in the real crate (`pub mods: Modifiers`, never an
+        /// `Option`; `HotKey::new(None, _)` stores `Modifiers::empty()`).
+        pub mods: Modifiers,
         pub key: Code,
     }
 
@@ -71,19 +73,11 @@ pub mod hotkey {
         #[must_use]
         pub fn new(mods: Option<Modifiers>, key: Code) -> Self {
             let id = NEXT.fetch_add(1, Ordering::SeqCst);
-            Self { id, mods, key }
+            Self { id, mods: mods.unwrap_or_else(Modifiers::empty), key }
         }
         #[must_use]
         pub fn id(&self) -> u32 {
             self.id
-        }
-        #[must_use]
-        pub fn mods(&self) -> Option<Modifiers> {
-            self.mods
-        }
-        #[must_use]
-        pub fn key(&self) -> Code {
-            self.key
         }
     }
 }

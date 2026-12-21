@@ -1,9 +1,10 @@
-#[edition = "1.19"]
 // soundboard_bar.slint — Product 3 soundboard strip.
 //
 // One button per clip loaded from the soundboard folder, plus a stop button.
 // Clicking a clip emits `clip-triggered` with the clip id; Rust forwards the
 // request to the engine's soundboard handle on the clip's configured bus.
+
+import { ClipModel } from "../models.slint";
 
 export component SoundboardBar inherits Rectangle {
     in property <[ClipModel]> clips: [];

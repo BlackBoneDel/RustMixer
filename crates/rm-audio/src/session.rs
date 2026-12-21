@@ -368,7 +368,7 @@ fn session_thread_main(
 // ==============================================================================
 
 #[cfg(windows)]
-pub use windows_impl::{ComSessionManager, SessionNotificationSink};
+pub use windows_impl::{ComApartment, ComSessionManager, SessionNotificationSink};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -381,6 +381,7 @@ mod windows_impl {
         appeared_event, appeared_events, default_device_changed_event, is_obs_executable,
         try_send_event, SessionDescriptor, SessionRegistry,
     };
+    use crate::error::AudioError;
     use crate::types::{BusKind, SessionEvent, SessionGuid, SessionId};
     use crossbeam_channel::Sender;
     use std::sync::Arc;
@@ -419,10 +420,12 @@ mod windows_impl {
 
     impl IAudioSessionNotification_Impl for SessionNotificationSink_Impl {
         fn OnSessionCreated(&self, newsession: Ref<'_, IAudioSessionControl>) -> WinResult<()> {
-            if let Some(descriptor) = describe_session(&newsession) {
-                self.registry.insert(&descriptor, BusKind::Monitor);
-                for event in appeared_events(&descriptor) {
-                    let _ = try_send_event(&self.events, event);
+            if let Some(control) = newsession.as_ref() {
+                if let Some(descriptor) = describe_session(control) {
+                    self.registry.insert(&descriptor, BusKind::Monitor);
+                    for event in appeared_events(&descriptor) {
+                        let _ = try_send_event(&self.events, event);
+                    }
                 }
             }
             // Never propagate an error into Windows: a failed notification must
@@ -553,7 +556,7 @@ mod windows_impl {
         /// lifetime of the registration).
         sink: IAudioSessionNotification,
         /// Endpoint enumerator kept alive for the device-change notification.
-        enumerator: ImmDeviceEnumerator,
+        enumerator: IMMDeviceEnumerator,
         /// Sink handed to `RegisterEndpointNotificationCallback` (kept alive
         /// for the lifetime of the registration).
         device_sink: IMMNotificationClient,
@@ -582,7 +585,7 @@ mod windows_impl {
             // `MMDeviceEnumerator` (a class id, not an interface), no outer
             // object is passed (`None`), and `CLSCTX_ALL` is valid. The returned
             // interface follows the `out`-pointer ownership convention.
-            let enumerator: ImmDeviceEnumerator =
+            let enumerator: IMMDeviceEnumerator =
                 unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
                     .map_err(|e| AudioError::EnumeratorCreate(e.code().0 as u32))?;
 
@@ -796,17 +799,17 @@ mod windows_impl {
         // owned by us and freed by the `PWSTR` drop glue.
         let instance_identifier = unsafe { control2.GetSessionInstanceIdentifier() }
             .ok()
-            .map(|pwstr| pwstr.to_string())
+            .and_then(|pwstr| unsafe { pwstr.to_string() }.ok())
             .unwrap_or_default();
         if instance_identifier.is_empty() {
             return None;
         }
 
-        // SAFETY: as above — `PWSTR` is owned by the caller.
-        let session_display_name = control
-            .GetDisplayName()
+        // SAFETY: `control` is a live COM interface; `GetDisplayName` returns
+        // an owned `PWSTR` that is copied into a `String` and freed here.
+        let session_display_name = unsafe { control.GetDisplayName() }
             .ok()
-            .map(|pwstr| pwstr.to_string())
+            .and_then(|pwstr| unsafe { pwstr.to_string() }.ok())
             .unwrap_or_default();
 
         // SAFETY: `GetProcessId` has no pointer parameters.

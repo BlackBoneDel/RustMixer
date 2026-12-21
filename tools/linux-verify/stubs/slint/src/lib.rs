@@ -46,10 +46,6 @@ pub struct VecModel<T> {
 
 impl<T> VecModel<T> {
     #[must_use]
-    pub fn from(items: Vec<T>) -> Self {
-        Self { items }
-    }
-    #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -59,55 +55,109 @@ impl<T> VecModel<T> {
     }
 }
 
-pub trait Model<T> {
-    fn items(&self) -> Vec<T>;
-}
-
-impl<T: Clone> Model<T> for VecModel<T> {
-    fn items(&self) -> Vec<T> {
-        self.items.clone()
+impl<T> From<Vec<T>> for VecModel<T> {
+    fn from(items: Vec<T>) -> Self {
+        Self { items }
     }
 }
 
-pub struct ModelRc<T> {
-    inner: Rc<dyn Model<T>>,
-}
-
-impl<T: Clone + 'static> ModelRc<T> {
-    pub fn new(model: impl Model<T> + 'static) -> Self {
-        Self {
-            inner: Rc::new(model),
+/// Mirror of `slint::Model` (real Slint: `trait Model { type Data; ... }`).
+///
+/// Note the real trait has NO inherent `iter`/`row_count` on `ModelRc`; those
+/// come from this trait (`Model::iter(&self)`, `Model::row_count(&self)`), and
+/// `ModelRc<T>` implements `Model<Data = T>`. Keeping the same shape here means
+/// the Linux harness rejects the same code real Slint rejects.
+pub trait Model {
+    type Data;
+    fn row_count(&self) -> usize;
+    fn row_data(&self, row: usize) -> Option<Self::Data>;
+    fn iter(&self) -> ModelIterator<'_, Self>
+    where
+        Self: Sized,
+    {
+        ModelIterator {
+            model: self,
+            row: 0,
         }
     }
-    #[must_use]
-    pub fn row_count(&self) -> usize {
-        self.inner.items().len()
+}
+
+pub struct ModelIterator<'a, M: Model + ?Sized> {
+    model: &'a M,
+    row: usize,
+}
+
+impl<'a, M: Model + ?Sized> Iterator for ModelIterator<'a, M> {
+    type Item = M::Data;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.row >= self.model.row_count() {
+            return None;
+        }
+        let row = self.row;
+        self.row += 1;
+        self.model.row_data(row)
     }
-    #[must_use]
-    pub fn iter(&self) -> Vec<T> {
-        self.inner.items()
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.model.row_count();
+        (len, Some(len))
+    }
+}
+
+impl<M: Model + ?Sized> ExactSizeIterator for ModelIterator<'_, M> {}
+
+impl<T: Clone> Model for VecModel<T> {
+    type Data = T;
+    fn row_count(&self) -> usize {
+        self.items.len()
+    }
+    fn row_data(&self, row: usize) -> Option<T> {
+        self.items.get(row).cloned()
+    }
+}
+
+impl<T> Model for ModelRc<T> {
+    type Data = T;
+    fn row_count(&self) -> usize {
+        self.0.as_ref().map_or(0, |model| model.row_count())
+    }
+    fn row_data(&self, row: usize) -> Option<T> {
+        self.0.as_ref().and_then(|model| model.row_data(row))
+    }
+}
+
+pub struct ModelRc<T>(Option<Rc<dyn Model<Data = T>>>);
+
+impl<T> ModelRc<T> {
+    /// Mirrors `slint::ModelRc::new(model)`.
+    pub fn new(model: impl Model<Data = T> + 'static) -> Self {
+        Self(Some(Rc::new(model)))
     }
 }
 
 impl<T> Clone for ModelRc<T> {
     fn clone(&self) -> Self {
-        Self {
-            inner: Rc::clone(&self.inner),
-        }
+        Self(self.0.clone())
     }
 }
-impl<T: Clone + 'static> Default for ModelRc<T> {
+impl<T> Default for ModelRc<T> {
     fn default() -> Self {
-        Self {
-            inner: Rc::new(VecModel::from(Vec::new())),
-        }
+        Self(None)
     }
 }
 impl<T> std::fmt::Debug for ModelRc<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ModelRc")
+        f.write_str("ModelRc(dyn Model)")
     }
 }
+
+/// Mirror of `slint::ModelExt` (used by `slint::include_modules!()`'s
+/// `pub use slint::{..., ModelExt as _}` prelude import).
+pub trait ModelExt: Model {
+    fn row_data_tracked(&self, row: usize) -> Option<Self::Data> {
+        self.row_data(row)
+    }
+}
+impl<M: Model + ?Sized> ModelExt for M {}
 
 // ---------------------------------------------------------------------------
 // Color (mirror of slint::Color, argb-encoded 0xAARRGGBB)
@@ -371,6 +421,20 @@ impl Weak {
     pub fn upgrade(&self) -> Option<MainWindow> {
         self.data.upgrade().map(|data| MainWindow { data })
     }
+}
+
+/// Mirror of `slint::ComponentHandle` (the real trait that carries `run`,
+/// `show`, `hide`, `as_weak` and `clone_strong` for generated components).
+pub trait ComponentHandle: Sized {
+    /// Mirrors `ComponentHandle::as_weak`.
+    fn as_weak(&self) -> Weak;
+    /// Mirrors `ComponentHandle::clone_strong`.
+    #[must_use]
+    fn clone_strong(&self) -> Self;
+    /// Mirrors `ComponentHandle::show`.
+    fn show(&self) -> Result<(), PlatformError>;
+    /// Mirrors `ComponentHandle::hide`.
+    fn hide(&self) -> Result<(), PlatformError>;
 }
 
 impl MainWindow {
@@ -688,13 +752,12 @@ impl MainWindow {
         self.data.props.borrow().soundboard_enabled
     }
     #[must_use]
-    pub fn get_soundboard_clips(&self) -> Vec<ClipModel> {
+    pub fn get_soundboard_clips(&self) -> ModelRc<ClipModel> {
         self.data
             .props
             .borrow()
             .soundboard_clips
-            .as_ref()
-            .map(ModelRc::iter)
+            .clone()
             .unwrap_or_default()
     }
     #[must_use]
@@ -710,19 +773,18 @@ impl MainWindow {
         self.data.props.borrow().dsp_channel_name.clone()
     }
     #[must_use]
-    pub fn get_dsp(&self) -> Option<DspModel> {
-        self.data.props.borrow().dsp.clone()
+    pub fn get_dsp(&self) -> DspModel {
+        self.data.props.borrow().dsp.clone().unwrap_or_default()
     }
 
     // -- getters (tests) -------------------------------------------------
     #[must_use]
-    pub fn get_channels(&self) -> Vec<ChannelModel> {
+    pub fn get_channels(&self) -> ModelRc<ChannelModel> {
         self.data
             .props
             .borrow()
             .channels
-            .as_ref()
-            .map(ModelRc::iter)
+            .clone()
             .unwrap_or_default()
     }
     #[must_use]
@@ -866,19 +928,19 @@ impl MainWindow {
             cb(index);
         }
     }
-    pub fn invoke_dsp_stage_toggled(&self, key: &str, enabled: bool) {
+    pub fn invoke_dsp_stage_toggled(&self, key: SharedString, enabled: bool) {
         if let Some(cb) = self.data.callbacks.borrow_mut().dsp_stage_toggled.as_mut() {
-            cb(SharedString::from(key), enabled);
+            cb(key, enabled);
         }
     }
-    pub fn invoke_dsp_param_changed(&self, key: &str, value: f32) {
+    pub fn invoke_dsp_param_changed(&self, key: SharedString, value: f32) {
         if let Some(cb) = self.data.callbacks.borrow_mut().dsp_param_changed.as_mut() {
-            cb(SharedString::from(key), value);
+            cb(key, value);
         }
     }
-    pub fn invoke_dsp_eq_band_changed(&self, band: i32, field: &str, value: f32) {
+    pub fn invoke_dsp_eq_band_changed(&self, band: i32, field: SharedString, value: f32) {
         if let Some(cb) = self.data.callbacks.borrow_mut().dsp_eq_band_changed.as_mut() {
-            cb(band, SharedString::from(field), value);
+            cb(band, field, value);
         }
     }
     pub fn invoke_dsp_reset_requested(&self) {
@@ -896,9 +958,9 @@ impl MainWindow {
             cb();
         }
     }
-    pub fn invoke_soundboard_triggered(&self, clip_id: &str) {
+    pub fn invoke_soundboard_triggered(&self, clip_id: SharedString) {
         if let Some(cb) = self.data.callbacks.borrow_mut().soundboard_triggered.as_mut() {
-            cb(SharedString::from(clip_id));
+            cb(clip_id);
         }
     }
     pub fn invoke_soundboard_stop_requested(&self) {
@@ -916,9 +978,9 @@ impl MainWindow {
             cb();
         }
     }
-    pub fn invoke_chat_connect_requested(&self, channel: &str) {
+    pub fn invoke_chat_connect_requested(&self, channel: SharedString) {
         if let Some(cb) = self.data.callbacks.borrow_mut().chat_connect_requested.as_mut() {
-            cb(SharedString::from(channel));
+            cb(channel);
         }
     }
     pub fn invoke_chat_disconnect_requested(&self) {
@@ -997,11 +1059,84 @@ impl TrayIcon {
     }
 }
 
+impl ComponentHandle for MainWindow {
+    fn as_weak(&self) -> Weak {
+        MainWindow::as_weak(self)
+    }
+    fn clone_strong(&self) -> Self {
+        MainWindow::clone(self)
+    }
+    fn show(&self) -> Result<(), PlatformError> {
+        MainWindow::show(self)
+    }
+    fn hide(&self) -> Result<(), PlatformError> {
+        MainWindow::hide(self)
+    }
+}
+
 pub mod stub_generated {
     pub use super::{
         ChannelModel, ClipModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel,
         TrayIcon,
     };
+}
+
+// ---------------------------------------------------------------------------
+// Headless platform API (mirror of `slint::platform`, used by
+// `rm-ui/src/test_platform.rs` under `#[cfg(test)]`)
+// ---------------------------------------------------------------------------
+
+pub mod platform {
+    use std::rc::Rc;
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum PlatformError {
+        NoPlatform,
+        NoEventLoopProvider,
+        Unsupported,
+        Other(String),
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum SetPlatformError {
+        AlreadySet,
+    }
+
+    /// Marker trait for window adapters (real Slint: many required methods).
+    pub trait WindowAdapter {}
+
+    /// Mirror of `slint::platform::Platform`.
+    pub trait Platform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError>;
+    }
+
+    pub fn set_platform(_platform: Box<dyn Platform + 'static>) -> Result<(), SetPlatformError> {
+        Ok(())
+    }
+
+    pub mod software_renderer {
+        use super::WindowAdapter;
+        use std::rc::Rc;
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub enum RepaintBufferType {
+            #[default]
+            NewBuffer,
+        }
+
+        /// Mirror of `MinimalSoftwareWindow`.
+        #[derive(Default)]
+        pub struct MinimalSoftwareWindow;
+
+        impl MinimalSoftwareWindow {
+            #[must_use]
+            pub fn new(_repaint_buffer_type: RepaintBufferType) -> Rc<Self> {
+                Rc::new(Self)
+            }
+        }
+
+        impl WindowAdapter for MinimalSoftwareWindow {}
+    }
 }
 
 /// Mirror of Slint's `slint::run_event_loop` (used when starting minimized).

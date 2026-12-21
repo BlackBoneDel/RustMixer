@@ -74,10 +74,14 @@ mod theme;
 #[cfg(feature = "soundboard")]
 mod soundboard;
 
+#[cfg(test)]
+mod test_platform;
+
 use crate::app::ChannelsRefresh;
 use crate::ui::{MainWindow, TrayIcon};
+use slint::ComponentHandle;
 use anyhow::Context;
-use once_cell::sync::OnceLock;
+use std::sync::OnceLock;
 use parking_lot::Mutex;
 use rm_audio::types::WindowsCapabilities;
 use rm_audio::{detect_windows_capabilities, AudioEngine};
@@ -1290,6 +1294,8 @@ mod ipc_tests {
 mod ui_tests {
     use crate::app::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
     use crate::ui::MainWindow;
+    // `ModelRc::iter()` / `row_count()` come from the `Model` trait in Slint.
+    use slint::Model;
     use parking_lot::Mutex;
     use rm_config::types::{ChannelProfile, RustMixerPaths, SessionGuid};
     use std::sync::Arc;
@@ -1316,16 +1322,16 @@ mod ui_tests {
     #[test]
     fn dsp_panel_callbacks_drive_the_editor_through_the_window() {
         let state = Arc::new(Mutex::new(temp_state("dsp")));
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         crate::app::wire_callbacks(&ui, Arc::clone(&state));
 
         ui.invoke_channel_dsp_requested(0);
         assert!(ui.get_dsp_active());
         assert_eq!(ui.get_dsp_channel_name().as_str(), "Spotify");
 
-        ui.invoke_dsp_stage_toggled("gate", true);
-        ui.invoke_dsp_param_changed("gate_threshold_db", -40.0);
-        ui.invoke_dsp_eq_band_changed(2, "freq_hz", 1500.0);
+        ui.invoke_dsp_stage_toggled("gate".into(), true);
+        ui.invoke_dsp_param_changed("gate_threshold_db".into(), -40.0);
+        ui.invoke_dsp_eq_band_changed(2, "freq_hz".into(), 1500.0);
         {
             let state = state.lock();
             let draft = state.dsp_editor().expect("editor").draft();
@@ -1333,13 +1339,13 @@ mod ui_tests {
             assert!((draft.gate_threshold_db + 40.0).abs() < 1e-6);
             assert!((draft.eq_bands[2].freq_hz - 1500.0).abs() < 1e-6);
         }
-        let model = ui.get_dsp().expect("dsp model");
+        let model = ui.get_dsp();
         assert!(model.dirty);
 
         ui.invoke_dsp_reset_requested();
-        assert!(!ui.get_dsp().expect("dsp model").dirty);
+        assert!(!ui.get_dsp().dirty);
 
-        ui.invoke_dsp_stage_toggled("limiter", true);
+        ui.invoke_dsp_stage_toggled("limiter".into(), true);
         ui.invoke_dsp_commit_requested();
         assert!(!ui.get_dsp_active());
         {
@@ -1378,6 +1384,7 @@ mod ipc_soundboard_tests {
     use crate::app::{AppState, DEFAULT_PROFILE_NAME};
     use crate::soundboard::SoundboardBridge;
     use crate::ui::MainWindow;
+    use slint::Model;
     use parking_lot::Mutex;
     use rm_audio::{encode_wav_pcm16, Soundboard, SoundboardPlayer};
     use rm_config::types::RustMixerPaths;
@@ -1526,15 +1533,15 @@ mod ipc_soundboard_tests {
     #[test]
     fn soundboard_callbacks_trigger_and_stop_through_the_window() {
         let (_state, bridge, handle, mut player, root) = setup("window");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         crate::app::wire_soundboard_callbacks(&ui, Arc::clone(&bridge));
         assert!(ui.get_soundboard_enabled());
-        assert_eq!(ui.get_soundboard_clips().len(), 1);
-        assert_eq!(ui.get_soundboard_clips()[0].id.as_str(), "airhorn");
-        assert!(ui.get_soundboard_clips()[0].label.as_str().contains("airhorn"));
-        assert_eq!(ui.get_soundboard_clips()[0].bus.as_str(), "Monitor");
+        assert_eq!(ui.get_soundboard_clips().row_count(), 1);
+        assert_eq!(ui.get_soundboard_clips().row_data(0).expect("clip 0").id.as_str(), "airhorn");
+        assert!(ui.get_soundboard_clips().row_data(0).expect("clip 0").label.as_str().contains("airhorn"));
+        assert_eq!(ui.get_soundboard_clips().row_data(0).expect("clip 0").bus.as_str(), "Monitor");
 
-        ui.invoke_soundboard_triggered("airhorn");
+        ui.invoke_soundboard_triggered("airhorn".into());
         assert_eq!(ui.get_soundboard_status().as_str(), "playing 'airhorn'");
         let mut monitor = vec![0.0_f32; 960];
         let mut stream = vec![0.0_f32; 960];
@@ -1542,7 +1549,7 @@ mod ipc_soundboard_tests {
         assert!(monitor.iter().any(|sample| *sample > 0.4));
         assert_eq!(handle.active_voices(), 1);
 
-        ui.invoke_soundboard_triggered("missing");
+        ui.invoke_soundboard_triggered("missing".into());
         assert!(ui.get_soundboard_status().as_str().contains("missing"));
 
         ui.invoke_soundboard_stop_requested();

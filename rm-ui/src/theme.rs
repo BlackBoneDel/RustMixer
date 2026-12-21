@@ -181,7 +181,7 @@ pub fn parse_hex_color(text: &str) -> Option<u32> {
 pub fn parse_palette(text: &str) -> Result<ThemePalette, toml::de::Error> {
     let file: PaletteFile = toml::from_str(text)?;
     let mut palette = ThemePalette::dark();
-    let mut apply = |slot: &mut u32, value: &Option<String>, name: &str| {
+    let apply = |slot: &mut u32, value: &Option<String>, name: &str| {
         if let Some(text) = value {
             match parse_hex_color(text) {
                 Some(color) => *slot = color,

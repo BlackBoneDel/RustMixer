@@ -13,6 +13,7 @@ use crate::dsp_editor::{DspEditor, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB};
 use crate::ui::{
     ChannelModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel,
 };
+use slint::ComponentHandle;
 use anyhow::Context;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1215,7 +1216,7 @@ impl AppState {
             slider_model("limiter_ceiling_db", "Limiter ceil", draft.limiter_ceiling_db, -60.0, 0.0, "dB"),
             slider_model("ducking_reduction_db", "Ducking red", draft.ducking_reduction_db, -60.0, 0.0, "dB"),
         ];
-        let eq_bands = draft
+        let eq_bands: Vec<EqBandModel> = draft
             .eq_bands
             .iter()
             .enumerate()
@@ -2316,6 +2317,9 @@ pub fn default_paths() -> anyhow::Result<RustMixerPaths> {
 mod tests {
     use super::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
     use crate::ui::MainWindow;
+    // Real Slint exposes `ModelRc::iter()` / `row_count()` through the `Model`
+    // trait; the prelude import `use slint::Model` brings it into scope.
+    use slint::Model;
     use parking_lot::Mutex;
     use rm_audio::types::SessionId;
     use std::sync::Arc;
@@ -2400,7 +2404,7 @@ mod tests {
     #[cfg(feature = "chat")]
     #[test]
     fn chat_window_refresh_mirrors_the_bridge_state() {
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         let bridge = crate::chat::ChatBridge::new();
         super::refresh_chat_window(&ui, &bridge);
         assert!(ui.get_chat_enabled());
@@ -2445,7 +2449,7 @@ mod tests {
                 Box::new(crate::chat::test_support::HoldOpenFactory::new())
             }));
         }
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         super::wire_chat_callbacks(&ui, Arc::clone(&state), Arc::clone(&bridge));
 
         // The bar is enabled and starts in the off state.
@@ -2454,7 +2458,7 @@ mod tests {
 
         // A malformed channel is rejected before any socket is opened; the
         // status line surfaces the validation failure on the UI and the state.
-        ui.invoke_chat_connect_requested("bad channel name");
+        ui.invoke_chat_connect_requested("bad channel name".into());
         assert!(
             ui.get_chat_status().as_str().contains("invalid channel"),
             "{}",
@@ -2469,7 +2473,7 @@ mod tests {
 
         // A valid channel starts a session through the callback and the bar
         // mirrors the connecting state.
-        ui.invoke_chat_connect_requested("MyChannel");
+        ui.invoke_chat_connect_requested("MyChannel".into());
         assert_eq!(ui.get_chat_channel().as_str(), "#mychannel");
         assert_eq!(ui.get_chat_status().as_str(), "chat connecting: #mychannel");
         assert!(bridge.lock().is_running(), "the callback must start a session");
@@ -2494,7 +2498,7 @@ mod tests {
     #[cfg(not(feature = "chat"))]
     #[test]
     fn default_build_keeps_the_chat_bar_disabled() {
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         super::refresh_chat_disabled(&ui);
         assert!(!ui.get_chat_enabled());
         assert_eq!(ui.get_chat_status().as_str(), "chat off");
@@ -2608,7 +2612,7 @@ mod tests {
     #[test]
     fn exclusive_window_helpers_publish_and_wire_the_banner() {
         let (state, mode, root) = exclusive_state("exclusive-window");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         assert!(!ui.get_exclusive_active());
         assert_eq!(ui.get_exclusive_owner().as_str(), "");
@@ -2618,8 +2622,8 @@ mod tests {
         ui.invoke_channel_exclusive_toggled(0);
         assert!(ui.get_exclusive_active());
         assert_eq!(ui.get_exclusive_owner().as_str(), "Spotify");
-        assert!(ui.get_channels()[0].exclusive);
-        assert!(!ui.get_channels()[1].exclusive);
+        assert!(ui.get_channels().row_data(0).expect("channel 0").exclusive);
+        assert!(!ui.get_channels().row_data(1).expect("channel 1").exclusive);
         assert!(ui.get_status_text().as_str().contains("Spotify"));
         assert!(mode.owns(SessionId::from_guid_str("g-monitor")));
         assert!(state.lock().channels[0].exclusive);
@@ -2633,7 +2637,7 @@ mod tests {
         // A second toggle on channel 1 enters with that channel's label.
         ui.invoke_channel_exclusive_toggled(1);
         assert_eq!(ui.get_exclusive_owner().as_str(), "Discord");
-        assert!(ui.get_channels()[1].exclusive);
+        assert!(ui.get_channels().row_data(1).expect("channel 1").exclusive);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2847,7 +2851,7 @@ mod tests {
         let root = temp_root("hotkey-actions");
         let mut state =
             AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
 
         assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMonitorMute));
@@ -2947,11 +2951,12 @@ mod tests {
         state.master_stream_peak_l = 0.0; // silence
         state.master_stream_peak_r = 0.1; // -20 dBFS
 
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         let channels = ui.get_channels();
-        assert!((channels[0].peak_l + 6.0206).abs() < 1e-3, "{}", channels[0].peak_l);
-        assert_eq!(channels[0].peak_r, f32::NEG_INFINITY);
+        let first = channels.row_data(0).expect("channel 0");
+        assert!((first.peak_l + 6.0206).abs() < 1e-3, "{}", first.peak_l);
+        assert_eq!(first.peak_r, f32::NEG_INFINITY);
         assert!((ui.get_master_monitor_peak_l() + 12.0412).abs() < 1e-3);
         assert!(ui.get_master_monitor_peak_r().abs() < 1e-6);
         assert_eq!(ui.get_master_stream_peak_l(), f32::NEG_INFINITY);
@@ -2993,7 +2998,7 @@ mod tests {
             AppState::new(RustMixerPaths::under(&root_en), DEFAULT_PROFILE_NAME, true).expect("en");
         assert_eq!(state_en.language(), "en");
         assert_eq!(state_en.status_text, "ready");
-        let ui_en = MainWindow::new().expect("window");
+        let ui_en = crate::test_platform::new_window();
         state_en.sync_to_window(&ui_en);
         assert_eq!(ui_en.get_monitor_bus_title().as_str(), "Monitor Bus");
         assert_eq!(ui_en.get_stream_bus_title().as_str(), "Stream Bus");
@@ -3032,7 +3037,7 @@ mod tests {
         // A channel with the "Unknown" fallback name shows the translated text.
         let profile = ChannelProfile::for_session(SessionGuid("g-unk".to_owned()));
         state_es.channels.push(ChannelViewModel::from_profile(&profile, "Unknown"));
-        let ui_es = MainWindow::new().expect("window");
+        let ui_es = crate::test_platform::new_window();
         state_es.sync_to_window(&ui_es);
         assert_eq!(ui_es.get_monitor_bus_title().as_str(), "Bus Monitor");
         assert_eq!(ui_es.get_stream_bus_title().as_str(), "Bus Stream");
@@ -3044,11 +3049,11 @@ mod tests {
             ui_es.get_stream_unavailable_text().as_str(),
             "Stream: no disponible en esta versión de Windows"
         );
-        assert_eq!(ui_es.get_channels()[0].name.as_str(), "Desconocido");
+        assert_eq!(ui_es.get_channels().row_data(0).expect("channel 0").name.as_str(), "Desconocido");
         // A real display name is never rewritten by the translation layer.
         state_es.channels[0].name = "Spotify".to_owned();
         state_es.refresh_meters(&ui_es, true);
-        assert_eq!(ui_es.get_channels()[0].name.as_str(), "Spotify");
+        assert_eq!(ui_es.get_channels().row_data(0).expect("channel 0").name.as_str(), "Spotify");
         let _ = std::fs::remove_dir_all(&root_es);
     }
 
@@ -3062,7 +3067,7 @@ mod tests {
         let root = temp_root("theme-publish");
         let mut state =
             AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
 
         // Default profile: dark palette and the Full Column geometry.
         state.sync_to_window(&ui);
@@ -3487,12 +3492,10 @@ mod tests {
         assert!(model
             .stages
             .iter()
-            .into_iter()
             .any(|s| s.key.as_str() == "compressor" && s.enabled));
         assert!(model
             .stages
             .iter()
-            .into_iter()
             .any(|s| s.key.as_str() == "deesser" && s.enabled));
         assert_eq!(model.sliders.row_count(), 6);
         assert_eq!(model.eq_bands.row_count(), 4);
@@ -3673,7 +3676,7 @@ mod tests {
     #[test]
     fn refresh_dsp_panel_publishes_the_open_draft_to_the_window() {
         let (mut state, _published, _id, root) = state_with_dsp_channel("dsp-window");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.refresh_dsp_panel(&ui);
         assert!(!ui.get_dsp_active());
 
@@ -3682,12 +3685,11 @@ mod tests {
         state.refresh_dsp_panel(&ui);
         assert!(ui.get_dsp_active());
         assert_eq!(ui.get_dsp_channel_name().as_str(), "Spotify");
-        let model = ui.get_dsp().expect("dsp model");
+        let model = ui.get_dsp();
         assert!(model.dirty);
         let gain = model
             .sliders
             .iter()
-            .into_iter()
             .find(|slider| slider.key.as_str() == "gain_db")
             .expect("gain slider");
         assert!((gain.value - 4.0).abs() < 1e-6);
@@ -3695,7 +3697,6 @@ mod tests {
         assert!(model
             .stages
             .iter()
-            .into_iter()
             .any(|stage| stage.key.as_str() == "limiter"));
 
         state.close_dsp_editor();
@@ -3765,7 +3766,7 @@ mod tests {
         assert_eq!(state.status_text, "ready");
         assert!(state.channels[0].plugin_id.is_empty());
         // The window properties reflect the disabled build.
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         assert!(!ui.get_plugin_enabled());
         assert_eq!(ui.get_plugin_status().as_str(), "plugins disabled in this build");
@@ -3945,15 +3946,15 @@ mod tests {
     #[test]
     fn plugin_callbacks_reach_the_window_and_the_window_mirrors_the_model() {
         let (state, _manager, root) = plugin_state("plugin-window");
-        let ui = MainWindow::new().expect("window");
+        let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         assert!(ui.get_plugin_enabled());
         assert_eq!(
             ui.get_plugin_status().as_str(),
             "native:gain-trim, native:passthrough"
         );
-        assert_eq!(ui.get_channels()[0].plugin_id.as_str(), "");
-        assert!(!ui.get_channels()[0].plugin_bypassed);
+        assert_eq!(ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(), "");
+        assert!(!ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
 
         let state = Arc::new(Mutex::new(state));
         super::wire_plugin_callbacks(&ui, Arc::clone(&state));
@@ -3961,28 +3962,28 @@ mod tests {
         // Clicking the plugin badge loads the first effect.
         ui.invoke_channel_plugin_requested(0);
         assert_eq!(
-            ui.get_channels()[0].plugin_id.as_str(),
+            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
             rm_audio::plugins::NATIVE_GAIN_ID
         );
         assert!(ui.get_status_text().as_str().starts_with("plugin: "));
         // A second click moves to the next effect.
         ui.invoke_channel_plugin_requested(0);
         assert_eq!(
-            ui.get_channels()[0].plugin_id.as_str(),
+            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
             rm_audio::plugins::NATIVE_PASSTHROUGH_ID
         );
         // The bypass button flips the flag on the model.
         ui.invoke_channel_plugin_bypass_toggled(0);
-        assert!(ui.get_channels()[0].plugin_bypassed);
+        assert!(ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
         assert_eq!(ui.get_status_text().as_str(), "plugin bypassed");
         ui.invoke_channel_plugin_bypass_toggled(0);
-        assert!(!ui.get_channels()[0].plugin_bypassed);
+        assert!(!ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
         assert_eq!(ui.get_status_text().as_str(), "plugin enabled");
         // A negative index is ignored.
         ui.invoke_channel_plugin_requested(-1);
         ui.invoke_channel_plugin_bypass_toggled(-1);
         assert_eq!(
-            ui.get_channels()[0].plugin_id.as_str(),
+            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
             rm_audio::plugins::NATIVE_PASSTHROUGH_ID
         );
         let _ = std::fs::remove_dir_all(&root);

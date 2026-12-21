@@ -15,6 +15,7 @@ clap-plugins     = [] # Product 3: VST3/CLAP plugin hosting boundary
 
 [dependencies]
 windows           = { workspace = true }
+windows-core      = { workspace = true }
 crossbeam-channel = { workspace = true }
 parking_lot       = { workspace = true }
 once_cell         = { workspace = true }

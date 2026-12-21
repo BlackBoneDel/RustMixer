@@ -31,7 +31,7 @@ pub fn detect_windows_capabilities() -> WindowsCapabilities {
 mod windows_impl {
     use crate::types::WindowsCapabilities;
     use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-    use windows::Wdk::System::SystemInformation::RtlGetVersion;
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
 
     /// Queries `RtlGetVersion` and converts the result into
     /// [`WindowsCapabilities`].

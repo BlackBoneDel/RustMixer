@@ -310,8 +310,9 @@ fn run_windows_capture(
     };
     use windows::Win32::Media::Audio::{
         AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient,
-        WAVEFORMATEX, WAVE_FORMAT_IEEE_FLOAT,
+        WAVEFORMATEX,
     };
+    use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
     use windows::Win32::Media::Audio::IAudioClient;
 
     let client = activate_process_loopback(ProcessLoopbackTarget::new(pid))?;

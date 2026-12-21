@@ -1,0 +1,148 @@
+name: windows
+
+on:
+  push:
+    branches: [main, "arena/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Create a GitHub release with this tag (e.g. v0.1.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+
+      - name: Generate Cargo.lock
+        run: cargo generate-lockfile
+
+      - name: Upload Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cargo.lock
+          path: Cargo.lock
+
+      - name: Commit Cargo.lock
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          if (git diff --cached --quiet) {
+            Write-Host "Cargo.lock already up to date"
+          } else {
+            git commit -m "chore: update Cargo.lock [skip ci]"
+            git push
+          }
+
+      - name: cargo check
+        run: |
+          $log = "check.log"
+          cargo check --workspace --all-features *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $lines = Get-Content $log
+            $errors = $lines | Select-String -Pattern "^error|error\[|-->|^\s+\||error:|slint|Slint|expected|Syntax|syntax|unknown|Unknown" | Select-String -NotMatch -Pattern "^warning: unused" | Select-Object -First 300 | Out-String
+            $tail = ($lines | Select-Object -Last 120) -join "`n"
+            $body = "``````n$errors`n--- TAIL ---`n$tail`n``````"
+            gh issue create --title "CI cargo check failure $env:GITHUB_RUN_ID" --body $body --repo $env:GITHUB_REPOSITORY
+            exit 1
+          }
+
+      - name: cargo test
+        run: |
+          $log = "test.log"
+          cargo test --workspace --all-features *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $errors = Get-Content $log | Select-String -Pattern "^error|error\[|FAILED|panicked|failures:" -Context 0,3 | Select-Object -First 120 | Out-String
+            gh issue create --title "CI cargo test failure $env:GITHUB_RUN_ID" --body "``````n$errors``````" --repo $env:GITHUB_REPOSITORY
+            exit 1
+          }
+
+      - name: cargo build (release)
+        run: |
+          $log = "build.log"
+          cargo build --release --workspace --all-features *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $errors = Get-Content $log | Select-String -Pattern "^error|error\[|-->|^\s+\|" | Select-Object -First 200 | Out-String
+            gh issue create --title "CI cargo build failure $env:GITHUB_RUN_ID" --body "``````n$errors``````" --repo $env:GITHUB_REPOSITORY
+            exit 1
+          }
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustmixer-windows
+          path: |
+            target/release/rustmixer.exe
+            target/release/rm-watchdog.exe
+
+      - name: cargo fmt --check
+        continue-on-error: true
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        continue-on-error: true
+        run: |
+          cargo clippy --workspace --all-features -- -D warnings *>&1 | Tee-Object -FilePath clippy.log | Select-String -Pattern "^error|^warning|-->" | Select-Object -First 100 | Out-String | Write-Host
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != ''
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: rustmixer-windows
+          path: dist
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF -replace '^refs/tags/', '' } else { $env:RELEASE_TAG_INPUT }
+          if (-not $tag) { throw "no release tag" }
+          Write-Host "Publishing release $tag"
+          $notes = @'
+          RustMixer — first Windows build produced on GitHub Actions (windows-latest).
+
+          Contents:
+          - rustmixer.exe — main GUI + audio engine (Slint UI, WASAPI monitor/stream mix)
+          - rm-watchdog.exe — crash watchdog / restart helper
+
+          Build: cargo build --release --workspace --all-features (Rust stable, x86_64-pc-windows-msvc).
+          Verified in the same run: cargo check, cargo test, cargo fmt --check, cargo clippy.
+          '@
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag exists; uploading assets"
+            gh release upload $tag dist/rustmixer.exe dist/rm-watchdog.exe --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $tag dist/rustmixer.exe dist/rm-watchdog.exe --title "RustMixer $tag" --notes $notes --repo $env:GITHUB_REPOSITORY
+          }

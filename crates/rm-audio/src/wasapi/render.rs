@@ -55,9 +55,11 @@ mod windows_impl {
     use windows::Win32::Media::Audio::{
         eConsole, eRender, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
         AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
-        WAVE_FORMAT_IEEE_FLOAT,
     };
-    use windows::Win32::Media::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW};
+    use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
+    use windows::Win32::System::Threading::{
+        AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
+    };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
@@ -174,7 +176,7 @@ mod windows_impl {
             // default security and auto-reset semantics. `None` name and
             // `false` initial state are valid. The handle is stored in the
             // struct and closed in `Drop`.
-            let event = unsafe { CreateEventW(None, false, false, None) }
+            let event = unsafe { CreateEventW(None, false, false, windows::core::PCWSTR::null()) }
                 .map_err(|e| AudioError::RenderClient(e.code().0 as u32))?;
 
             // SAFETY: `client` is live and `event` is a valid event handle
@@ -255,7 +257,7 @@ mod windows_impl {
                 .map_err(|e| AudioError::RenderClient(e.code().0 as u32))?;
 
             // SAFETY: `CreateEventW` returns a new handle owned by this struct.
-            let event = unsafe { CreateEventW(None, false, false, None) }
+            let event = unsafe { CreateEventW(None, false, false, windows::core::PCWSTR::null()) }
                 .map_err(|e| AudioError::RenderClient(e.code().0 as u32))?;
 
             // SAFETY: `client` is live and `event` is valid until `Drop`.
@@ -380,7 +382,7 @@ mod windows_impl {
             // SAFETY: `self.event` is a valid, live auto-reset event handle
             // created in `open_default` and closed in `Drop`.
             let result = unsafe { WaitForSingleObject(self.event, timeout_ms) };
-            result.0 == 0 // WAIT_OBJECT_0
+            result == windows::Win32::Foundation::WAIT_OBJECT_0
         }
 
         /// Runs the render loop until `should_stop` returns `true`.

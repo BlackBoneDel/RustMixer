@@ -1,0 +1,62 @@
+// models.slint — data-only view-model structs shared by the main window and
+// its components (ChannelStrip, DspPanel, SoundboardBar).
+
+// View-model entry for one channel (data only: rendered by ChannelStrip).
+export struct ChannelModel {
+    name: string,
+    volume: float,
+    peak-l: float,
+    peak-r: float,
+    muted: bool,
+    clipped: bool,
+    pending: bool,
+    loop-warning: bool,
+    has-error: bool,
+    bus: string,
+    exclusive: bool,
+    plugin-id: string,
+    plugin-bypassed: bool,
+}
+
+// View-model for one DSP stage toggle.
+export struct StageModel {
+    key: string,
+    label: string,
+    enabled: bool,
+}
+
+// View-model for one DSP parameter slider.
+export struct SliderModel {
+    key: string,
+    label: string,
+    value: float,
+    value-text: string,
+    min-value: float,
+    max-value: float,
+}
+
+// View-model for one EQ band row.
+export struct EqBandModel {
+    label: string,
+    freq: float,
+    freq-text: string,
+    gain: float,
+    gain-text: string,
+    enabled: bool,
+}
+
+// View-model for the whole DSP editor panel.
+export struct DspModel {
+    dirty: bool,
+    error-text: string,
+    stages: [StageModel],
+    sliders: [SliderModel],
+    eq-bands: [EqBandModel],
+}
+
+// View-model for one soundboard clip button.
+export struct ClipModel {
+    id: string,
+    label: string,
+    bus: string,
+}

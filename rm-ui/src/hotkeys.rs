@@ -304,21 +304,23 @@ mod tests {
     fn parses_modifiers_and_letters() {
         // `HotKey::new` assigns a fresh numeric id each call, so equality is
         // checked on the semantic fields (modifiers + key code).
-        let assert_binding = |binding: &str, mods: Option<Modifiers>, key: Code| {
+        // `HotKey` in `global-hotkey` 0.6 exposes `mods: Modifiers` (never an
+        // `Option`; empty when the binding has no modifier token) and `key`.
+        let assert_binding = |binding: &str, mods: Modifiers, key: Code| {
             let parsed = parse_hotkey(binding).expect("valid binding");
-            assert_eq!(parsed.mods(), mods, "modifiers of {binding}");
-            assert_eq!(parsed.key(), key, "key code of {binding}");
+            assert_eq!(parsed.mods, mods, "modifiers of {binding}");
+            assert_eq!(parsed.key, key, "key code of {binding}");
         };
         assert_binding(
             "Ctrl+Shift+M",
-            Some(Modifiers::CONTROL | Modifiers::SHIFT),
+            Modifiers::CONTROL | Modifiers::SHIFT,
             Code::KeyM,
         );
-        assert_binding("alt+f4", Some(Modifiers::ALT), Code::F4);
-        assert_binding("A", None, Code::KeyA);
+        assert_binding("alt+f4", Modifiers::ALT, Code::F4);
+        assert_binding("A", Modifiers::empty(), Code::KeyA);
         // "control" is accepted as an alias for "ctrl".
-        assert_binding("Control+K", Some(Modifiers::CONTROL), Code::KeyK);
-        assert_binding("CONTROL+SHIFT+K", Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyK);
+        assert_binding("Control+K", Modifiers::CONTROL, Code::KeyK);
+        assert_binding("CONTROL+SHIFT+K", Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyK);
     }
 
     #[test]
@@ -337,8 +339,8 @@ mod tests {
         ];
         for (token, code) in digits {
             let parsed = parse_hotkey(token).expect("digit binding");
-            assert_eq!(parsed.key(), code, "digit {token}");
-            assert_eq!(parsed.mods(), None, "digit {token} must not carry modifiers");
+            assert_eq!(parsed.key, code, "digit {token}");
+            assert_eq!(parsed.mods, Modifiers::empty(), "digit {token} must not carry modifiers");
         }
     }
 
@@ -346,16 +348,16 @@ mod tests {
     fn maps_super_win_and_meta_to_the_super_modifier() {
         for binding in ["super+k", "win+k", "meta+k", "SUPER+K"] {
             let parsed = parse_hotkey(binding).expect("valid binding");
-            assert_eq!(parsed.mods(), Some(Modifiers::SUPER), "{binding}");
-            assert_eq!(parsed.key(), Code::KeyK, "{binding}");
+            assert_eq!(parsed.mods, Modifiers::SUPER, "{binding}");
+            assert_eq!(parsed.key, Code::KeyK, "{binding}");
         }
         // Every modifier combination round-trips without collapsing.
         let parsed = parse_hotkey("Ctrl+Alt+Shift+Super+F12").expect("valid binding");
         assert_eq!(
-            parsed.mods(),
-            Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT | Modifiers::SUPER)
+            parsed.mods,
+            Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT | Modifiers::SUPER
         );
-        assert_eq!(parsed.key(), Code::F12);
+        assert_eq!(parsed.key, Code::F12);
     }
 
     #[test]
@@ -378,8 +380,8 @@ mod tests {
             ("F24", Code::F24),
         ] {
             let parsed = parse_hotkey(token).expect(token);
-            assert_eq!(parsed.key(), code, "{token}");
-            assert_eq!(parsed.mods(), None, "{token}");
+            assert_eq!(parsed.key, code, "{token}");
+            assert_eq!(parsed.mods, Modifiers::empty(), "{token}");
         }
     }
 

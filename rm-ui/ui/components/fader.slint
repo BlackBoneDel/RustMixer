@@ -1,4 +1,3 @@
-#[edition = "1.19"]
 // fader.slint — vertical linear fader, 0.0..=1.0 (shown as 0..100%).
 //
 // The thumb follows the pointer while the user drags: `TouchArea` reports the
@@ -45,12 +44,10 @@ export component Fader inherits Rectangle {
         moved => {
             // `self.mouse-y` is relative to the touch area. Map the usable
             // track (height - thumb) so the thumb centre reaches both ends.
-            property <length> travel: root.height - root.thumb-height;
-            property <float> ratio: travel <= 0px
-                ? 0.0
-                : 1.0 - (self.mouse-y / travel);
-            property <float> clamped: ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
-            property <float> next: root.min-value + clamped * (root.max-value - root.min-value);
+            let travel: length = root.height - root.thumb-height;
+            let ratio: float = travel <= 0px ? 0.0 : 1.0 - (self.mouse-y / travel);
+            let clamped: float = ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
+            let next: float = root.min-value + clamped * (root.max-value - root.min-value);
             if (abs(next - root.value) > 0.0005) {
                 root.value = next;
                 root.changed(next);

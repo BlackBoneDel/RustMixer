@@ -224,13 +224,13 @@ mod windows_impl {
 
         let label = session_label(control);
 
-        // SAFETY: `volume` is live. `SetMasterVolume(1.0, None)` applies to the
-        // whole session; `None` means no event context.
-        if let Err(error) = unsafe { volume.SetMasterVolume(1.0, None) } {
+        // SAFETY: `volume` is live. `SetMasterVolume(1.0, null)` applies to the
+        // whole session; a null event-context pointer means no context.
+        if let Err(error) = unsafe { volume.SetMasterVolume(1.0, std::ptr::null()) } {
             tracing::warn!(session = %label, %error, "SetMasterVolume failed");
         }
         // SAFETY: `volume` is live; unmuting the session on restore.
-        if let Err(error) = unsafe { volume.SetMute(false, None) } {
+        if let Err(error) = unsafe { volume.SetMute(false, std::ptr::null()) } {
             tracing::warn!(session = %label, %error, "SetMute failed");
         }
     }
@@ -238,10 +238,10 @@ mod windows_impl {
     /// Builds a diagnostic label for a session (display name, then instance
     /// identifier, then PID).
     fn session_label(control: &IAudioSessionControl) -> String {
-        let name = control
-            .GetDisplayName()
+        // SAFETY: `control` is live; `GetDisplayName` returns an owned PWSTR.
+        let name = unsafe { control.GetDisplayName() }
             .ok()
-            .map(|pwstr| pwstr.to_string())
+            .and_then(|pwstr| unsafe { pwstr.to_string() }.ok())
             .unwrap_or_default();
         if !name.is_empty() {
             return name;
