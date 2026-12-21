@@ -2317,6 +2317,9 @@ pub fn default_paths() -> anyhow::Result<RustMixerPaths> {
 mod tests {
     use super::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
     use crate::ui::MainWindow;
+    // Real Slint exposes `ModelRc::iter()` / `row_count()` through the `Model`
+    // trait; the prelude import `use slint::Model` brings it into scope.
+    use slint::Model;
     use parking_lot::Mutex;
     use rm_audio::types::SessionId;
     use std::sync::Arc;
@@ -2455,7 +2458,7 @@ mod tests {
 
         // A malformed channel is rejected before any socket is opened; the
         // status line surfaces the validation failure on the UI and the state.
-        ui.invoke_chat_connect_requested("bad channel name");
+        ui.invoke_chat_connect_requested("bad channel name".into());
         assert!(
             ui.get_chat_status().as_str().contains("invalid channel"),
             "{}",
@@ -2470,7 +2473,7 @@ mod tests {
 
         // A valid channel starts a session through the callback and the bar
         // mirrors the connecting state.
-        ui.invoke_chat_connect_requested("MyChannel");
+        ui.invoke_chat_connect_requested("MyChannel".into());
         assert_eq!(ui.get_chat_channel().as_str(), "#mychannel");
         assert_eq!(ui.get_chat_status().as_str(), "chat connecting: #mychannel");
         assert!(bridge.lock().is_running(), "the callback must start a session");
@@ -2619,8 +2622,8 @@ mod tests {
         ui.invoke_channel_exclusive_toggled(0);
         assert!(ui.get_exclusive_active());
         assert_eq!(ui.get_exclusive_owner().as_str(), "Spotify");
-        assert!(ui.get_channels()[0].exclusive);
-        assert!(!ui.get_channels()[1].exclusive);
+        assert!(ui.get_channels().row_data(0).expect("channel 0").exclusive);
+        assert!(!ui.get_channels().row_data(1).expect("channel 1").exclusive);
         assert!(ui.get_status_text().as_str().contains("Spotify"));
         assert!(mode.owns(SessionId::from_guid_str("g-monitor")));
         assert!(state.lock().channels[0].exclusive);
@@ -2634,7 +2637,7 @@ mod tests {
         // A second toggle on channel 1 enters with that channel's label.
         ui.invoke_channel_exclusive_toggled(1);
         assert_eq!(ui.get_exclusive_owner().as_str(), "Discord");
-        assert!(ui.get_channels()[1].exclusive);
+        assert!(ui.get_channels().row_data(1).expect("channel 1").exclusive);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2951,8 +2954,9 @@ mod tests {
         let ui = MainWindow::new().expect("window");
         state.sync_to_window(&ui);
         let channels = ui.get_channels();
-        assert!((channels[0].peak_l + 6.0206).abs() < 1e-3, "{}", channels[0].peak_l);
-        assert_eq!(channels[0].peak_r, f32::NEG_INFINITY);
+        let first = channels.row_data(0).expect("channel 0");
+        assert!((first.peak_l + 6.0206).abs() < 1e-3, "{}", first.peak_l);
+        assert_eq!(first.peak_r, f32::NEG_INFINITY);
         assert!((ui.get_master_monitor_peak_l() + 12.0412).abs() < 1e-3);
         assert!(ui.get_master_monitor_peak_r().abs() < 1e-6);
         assert_eq!(ui.get_master_stream_peak_l(), f32::NEG_INFINITY);
@@ -3045,11 +3049,11 @@ mod tests {
             ui_es.get_stream_unavailable_text().as_str(),
             "Stream: no disponible en esta versión de Windows"
         );
-        assert_eq!(ui_es.get_channels()[0].name.as_str(), "Desconocido");
+        assert_eq!(ui_es.get_channels().row_data(0).expect("channel 0").name.as_str(), "Desconocido");
         // A real display name is never rewritten by the translation layer.
         state_es.channels[0].name = "Spotify".to_owned();
         state_es.refresh_meters(&ui_es, true);
-        assert_eq!(ui_es.get_channels()[0].name.as_str(), "Spotify");
+        assert_eq!(ui_es.get_channels().row_data(0).expect("channel 0").name.as_str(), "Spotify");
         let _ = std::fs::remove_dir_all(&root_es);
     }
 
@@ -3488,12 +3492,10 @@ mod tests {
         assert!(model
             .stages
             .iter()
-            .into_iter()
             .any(|s| s.key.as_str() == "compressor" && s.enabled));
         assert!(model
             .stages
             .iter()
-            .into_iter()
             .any(|s| s.key.as_str() == "deesser" && s.enabled));
         assert_eq!(model.sliders.row_count(), 6);
         assert_eq!(model.eq_bands.row_count(), 4);
@@ -3683,12 +3685,11 @@ mod tests {
         state.refresh_dsp_panel(&ui);
         assert!(ui.get_dsp_active());
         assert_eq!(ui.get_dsp_channel_name().as_str(), "Spotify");
-        let model = ui.get_dsp().expect("dsp model");
+        let model = ui.get_dsp();
         assert!(model.dirty);
         let gain = model
             .sliders
             .iter()
-            .into_iter()
             .find(|slider| slider.key.as_str() == "gain_db")
             .expect("gain slider");
         assert!((gain.value - 4.0).abs() < 1e-6);
@@ -3696,7 +3697,6 @@ mod tests {
         assert!(model
             .stages
             .iter()
-            .into_iter()
             .any(|stage| stage.key.as_str() == "limiter"));
 
         state.close_dsp_editor();
@@ -3953,8 +3953,8 @@ mod tests {
             ui.get_plugin_status().as_str(),
             "native:gain-trim, native:passthrough"
         );
-        assert_eq!(ui.get_channels()[0].plugin_id.as_str(), "");
-        assert!(!ui.get_channels()[0].plugin_bypassed);
+        assert_eq!(ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(), "");
+        assert!(!ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
 
         let state = Arc::new(Mutex::new(state));
         super::wire_plugin_callbacks(&ui, Arc::clone(&state));
@@ -3962,28 +3962,28 @@ mod tests {
         // Clicking the plugin badge loads the first effect.
         ui.invoke_channel_plugin_requested(0);
         assert_eq!(
-            ui.get_channels()[0].plugin_id.as_str(),
+            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
             rm_audio::plugins::NATIVE_GAIN_ID
         );
         assert!(ui.get_status_text().as_str().starts_with("plugin: "));
         // A second click moves to the next effect.
         ui.invoke_channel_plugin_requested(0);
         assert_eq!(
-            ui.get_channels()[0].plugin_id.as_str(),
+            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
             rm_audio::plugins::NATIVE_PASSTHROUGH_ID
         );
         // The bypass button flips the flag on the model.
         ui.invoke_channel_plugin_bypass_toggled(0);
-        assert!(ui.get_channels()[0].plugin_bypassed);
+        assert!(ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
         assert_eq!(ui.get_status_text().as_str(), "plugin bypassed");
         ui.invoke_channel_plugin_bypass_toggled(0);
-        assert!(!ui.get_channels()[0].plugin_bypassed);
+        assert!(!ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
         assert_eq!(ui.get_status_text().as_str(), "plugin enabled");
         // A negative index is ignored.
         ui.invoke_channel_plugin_requested(-1);
         ui.invoke_channel_plugin_bypass_toggled(-1);
         assert_eq!(
-            ui.get_channels()[0].plugin_id.as_str(),
+            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
             rm_audio::plugins::NATIVE_PASSTHROUGH_ID
         );
         let _ = std::fs::remove_dir_all(&root);
