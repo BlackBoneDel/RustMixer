@@ -53,12 +53,13 @@ Todas están justificadas y son reversibles en una línea:
 5. **Accesores `#[cfg(windows)]`**: `WindowsCapabilities` y `detect_windows_capabilities`
    funcionan en hosts no Windows devolviendo build `0` (solo para `cargo check`
    y tests en Linux); en Windows llaman a `RtlGetVersion`.
-6. **Sin `Cargo.lock` en este commit.** crates.io no es alcanzable desde el
-   entorno de desarrollo (el índice responde HTTP 000), así que `cargo` no
-   puede resolver el grafo completo (`slint 1.19.1`, `windows 0.62.2`,
-   `rubato 0.16`). Un `Cargo.lock` escrito a mano para ese grafo sería
-   inventado. **Debe generarse y versionarse en el primer build** (regla 3 de
-   §1). Verificación pendiente en host Windows:
+6. **`Cargo.lock` generado por el workflow de Windows.** crates.io no es
+   alcanzable desde el entorno de desarrollo (el índice responde HTTP 000), así
+   que `cargo` no puede resolver el grafo completo (`slint 1.19.1`, `windows
+   0.62.2`, `rubato 0.16`). Un `Cargo.lock` escrito a mano para ese grafo sería
+   inventado; lo genera y lo commitea de vuelta a la rama el paso *Generate
+   Cargo.lock* / *Commit Cargo.lock* de `.github/workflows/windows.yml`
+   (regla 3 de §1). Comandos de verificación en host Windows:
    ```powershell
    rustc --version                       # >= 1.95
    cargo check --workspace --all-features
@@ -490,6 +491,58 @@ Todas están justificadas y son reversibles en una línea:
     (1 en `session`, 1 en `app`, el helper ya cubierto) y 7 mutantes nuevos
     (m353–m359).
 
+36. **`windows-core` como dependencia directa (`=0.62.2`):** la macro
+    `#[implement(...)]` de `windows 0.62.2` expande a rutas
+    `::windows_core::…`, así que el crate que la usa (`rm-audio`) necesita
+    `windows-core` en su `Cargo.toml`. Se añadió a `[workspace.dependencies]`
+    con la misma versión exacta que `windows` para que `cargo tree -d` no
+    muestre duplicados; el stub del harness (`tools/linux-verify/stubs/windows_core`)
+    replica la superficie usada (`RuntimeType`, `IUnknownImpl`, `Ref`, `Type`).
+
+37. **Ajustes de Slint 1.19.1 reales (descubiertos al compilar en Windows):**
+    - No existe la directiva `#[edition = "1.19"]` en el parser de Slint 1.19.1
+      (solo se menciona en la documentación); se eliminó de los 14 `.slint`.
+    - Slint no tiene operador `%`: `dsp_panel.slint` usa `Math.mod(idx, 4)` y
+      `idx / 4` (división entera de `int`).
+    - Las declaraciones `property <…>` dentro de un bloque de código (`moved =>
+      { … }`) no son válidas; en `fader.slint` y `dsp_slider.slint` se usan
+      variables locales `let nombre: tipo = …;`.
+    - Un `in property` no puede asignarse desde dentro del componente:
+      `DspSlider.value` pasó a `in-out`.
+    - Los `struct` de Slint son privados al archivo: los cinco modelos
+      (`ChannelModel`, `StageModel`, `SliderModel`, `EqBandModel`, `DspModel`,
+      `ClipModel`) se movieron a `rm-ui/ui/models.slint` con `export struct` y
+      lo importan `main.slint`, `dsp_panel.slint` y `soundboard_bar.slint`.
+    - `x`/`y` no pueden fijarse en hijos directos de un layout: el overlay del
+      panel DSP se sacó del `VerticalLayout` y es hermano suyo dentro de un
+      `Rectangle` que llena la ventana (`main.slint`).
+    - `slint::include_modules!()` solo genera tipos para componentes
+      **exportados** desde `main.slint`: `tray.slint` se importa y se
+      re-exporta (`export { TrayIcon }`) en `main.slint`.
+    - Con `default-features = false`, Slint solo decodifica PNG/JPEG; el icono
+      de la bandeja es un `.ico`, así que se activó el feature
+      `image-default-formats` en `Cargo.toml`.
+
+38. **Plataforma Slint headless en tests (`rm-ui/src/test_platform.rs`,
+    `#[cfg(test)]`):** el backend winit de Slint real solo admite una
+    inicialización por proceso (y en un único hilo); `cargo test` ejecuta cada
+    test en su propio hilo y `MainWindow::new()` fallaba en 10 tests. Los tests
+    instalan `TestPlatform` (solo API pública `slint::platform`, con
+    `MinimalSoftwareWindow`) en su hilo mediante `test_platform::new_window()`.
+    En el stub de `slint` del harness se añadió el mismo módulo `platform` para
+    que el harness compile ese código.
+
+39. **Build real en Windows (CI):** `.github/workflows/windows.yml` ejecuta en
+    `windows-latest` con `x86_64-pc-windows-msvc`: `cargo generate-lockfile`,
+    `cargo check --workspace --all-features`, `cargo test --workspace
+    --all-features`, `cargo build --release --workspace --all-features`,
+    `cargo fmt --all --check` y `cargo clippy --workspace --all-features -- -D
+    warnings`, sube `rustmixer.exe`/`rm-watchdog.exe` como artefacto y
+    commitea `Cargo.lock` de vuelta a la rama; una etiqueta `v*` (o el input
+    `release_tag` de `workflow_dispatch`) publica la release con los dos
+    binarios. Por limitación del sandbox (sin cargo ni crates.io) ese workflow
+    es el entorno de compilación real.
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -574,11 +627,17 @@ mutantes muertos y notas actualizadas:
   rm-watchdog 3, rm-ui 79/87/83/94/79/88/94/102/82/90).
 - `python3 tools/linux-verify/mutate.py` → **358/358 mutantes muertos**, sin
   patrones perdidos.
+- **Windows real (GitHub Actions `windows-latest`, run 50901398001 del commit
+  `d5bd4c3`):** `cargo check --workspace --all-features`, `cargo test
+  --workspace --all-features`, `cargo build --release --workspace
+  --all-features`, `cargo fmt --all --check` y `cargo clippy --workspace
+  --all-features -- -D warnings` **todos en verde**, con `windows 0.62.2` y
+  `slint 1.19.1` reales; artefacto `rustmixer-windows` (`rustmixer.exe` +
+  `rm-watchdog.exe`) subido, `Cargo.lock` generado y versionado.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son
   feature-gated y ninguno entra en `default`.
-- Pendiente fuera de este entorno (documentado en §4): compilación y QA en un
-  host Windows real (`cargo clippy --workspace --all-features`, `cargo fmt
-  --check`, `Cargo.lock`, validación de WASAPI/pipe/Slint reales y las métricas
-  de §9.3), y el host `clack-host`/VST3 real sobre la frontera de traits
-  (desviación 26).
+- Pendiente fuera de este entorno (documentado en §4): QA de ejecución en un
+  host Windows real (validación de WASAPI/pipe/Slint reales y las métricas de
+  §9.3), el host `clack-host`/VST3 real sobre la frontera de traits
+  (desviación 26) y la superficie de UI de Ajustes.
