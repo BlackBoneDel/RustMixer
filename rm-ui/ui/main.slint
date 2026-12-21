@@ -14,6 +14,7 @@ import { ChannelModel, ClipModel, DspModel } from "models.slint";
 // Imported for its exported `TrayIcon` (instantiated from Rust, not in this
 // window): Slint only generates Rust code for files reachable from main.slint.
 import { TrayIcon } from "tray.slint";
+export { TrayIcon }
 
 export component MainWindow inherits Window {
     title: "RustMixer";
