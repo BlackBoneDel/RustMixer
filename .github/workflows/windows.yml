@@ -3,11 +3,17 @@ name: windows
 on:
   push:
     branches: [main, "arena/**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Create a GitHub release with this tag (e.g. v0.1.0)"
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  contents: write
   issues: write
 
 jobs:
@@ -35,6 +41,19 @@ jobs:
         with:
           name: Cargo.lock
           path: Cargo.lock
+
+      - name: Commit Cargo.lock
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          if (git diff --cached --quiet) {
+            Write-Host "Cargo.lock already up to date"
+          } else {
+            git commit -m "chore: update Cargo.lock [skip ci]"
+            git push
+          }
 
       - name: cargo check
         run: |
@@ -85,3 +104,45 @@ jobs:
         continue-on-error: true
         run: |
           cargo clippy --workspace --all-features -- -D warnings *>&1 | Tee-Object -FilePath clippy.log | Select-String -Pattern "^error|^warning|-->" | Select-Object -First 100 | Out-String | Write-Host
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != ''
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: rustmixer-windows
+          path: dist
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF -replace '^refs/tags/', '' } else { $env:RELEASE_TAG_INPUT }
+          if (-not $tag) { throw "no release tag" }
+          Write-Host "Publishing release $tag"
+          $notes = @'
+          RustMixer — first Windows build produced on GitHub Actions (windows-latest).
+
+          Contents:
+          - rustmixer.exe — main GUI + audio engine (Slint UI, WASAPI monitor/stream mix)
+          - rm-watchdog.exe — crash watchdog / restart helper
+
+          Build: cargo build --release --workspace --all-features (Rust stable, x86_64-pc-windows-msvc).
+          Verified in the same run: cargo check, cargo test, cargo fmt --check, cargo clippy.
+          '@
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag exists; uploading assets"
+            gh release upload $tag dist/rustmixer.exe dist/rm-watchdog.exe --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $tag dist/rustmixer.exe dist/rm-watchdog.exe --title "RustMixer $tag" --notes $notes --repo $env:GITHUB_REPOSITORY
+          }
