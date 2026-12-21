@@ -78,7 +78,7 @@ use crate::app::ChannelsRefresh;
 use crate::ui::{MainWindow, TrayIcon};
 use slint::ComponentHandle;
 use anyhow::Context;
-use once_cell::sync::OnceLock;
+use std::sync::OnceLock;
 use parking_lot::Mutex;
 use rm_audio::types::WindowsCapabilities;
 use rm_audio::{detect_windows_capabilities, AudioEngine};

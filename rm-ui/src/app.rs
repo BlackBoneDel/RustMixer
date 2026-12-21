@@ -1216,7 +1216,7 @@ impl AppState {
             slider_model("limiter_ceiling_db", "Limiter ceil", draft.limiter_ceiling_db, -60.0, 0.0, "dB"),
             slider_model("ducking_reduction_db", "Ducking red", draft.ducking_reduction_db, -60.0, 0.0, "dB"),
         ];
-        let eq_bands = draft
+        let eq_bands: Vec<EqBandModel> = draft
             .eq_bands
             .iter()
             .enumerate()

@@ -33,7 +33,6 @@ rm-ipc             = { path = "../crates/rm-ipc", optional = true }
 rm-chat            = { path = "../crates/rm-chat", optional = true }
 crossbeam-channel  = { workspace = true }
 parking_lot        = { workspace = true }
-once_cell          = { workspace = true }
 atomic_float       = { workspace = true }
 global-hotkey      = { workspace = true }
 anyhow             = { workspace = true }
