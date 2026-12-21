@@ -4,6 +4,8 @@
 // Clicking a clip emits `clip-triggered` with the clip id; Rust forwards the
 // request to the engine's soundboard handle on the clip's configured bus.
 
+import { ClipModel } from "../models.slint";
+
 export component SoundboardBar inherits Rectangle {
     in property <[ClipModel]> clips: [];
     in property <string> status-text: "";
