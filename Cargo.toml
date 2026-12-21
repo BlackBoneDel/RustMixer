@@ -99,7 +99,6 @@ windows-core = "=0.62.2"
 # GUI — Slint 1.19.1 with software renderer
 # renderer-software: no GPU, RAM target < 80 MB.
 # Slint 1.19 MSRV: 1.95 (already pinned in workspace.package).
-# NOTE: `#[edition = "1.19"]` must be added to every .slint file (see §5.5).
 # ------------------------------------------------------------------------------
 slint = { version = "=1.19.1", default-features = false, features = [
     "std",

@@ -126,78 +126,228 @@ export component MainWindow inherits Window {
     callback channel-plugin-bypass-toggled(int);
 
     // --- Layout -----------------------------------------------------------
-    VerticalLayout {
-        padding: ThemeDark.padding;
-        spacing: 8px;
+    // A plain Rectangle fills the window; the VerticalLayout flows inside it
+    // and the DSP overlay (Product 3) sits on top at an absolute position.
+    // (Slint forbids setting x/y on children of a layout, so the overlay is a
+    // sibling of the layout, not one of its children.)
+    Rectangle {
+        width: root.view-width * 1px;
+        height: root.view-height * 1px;
 
-        // Header
-        HorizontalLayout {
-            height: 24px;
-            spacing: 12px;
-
-            Text {
-                text: "RustMixer";
-                color: root.theme-accent;
-                font-size: ThemeDark.font-size-large;
-                vertical-alignment: center;
-            }
-
-            Text {
-                text: "Monitor: " + root.monitor-device;
-                color: root.theme-text-muted;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            Text {
-                text: root.stream-bus-enabled
-                    ? ("Stream: " + root.stream-device)
-                    : root.stream-unavailable-text;
-                color: root.theme-text-muted;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-
-        // Channel strip row (hidden in Mini view mode, §0.6)
-        if root.show-channels : HorizontalLayout {
-            height: 280px;
+        VerticalLayout {
+            width: parent.width;
+            height: parent.height;
+            padding: ThemeDark.padding;
             spacing: 8px;
-            alignment: start;
 
-            for channel[idx] in root.channels : ChannelStrip {
-                name: channel.name;
-                volume: channel.volume;
-                peak-l: channel.peak-l;
-                peak-r: channel.peak-r;
-                muted: channel.muted;
-                clipped: channel.clipped;
-                pending: channel.pending;
-                loop-warning: channel.loop-warning;
-                has-error: channel.has-error;
-                bus: channel.bus;
-                exclusive: channel.exclusive;
-                plugin-id: channel.plugin-id;
-                plugin-bypassed: channel.plugin-bypassed;
-                pending-text: root.channel-pending-text;
-                loop-text: root.channel-loop-text;
-                mute-text: root.channel-mute-text;
-                muted-text-label: root.channel-muted-text;
+            // Header
+            HorizontalLayout {
+                height: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: "RustMixer";
+                    color: root.theme-accent;
+                    font-size: ThemeDark.font-size-large;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "Monitor: " + root.monitor-device;
+                    color: root.theme-text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.stream-bus-enabled
+                        ? ("Stream: " + root.stream-device)
+                        : root.stream-unavailable-text;
+                    color: root.theme-text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Channel strip row (hidden in Mini view mode, §0.6)
+            if root.show-channels : HorizontalLayout {
+                height: 280px;
+                spacing: 8px;
+                alignment: start;
+
+                for channel[idx] in root.channels : ChannelStrip {
+                    name: channel.name;
+                    volume: channel.volume;
+                    peak-l: channel.peak-l;
+                    peak-r: channel.peak-r;
+                    muted: channel.muted;
+                    clipped: channel.clipped;
+                    pending: channel.pending;
+                    loop-warning: channel.loop-warning;
+                    has-error: channel.has-error;
+                    bus: channel.bus;
+                    exclusive: channel.exclusive;
+                    plugin-id: channel.plugin-id;
+                    plugin-bypassed: channel.plugin-bypassed;
+                    pending-text: root.channel-pending-text;
+                    loop-text: root.channel-loop-text;
+                    mute-text: root.channel-mute-text;
+                    muted-text-label: root.channel-muted-text;
+                    surface: root.theme-surface;
+                    text: root.theme-text;
+                    muted-text: root.theme-text-muted;
+                    accent: root.theme-accent;
+                    border: root.theme-border;
+                    error: root.theme-error;
+                    volume-changed(v) => { root.channel-volume-changed(idx, v); }
+                    mute-toggled => { root.channel-mute-toggled(idx); }
+                    bus-toggled => { root.channel-bus-toggled(idx); }
+                    move-left => { root.channel-moved(idx, idx - 1); }
+                    move-right => { root.channel-moved(idx, idx + 1); }
+                    dsp-requested => { root.channel-dsp-requested(idx); }
+                    exclusive-toggled => { root.channel-exclusive-toggled(idx); }
+                    plugin-toggled => { root.channel-plugin-requested(idx); }
+                    plugin-bypass-toggled => { root.channel-plugin-bypass-toggled(idx); }
+                }
+            }
+
+                // Master buses
+            HorizontalLayout {
+                height: 120px;
+                spacing: 8px;
+
+                MasterBus {
+                    title: root.monitor-bus-title;
+                    volume-text: root.master-monitor-volume-text;
+                    bus-enabled: true;
+                    volume: root.master-monitor-volume;
+                    peak-l: root.master-monitor-peak-l;
+                    peak-r: root.master-monitor-peak-r;
+                    peak-text: root.master-monitor-peak-text;
+                    muted: root.master-monitor-muted;
+                    surface: root.theme-surface;
+                    text: root.theme-text;
+                    accent: root.theme-accent;
+                    border: root.theme-border;
+                    volume-changed(v) => { root.master-volume-changed("Monitor", v); }
+                    mute-toggled => { root.master-mute-toggled("Monitor"); }
+                }
+
+                MasterBus {
+                    title: root.stream-bus-title;
+                    volume-text: root.master-stream-volume-text;
+                    bus-enabled: root.stream-bus-enabled;
+                    volume: root.master-stream-volume;
+                    peak-l: root.master-stream-peak-l;
+                    peak-r: root.master-stream-peak-r;
+                    peak-text: root.master-stream-peak-text;
+                    muted: root.master-stream-muted;
+                    surface: root.theme-surface;
+                    text: root.theme-text;
+                    accent: root.theme-accent;
+                    border: root.theme-border;
+                    volume-changed(v) => { root.master-volume-changed("Stream", v); }
+                    mute-toggled => { root.master-mute-toggled("Stream"); }
+                }
+            }
+
+            // Product 3 exclusive-mode banner: replaces the hint that every other
+            // session and the Stream Bus are suspended while one app plays.
+            if root.exclusive-active : Rectangle {
+                height: 22px;
+                background: root.theme-error;
+                border-radius: 4px;
+
+                Text {
+                    x: 8px;
+                    y: 0px;
+                    width: parent.width - 90px;
+                    height: 22px;
+                    text: "Exclusive mode: " + root.exclusive-owner;
+                    color: root.theme-text;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Rectangle {
+                    x: parent.width - 80px;
+                    y: 2px;
+                    width: 72px;
+                    height: 18px;
+                    background: root.theme-surface;
+                    border-radius: 3px;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "Release";
+                        color: root.theme-text;
+                        font-size: 10px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    TouchArea {
+                        clicked => { root.exclusive-leave-requested(); }
+                    }
+                }
+            }
+
+            // Product 3 toolbars (hidden in Compact and Mini view modes, §0.6)
+            if root.show-toolbars : SoundboardBar {
+                width: parent.width;
+                clips: root.soundboard-clips;
+                status-text: root.soundboard-status;
+                opacity: root.soundboard-enabled ? 1.0 : 0.55;
                 surface: root.theme-surface;
                 text: root.theme-text;
                 muted-text: root.theme-text-muted;
                 accent: root.theme-accent;
                 border: root.theme-border;
-                error: root.theme-error;
-                volume-changed(v) => { root.channel-volume-changed(idx, v); }
-                mute-toggled => { root.channel-mute-toggled(idx); }
-                bus-toggled => { root.channel-bus-toggled(idx); }
-                move-left => { root.channel-moved(idx, idx - 1); }
-                move-right => { root.channel-moved(idx, idx + 1); }
-                dsp-requested => { root.channel-dsp-requested(idx); }
-                exclusive-toggled => { root.channel-exclusive-toggled(idx); }
-                plugin-toggled => { root.channel-plugin-requested(idx); }
-                plugin-bypass-toggled => { root.channel-plugin-bypass-toggled(idx); }
+                clip-triggered(clip-id) => { root.soundboard-triggered(clip-id); }
+                stop-requested => { root.soundboard-stop-requested(); }
+            }
+
+            // Product 3 plugin strip
+            if root.show-toolbars : PluginBar {
+                width: parent.width;
+                plugins-enabled: root.plugin-enabled;
+                status-text: root.plugin-status;
+                surface: root.theme-surface;
+                text: root.theme-text;
+                muted-text: root.theme-text-muted;
+                accent: root.theme-accent;
+                border: root.theme-border;
+            }
+
+            // Product 3 chat strip
+            if root.show-toolbars : ChatBar {
+                width: parent.width;
+                chat-enabled: root.chat-enabled;
+                status-text: root.chat-status;
+                transcript: root.chat-transcript;
+                channel <=> root.chat-channel;
+                surface: root.theme-surface;
+                text: root.theme-text;
+                muted-text: root.theme-text-muted;
+                accent: root.theme-accent;
+                border: root.theme-border;
+                connect-requested(channel) => { root.chat-connect-requested(channel); }
+                disconnect-requested => { root.chat-disconnect-requested(); }
+            }
+
+            // Status bar
+            HorizontalLayout {
+                height: 22px;
+                spacing: 8px;
+
+                Text {
+                    text: root.status-text;
+                    color: root.theme-text-muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
         }
 
@@ -220,145 +370,6 @@ export component MainWindow inherits Window {
             stage-toggled(key, enabled) => { root.dsp-stage-toggled(key, enabled); }
             param-changed(key, value) => { root.dsp-param-changed(key, value); }
             eq-band-changed(band, field, value) => { root.dsp-eq-band-changed(band, field, value); }
-        }
-
-        // Master buses
-        HorizontalLayout {
-            height: 120px;
-            spacing: 8px;
-
-            MasterBus {
-                title: root.monitor-bus-title;
-                volume-text: root.master-monitor-volume-text;
-                bus-enabled: true;
-                volume: root.master-monitor-volume;
-                peak-l: root.master-monitor-peak-l;
-                peak-r: root.master-monitor-peak-r;
-                peak-text: root.master-monitor-peak-text;
-                muted: root.master-monitor-muted;
-                surface: root.theme-surface;
-                text: root.theme-text;
-                accent: root.theme-accent;
-                border: root.theme-border;
-                volume-changed(v) => { root.master-volume-changed("Monitor", v); }
-                mute-toggled => { root.master-mute-toggled("Monitor"); }
-            }
-
-            MasterBus {
-                title: root.stream-bus-title;
-                volume-text: root.master-stream-volume-text;
-                bus-enabled: root.stream-bus-enabled;
-                volume: root.master-stream-volume;
-                peak-l: root.master-stream-peak-l;
-                peak-r: root.master-stream-peak-r;
-                peak-text: root.master-stream-peak-text;
-                muted: root.master-stream-muted;
-                surface: root.theme-surface;
-                text: root.theme-text;
-                accent: root.theme-accent;
-                border: root.theme-border;
-                volume-changed(v) => { root.master-volume-changed("Stream", v); }
-                mute-toggled => { root.master-mute-toggled("Stream"); }
-            }
-        }
-
-        // Product 3 exclusive-mode banner: replaces the hint that every other
-        // session and the Stream Bus are suspended while one app plays.
-        if root.exclusive-active : Rectangle {
-            height: 22px;
-            background: root.theme-error;
-            border-radius: 4px;
-
-            Text {
-                x: 8px;
-                y: 0px;
-                width: parent.width - 90px;
-                height: 22px;
-                text: "Exclusive mode: " + root.exclusive-owner;
-                color: root.theme-text;
-                font-size: 11px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            Rectangle {
-                x: parent.width - 80px;
-                y: 2px;
-                width: 72px;
-                height: 18px;
-                background: root.theme-surface;
-                border-radius: 3px;
-
-                Text {
-                    width: parent.width;
-                    height: parent.height;
-                    text: "Release";
-                    color: root.theme-text;
-                    font-size: 10px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-
-                TouchArea {
-                    clicked => { root.exclusive-leave-requested(); }
-                }
-            }
-        }
-
-        // Product 3 toolbars (hidden in Compact and Mini view modes, §0.6)
-        if root.show-toolbars : SoundboardBar {
-            width: parent.width;
-            clips: root.soundboard-clips;
-            status-text: root.soundboard-status;
-            opacity: root.soundboard-enabled ? 1.0 : 0.55;
-            surface: root.theme-surface;
-            text: root.theme-text;
-            muted-text: root.theme-text-muted;
-            accent: root.theme-accent;
-            border: root.theme-border;
-            clip-triggered(clip-id) => { root.soundboard-triggered(clip-id); }
-            stop-requested => { root.soundboard-stop-requested(); }
-        }
-
-        // Product 3 plugin strip
-        if root.show-toolbars : PluginBar {
-            width: parent.width;
-            plugins-enabled: root.plugin-enabled;
-            status-text: root.plugin-status;
-            surface: root.theme-surface;
-            text: root.theme-text;
-            muted-text: root.theme-text-muted;
-            accent: root.theme-accent;
-            border: root.theme-border;
-        }
-
-        // Product 3 chat strip
-        if root.show-toolbars : ChatBar {
-            width: parent.width;
-            chat-enabled: root.chat-enabled;
-            status-text: root.chat-status;
-            transcript: root.chat-transcript;
-            channel <=> root.chat-channel;
-            surface: root.theme-surface;
-            text: root.theme-text;
-            muted-text: root.theme-text-muted;
-            accent: root.theme-accent;
-            border: root.theme-border;
-            connect-requested(channel) => { root.chat-connect-requested(channel); }
-            disconnect-requested => { root.chat-disconnect-requested(); }
-        }
-
-        // Status bar
-        HorizontalLayout {
-            height: 22px;
-            spacing: 8px;
-
-            Text {
-                text: root.status-text;
-                color: root.theme-text-muted;
-                vertical-alignment: center;
-                overflow: elide;
-            }
         }
     }
 }
