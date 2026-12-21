@@ -7,7 +7,7 @@
 export component DspSlider inherits Rectangle {
     in property <string> label: "";
     in property <string> value-text: "";
-    in property <float> value: 0.0;
+    in-out property <float> value: 0.0;
     in property <float> min-value: 0.0;
     in property <float> max-value: 1.0;
     in property <color> text: #cdd6f4;
