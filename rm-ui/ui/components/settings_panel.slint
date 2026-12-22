@@ -226,13 +226,13 @@ export component SettingsPanel inherits Rectangle {
             y: 0px;
             width: parent.width - 8px;
             height: parent.height;
-            text <=> root.draft;
+            text <=> draft;
             color: root.text;
             font-size: 11px;
             vertical-alignment: center;
             enabled: root.theme == "Custom";
             read-only: root.theme != "Custom";
-            edited => { root.theme-path-changed(root.draft); }
+            edited => { root.theme-path-changed(draft); }
         }
     }
 
@@ -730,11 +730,11 @@ export component SettingsPanel inherits Rectangle {
             y: 0px;
             width: parent.width - 8px;
             height: parent.height;
-            text <=> root.draft;
+            text <=> draft;
             color: root.text;
             font-size: 10px;
             vertical-alignment: center;
-            edited => { root.profile-name-edited(root.draft); }
+            edited => { root.profile-name-edited(draft); }
         }
     }
 
