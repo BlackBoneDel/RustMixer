@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  RustMixer.wxs — WiX (v4/v5 schema) authoring for the primary .msi package (§0.7).
+
+  Installs the two binaries produced by `cargo build --release --workspace
+  --all-features` into `C:\Program Files\RustMixer` and creates a Start Menu
+  shortcut. UAC stays `asInvoker` for the application itself (§0.11): only the
+  installer needs elevation, which is why the package is per-machine.
+
+  Build (from the repository root, after the binaries are copied to `dist\`):
+
+      wix build packaging\wix\RustMixer.wxs -arch x64 -d Version=0.1.0 ^
+          -o dist\RustMixer-0.1.0-x64.msi
+
+  `Version` must be a plain `X.Y.Z` version (the release tag without its `v`).
+  The startup entry (§0.11) is not written by the MSI: Windows Installer runs
+  per-machine and the `Run` key lives in HKCU, so the application owns it
+  through `rustmixer.exe --enable-autostart` / `--disable-autostart`.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="RustMixer"
+    Manufacturer="RustMixer"
+    Version="$(var.Version)"
+    UpgradeCode="7C5B1B9E-52F4-4D4A-9E5B-2D1B7A3C9E41"
+    Scope="perMachine"
+    Compressed="yes"
+  >
+    <MajorUpgrade DowngradeErrorMessage="A newer version of RustMixer is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="RustMixer">
+        <Component Id="RustMixerBinaries" Guid="*">
+          <File Id="RustMixerExe" Source="dist\rustmixer.exe" KeyPath="yes" />
+          <File Id="WatchdogExe" Source="dist\rm-watchdog.exe" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="RustMixer">
+        <Component Id="StartMenuShortcut" Guid="*">
+          <Shortcut
+            Id="RustMixerStartMenuShortcut"
+            Name="RustMixer"
+            Description="Windows audio session mixer"
+            Target="[INSTALLFOLDER]rustmixer.exe"
+            WorkingDirectory="INSTALLFOLDER"
+          />
+          <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+          <RegistryValue
+            Root="HKLM"
+            Key="Software\RustMixer"
+            Name="installed"
+            Type="integer"
+            Value="1"
+            KeyPath="yes"
+          />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="RustMixer" Level="1">
+      <ComponentRef Id="RustMixerBinaries" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

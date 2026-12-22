@@ -297,7 +297,7 @@ impl HotkeyManager {
 )]
 mod tests {
     use super::{parse_hotkey, resolve_bindings, HOTKEY_VOLUME_STEP};
-    use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+    use global_hotkey::hotkey::{Code, Modifiers};
     use rm_config::types::HotkeyMap;
 
     #[test]

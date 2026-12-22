@@ -16,10 +16,11 @@
 //!   `#rrggbb` / `#aarrggbb`), falling back to the built-in palette when the
 //!   file is missing or invalid.
 //!
-//! `System` cannot query the OS theme from this crate (the Windows
-//! `AppsUseLightTheme` registry value lives in `rm-ui`, and reading it needs
-//! the registry rights the UI does not have), so it resolves to `Dark`, the
-//! documented default, and logs that the OS preference was not consulted.
+//! `System` follows the Windows light/dark preference through
+//! `rm_audio::system_theme_preference()` (the registry reader lives in
+//! `rm-audio`, which owns every `unsafe` block of the workspace, §6.3). When
+//! the preference cannot be read (non-Windows host, missing registry value)
+//! it resolves to `Dark`, the documented default.
 
 use rm_config::types::{UiTheme, UiViewMode};
 use serde::Deserialize;
@@ -223,18 +224,36 @@ pub fn load_custom_palette(path: &Path) -> ThemePalette {
     }
 }
 
+/// Maps a Windows app-theme preference onto its built-in palette (§0.6).
+///
+/// `Light` selects the light palette; `Dark` and `Unknown` (the preference
+/// could not be read) keep the dark palette, the documented default.
+#[must_use]
+pub fn palette_for_system_theme(preference: rm_audio::SystemTheme) -> ThemePalette {
+    match preference {
+        rm_audio::SystemTheme::Light => ThemePalette::light(),
+        rm_audio::SystemTheme::Dark | rm_audio::SystemTheme::Unknown => ThemePalette::dark(),
+    }
+}
+
 /// Resolves the profile theme into the palette the window should show.
 ///
 /// Custom paths are resolved relative to `profile_dir` when they are not
-/// absolute; `System` resolves to dark (see the module docs).
+/// absolute; `System` queries the Windows app-theme preference through
+/// `rm_audio::system_theme_preference()` and falls back to `Dark` when it
+/// cannot be read (see the module docs).
 #[must_use]
 pub fn resolve_palette(theme: &UiTheme, profile_dir: &Path) -> ThemePalette {
     match theme {
         UiTheme::Dark => ThemePalette::dark(),
         UiTheme::Light => ThemePalette::light(),
         UiTheme::System => {
-            tracing::debug!("System theme mirrors the dark palette (OS preference not queried)");
-            ThemePalette::dark()
+            let preference = rm_audio::system_theme_preference();
+            tracing::debug!(
+                ?preference,
+                "System theme resolved from the Windows app-theme preference"
+            );
+            palette_for_system_theme(preference)
         }
         UiTheme::Custom { palette_toml_path } => {
             let path = Path::new(palette_toml_path);
@@ -315,8 +334,8 @@ pub fn next_view_mode(mode: &UiViewMode) -> UiViewMode {
 )]
 mod tests {
     use super::{
-        load_custom_palette, next_view_mode, parse_hex_color, parse_palette, resolve_palette,
-        view_mode_layout, ThemePalette,
+        load_custom_palette, next_view_mode, palette_for_system_theme, parse_hex_color,
+        parse_palette, resolve_palette, view_mode_layout, ThemePalette,
     };
     use rm_config::types::{UiTheme, UiViewMode};
     use std::path::Path;
@@ -405,6 +424,36 @@ mod tests {
         assert_eq!(missing, ThemePalette::dark());
         assert_eq!(load_custom_palette(&root.join("missing.toml")), ThemePalette::dark());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn system_theme_preference_selects_light_or_falls_back_to_dark() {
+        assert_eq!(
+            palette_for_system_theme(rm_audio::SystemTheme::Light),
+            ThemePalette::light()
+        );
+        assert_eq!(
+            palette_for_system_theme(rm_audio::SystemTheme::Dark),
+            ThemePalette::dark()
+        );
+        assert_eq!(
+            palette_for_system_theme(rm_audio::SystemTheme::Unknown),
+            ThemePalette::dark()
+        );
+        // `resolve_palette(System)` agrees with whatever this host reports.
+        let expected = palette_for_system_theme(rm_audio::system_theme_preference());
+        assert_eq!(
+            resolve_palette(&UiTheme::System, Path::new("/tmp/rm-theme-unused")),
+            expected
+        );
+        if !cfg!(windows) {
+            // Non-Windows hosts cannot read the registry: documented dark.
+            assert_eq!(rm_audio::system_theme_preference(), rm_audio::SystemTheme::Unknown);
+            assert_eq!(
+                resolve_palette(&UiTheme::System, Path::new("/tmp/rm-theme-unused")),
+                ThemePalette::dark()
+            );
+        }
     }
 
     #[test]

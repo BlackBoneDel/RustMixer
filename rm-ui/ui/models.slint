@@ -60,3 +60,39 @@ export struct ClipModel {
     label: string,
     bus: string,
 }
+
+// View-model for one editable settings row (currently the hotkey bindings):
+// `key` identifies the action in Rust, `label` is the translated row label and
+// `value-text` is the binding text shown in the input.
+export struct SettingRowModel {
+    key: string,
+    label: string,
+    value-text: string,
+}
+
+// View-model for one entry of the profiles list in the Settings panel.
+export struct ProfileEntryModel {
+    name: string,
+    active: bool,
+}
+
+// Translated labels of the Settings panel (`rm-ui::i18n`, §6.4).
+export struct SettingsLabels {
+    title: string,
+    theme: string,
+    theme-path: string,
+    language: string,
+    view-mode: string,
+    backup: string,
+    backup-auto: string,
+    backup-days: string,
+    backup-files: string,
+    diagnostics: string,
+    diagnostic-wav: string,
+    hotkeys: string,
+    profiles: string,
+    profile-name: string,
+    save: string,
+    reset: string,
+    close: string,
+}

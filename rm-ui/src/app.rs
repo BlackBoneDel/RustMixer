@@ -10,9 +10,7 @@
 //! feed this state in the next steps (§10 Steps 8-9).
 
 use crate::dsp_editor::{DspEditor, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB};
-use crate::ui::{
-    ChannelModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel,
-};
+use crate::ui::{ChannelModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel};
 use slint::ComponentHandle;
 use anyhow::Context;
 use parking_lot::Mutex;
@@ -292,6 +290,17 @@ pub struct AppState {
     /// production TCP factory; tests inject a scripted one).
     #[cfg(feature = "chat")]
     chat_transport: ChatTransportProvider,
+    /// `true` while the Settings overlay is open (§0.6).
+    settings_open: bool,
+    /// Status line of the Settings panel (success or validation message).
+    settings_status: String,
+    /// Draft profile name typed in the Settings panel.
+    settings_profile_name: String,
+    /// Diagnostic WAV recording preference edited in the Settings panel.
+    diagnostic_wav: bool,
+    /// Set when a Settings edit changed `HotkeyMap`: the UI thread reloads the
+    /// `global-hotkey` registrations on its next timer tick.
+    settings_hotkeys_dirty: bool,
 }
 
 impl AppState {
@@ -367,6 +376,11 @@ impl AppState {
             chat_bridge: None,
             #[cfg(feature = "chat")]
             chat_transport: ChatTransportProvider::tcp(),
+            settings_open: false,
+            settings_status: String::new(),
+            settings_profile_name: profile_name.to_owned(),
+            diagnostic_wav: false,
+            settings_hotkeys_dirty: false,
         })
     }
 
@@ -1429,6 +1443,246 @@ impl AppState {
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
         ui.set_plugin_enabled(self.plugin_feature_enabled());
         ui.set_plugin_status(self.plugin_status_label().as_str().into());
+        if self.settings_open {
+            self.publish_settings(ui);
+        }
+    }
+
+    // ======================================================================
+    // SETTINGS PANEL (§0.6, §0.8, §0.11)
+    // ======================================================================
+
+    /// Opens the Settings overlay and returns the refreshed draft.
+    pub fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.settings_profile_name = self.profile.name.clone();
+        self.settings_status = self.translate("settings.status", "Settings applied");
+    }
+
+    /// Closes the Settings overlay.
+    pub fn close_settings(&mut self) {
+        self.settings_open = false;
+    }
+
+    /// Switches the theme of the active profile (`"Dark"` / `"Light"` /
+    /// `"System"` / `"Custom"`).
+    ///
+    /// Returns `false` for an unknown label (no change). A `Custom` choice
+    /// keeps the palette path currently stored in the profile.
+    pub fn set_theme_choice(&mut self, label: &str) -> bool {
+        let path = crate::settings::theme_path(&self.profile.ui_theme).to_owned();
+        let Some(theme) = crate::settings::parse_theme_choice(label, &path) else {
+            return false;
+        };
+        self.profile.ui_theme = theme;
+        self.settings_status = self.translate("settings.status", "Settings applied");
+        true
+    }
+
+    /// Stores the `palette.toml` path of the `Custom` theme.
+    ///
+    /// Switching from another theme to `Custom` through the theme row also
+    /// creates the `Custom` variant with this path; the path is trimmed and an
+    /// empty value falls back to the default palette file name.
+    pub fn set_theme_path(&mut self, path: &str) -> bool {
+        let trimmed = path.trim();
+        let palette_toml_path = if trimmed.is_empty() {
+            crate::settings::DEFAULT_PALETTE_FILE.to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        match &mut self.profile.ui_theme {
+            rm_config::types::UiTheme::Custom { palette_toml_path: current } => {
+                *current = palette_toml_path;
+            }
+            other => {
+                *other = rm_config::types::UiTheme::Custom { palette_toml_path };
+            }
+        }
+        true
+    }
+
+    /// Switches the UI language of the active profile (`"en"` / `"es"`).
+    ///
+    /// Returns `false` for an unsupported tag (no change) so a stray callback
+    /// argument cannot leave the profile with a language the UI cannot load.
+    pub fn set_ui_language(&mut self, language: &str) -> bool {
+        let supported = crate::config_bridge::SUPPORTED_LANGUAGES
+            .iter()
+            .any(|tag| *tag == language);
+        if !supported {
+            return false;
+        }
+        self.profile.ui_language = language.to_owned();
+        self.status_text = self.translate("app.status-ready", "ready");
+        self.settings_status = self.translate("settings.status", "Settings applied");
+        true
+    }
+
+    /// Switches the view mode from the panel choice name (`"FullColumn"` /
+    /// `"Compact"` / `"Mini"`).
+    ///
+    /// Returns `false` for an unknown name.
+    pub fn set_view_mode_choice(&mut self, name: &str) -> bool {
+        let Some(mode) = crate::settings::parse_view_mode(name) else {
+            return false;
+        };
+        self.set_view_mode(mode);
+        self.settings_status = self.translate("settings.status", "Settings applied");
+        true
+    }
+
+    /// Toggles `BackupConfig::auto_backup_on_close` (§0.8).
+    pub fn toggle_backup_auto(&mut self) -> bool {
+        self.profile.backup.auto_backup_on_close = !self.profile.backup.auto_backup_on_close;
+        self.settings_status = self.translate("settings.status", "Settings applied");
+        true
+    }
+
+    /// Steps `BackupConfig::max_age_days` by `delta` (±1) and clamps it to
+    /// `BACKUP_DAYS_MIN..=BACKUP_DAYS_MAX` (§0.8 "Umbral configurable").
+    pub fn step_backup_days(&mut self, delta: i32) -> u32 {
+        self.profile.backup.max_age_days = crate::settings::stepped_u32(
+            self.profile.backup.max_age_days,
+            delta,
+            crate::settings::BACKUP_DAYS_MIN,
+            crate::settings::BACKUP_DAYS_MAX,
+        );
+        self.settings_status = self.translate("settings.status", "Settings applied");
+        self.profile.backup.max_age_days
+    }
+
+    /// Steps `BackupConfig::max_files` by `delta` (±1) and clamps it to
+    /// `BACKUP_FILES_MIN..=BACKUP_FILES_MAX` (§0.8 "Umbral configurable").
+    pub fn step_backup_files(&mut self, delta: i32) -> u32 {
+        self.profile.backup.max_files = crate::settings::stepped_u32(
+            self.profile.backup.max_files,
+            delta,
+            crate::settings::BACKUP_FILES_MIN,
+            crate::settings::BACKUP_FILES_MAX,
+        );
+        self.settings_status = self.translate("settings.status", "Settings applied");
+        self.profile.backup.max_files
+    }
+
+    /// Toggles diagnostic WAV recording (`AudioEngineConfig::diagnostic_wav`).
+    ///
+    /// Returns the new value. The engine handle created at startup keeps the
+    /// configuration it was built with; `rustmixer.exe` reads the preference
+    /// from `RUSTMIXER_DIAGNOSTIC_WAV` (see [`crate::cli::engine_config`]) and
+    /// the Settings panel stores the same preference in the profile so the
+    /// status line can report whether the `diagnostics` feature is compiled
+    /// in.
+    pub fn toggle_diagnostic_wav(&mut self) -> bool {
+        let enabled = !self.diagnostic_wav;
+        self.diagnostic_wav = enabled;
+        self.settings_status = if enabled {
+            self.translate(
+                "settings.diag-enabled",
+                "diagnostic WAV recording enabled (needs the 'diagnostics' feature)",
+            )
+        } else {
+            self.translate("settings.diag-disabled", "diagnostic WAV recording disabled")
+        };
+        enabled
+    }
+
+    /// Updates one global hotkey binding (`HotkeyMap` slot identified by `key`).
+    ///
+    /// An empty binding clears the slot. Returns `false` for an unknown key.
+    pub fn set_hotkey(&mut self, key: &str, binding: &str) -> bool {
+        let changed = crate::settings::set_hotkey_binding(&mut self.profile.hotkeys, key, binding);
+        if changed {
+            self.settings_hotkeys_dirty = true;
+            self.settings_status = self.translate("settings.status", "Settings applied");
+        }
+        changed
+    }
+
+    /// Consumes the "hotkey map changed" flag (set by [`AppState::set_hotkey`]).
+    ///
+    /// The UI thread calls this on its timer: when it returns `true`,
+    /// `HotkeyManager::replace` re-registers the profile's bindings.
+    pub fn take_hotkeys_dirty(&mut self) -> bool {
+        let dirty = self.settings_hotkeys_dirty;
+        self.settings_hotkeys_dirty = false;
+        dirty
+    }
+
+    /// Stores the draft name typed in the profile-name field.
+    pub fn set_settings_profile_name(&mut self, name: &str) {
+        self.settings_profile_name = name.trim().to_owned();
+    }
+
+    /// Saves the active profile under the draft name (`save_profile_as`) and
+    /// refreshes the profiles list.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ConfigError`] raised by the profile writer (invalid name
+    /// or I/O failure); the status line shows the error.
+    pub fn save_settings_profile_as(&mut self) -> Result<PathBuf, ConfigError> {
+        let name = self.settings_profile_name.clone();
+        match self.save_profile_as(&name) {
+            Ok(path) => {
+                self.settings_status = self.translate("settings.profile-saved", "profile saved");
+                Ok(path)
+            }
+            Err(error) => {
+                self.settings_status = format!(
+                    "{}: {}",
+                    self.translate("settings.status-error", "Invalid value"),
+                    error
+                );
+                Err(error)
+            }
+        }
+    }
+
+    /// Loads the named profile from disk (`switch_profile`) and keeps the
+    /// panel pointing at it.
+    ///
+    /// Returns `false` when the profile cannot be loaded; the status line
+    /// shows the error.
+    pub fn choose_settings_profile(&mut self, name: &str) -> bool {
+        match self.switch_profile(name) {
+            Ok(()) => {
+                self.settings_profile_name = self.profile.name.clone();
+                self.settings_status = self.translate("settings.status", "Settings applied");
+                true
+            }
+            Err(error) => {
+                self.settings_status = format!(
+                    "{}: {}",
+                    self.translate("settings.status-error", "Invalid value"),
+                    error
+                );
+                false
+            }
+        }
+    }
+
+    /// Publishes the whole Settings draft to the window.
+    pub fn publish_settings(&self, ui: &MainWindow) {
+        ui.set_settings_open(self.settings_open);
+        ui.set_settings_theme(crate::settings::theme_label(&self.profile.ui_theme).into());
+        ui.set_settings_theme_path(crate::settings::theme_path(&self.profile.ui_theme).into());
+        ui.set_settings_language(self.language().into());
+        ui.set_settings_view_mode(crate::settings::view_mode_name(&self.profile.ui_view_mode).into());
+        ui.set_settings_backup_auto(self.profile.backup.auto_backup_on_close);
+        ui.set_settings_backup_days_text(self.profile.backup.max_age_days.to_string().into());
+        ui.set_settings_backup_files_text(self.profile.backup.max_files.to_string().into());
+        ui.set_settings_diagnostic_wav(self.diagnostic_wav);
+        ui.set_settings_status(self.settings_status.as_str().into());
+        ui.set_settings_profile_name(self.settings_profile_name.as_str().into());
+        ui.set_settings_labels(crate::settings::settings_labels(self.language()));
+        ui.set_settings_hotkeys(slint::ModelRc::new(slint::VecModel::from(
+            crate::settings::hotkey_rows(self.language(), &self.profile.hotkeys),
+        )));
+        let names = self.available_profiles();
+        ui.set_settings_profiles(slint::ModelRc::new(slint::VecModel::from(
+            crate::settings::profile_entries(&names, &self.profile.name),
+        )));
     }
 
     /// Resolves the active profile theme into the palette the window shows
@@ -1534,6 +1788,7 @@ impl AppState {
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
         ui.set_plugin_enabled(self.plugin_feature_enabled());
         ui.set_plugin_status(self.plugin_status_label().as_str().into());
+        self.publish_settings(ui);
     }
 
     /// Applies one [`rm_audio::types::SessionEvent`] from the engine's bounded
@@ -2188,6 +2443,181 @@ pub fn wire_plugin_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
     });
 }
 
+/// Wires the Settings overlay controls (header button + panel callbacks) to
+/// `AppState` (§0.6, §0.8, §0.11).
+///
+/// Every callback follows the same shape: lock the state, apply the
+/// `&mut self` transition, republish the Settings draft (and the labels /
+/// theme / view mode, which may have changed with it), then the status line.
+pub fn wire_settings_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
+    let weak_ui = ui.as_weak();
+    let state_for_open = Arc::clone(&state);
+    ui.on_settings_open_requested(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_open.lock();
+        state.open_settings();
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_close = Arc::clone(&state);
+    ui.on_settings_closed(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_close.lock();
+        state.close_settings();
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_theme = Arc::clone(&state);
+    ui.on_settings_theme_chosen(move |label| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_theme.lock();
+        if state.set_theme_choice(label.as_str()) {
+            state.publish_settings(&ui);
+            state.publish_theme(&ui);
+        }
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_path = Arc::clone(&state);
+    ui.on_settings_theme_path_changed(move |path| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_path.lock();
+        if state.set_theme_path(path.as_str()) {
+            state.publish_settings(&ui);
+            state.publish_theme(&ui);
+        }
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_language = Arc::clone(&state);
+    ui.on_settings_language_chosen(move |language| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_language.lock();
+        if state.set_ui_language(language.as_str()) {
+            state.publish_labels(&ui);
+            state.publish_settings(&ui);
+            ui.set_status_text(state.status_text.as_str().into());
+        }
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_view = Arc::clone(&state);
+    ui.on_settings_view_mode_chosen(move |name| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_view.lock();
+        if state.set_view_mode_choice(name.as_str()) {
+            state.publish_view_mode(&ui);
+            state.publish_settings(&ui);
+        }
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_backup_auto = Arc::clone(&state);
+    ui.on_settings_backup_auto_toggled(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_backup_auto.lock();
+        state.toggle_backup_auto();
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_days = Arc::clone(&state);
+    ui.on_settings_backup_days_changed(move |delta| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_days.lock();
+        state.step_backup_days(delta);
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_files = Arc::clone(&state);
+    ui.on_settings_backup_files_changed(move |delta| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_files.lock();
+        state.step_backup_files(delta);
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_diag = Arc::clone(&state);
+    ui.on_settings_diagnostic_wav_toggled(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_diag.lock();
+        state.toggle_diagnostic_wav();
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_hotkey = Arc::clone(&state);
+    ui.on_settings_hotkey_changed(move |key, binding| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_hotkey.lock();
+        state.set_hotkey(key.as_str(), binding.as_str());
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_profile = Arc::clone(&state);
+    ui.on_settings_profile_chosen(move |name| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_profile.lock();
+        state.choose_settings_profile(name.as_str());
+        state.publish_settings(&ui);
+        state.publish_labels(&ui);
+        state.publish_theme(&ui);
+        state.publish_view_mode(&ui);
+        ui.set_status_text(state.status_text.as_str().into());
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_name = Arc::clone(&state);
+    ui.on_settings_profile_name_edited(move |name| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_name.lock();
+        state.set_settings_profile_name(name.as_str());
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_save = Arc::clone(&state);
+    ui.on_settings_profile_save_requested(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_save.lock();
+        let _ = state.save_settings_profile_as();
+        state.publish_settings(&ui);
+    });
+}
+
 /// Wires the Product 3 chat strip to the shared chat bridge (feature `chat`).
 ///
 /// The bar is enabled only when the `chat` feature is compiled in; the
@@ -2316,7 +2746,6 @@ pub fn default_paths() -> anyhow::Result<RustMixerPaths> {
 )]
 mod tests {
     use super::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
-    use crate::ui::MainWindow;
     // Real Slint exposes `ModelRc::iter()` / `row_count()` through the `Model`
     // trait; the prelude import `use slint::Model` brings it into scope.
     use slint::Model;
@@ -2845,7 +3274,6 @@ mod tests {
     fn hotkey_actions_update_the_master_state_and_mirror_it_to_the_window() {
         use super::{apply_hotkey_action, AppState, DEFAULT_PROFILE_NAME};
         use crate::hotkeys::{HotkeyAction, HOTKEY_VOLUME_STEP};
-        use crate::ui::MainWindow;
         use rm_config::types::{RustMixerPaths, UiViewMode};
 
         let root = temp_root("hotkey-actions");
@@ -2911,7 +3339,6 @@ mod tests {
             dbfs_text, dbfs_to_fraction, linear_to_dbfs, AppState, ChannelViewModel,
             DEFAULT_PROFILE_NAME, METER_FLOOR_DBFS,
         };
-        use crate::ui::MainWindow;
         use rm_config::types::{ChannelProfile, RustMixerPaths, SessionGuid};
 
         // §0.6 formula: 20 * log10(v); 0.0 -> -inf dB.
@@ -2975,7 +3402,6 @@ mod tests {
     #[test]
     fn window_labels_follow_the_profile_language() {
         use super::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
-        use crate::ui::MainWindow;
         use rm_config::types::{ChannelProfile, RustMixerPaths, SessionGuid};
 
         // A saved Spanish profile loads with the Spanish startup status.
@@ -3061,7 +3487,6 @@ mod tests {
     fn theme_and_view_mode_are_published_to_the_window() {
         use super::{view_mode_label, AppState, DEFAULT_PROFILE_NAME};
         use crate::theme::ThemePalette;
-        use crate::ui::MainWindow;
         use rm_config::types::{RustMixerPaths, UiTheme, UiViewMode};
 
         let root = temp_root("theme-publish");
@@ -3378,7 +3803,7 @@ mod tests {
     #[test]
     fn channel_fader_and_mute_writes_reach_the_live_engine_state() {
         use rm_audio::session::{SessionDescriptor, SessionRegistry};
-        use rm_audio::types::{BusKind as AudioBus, SessionGuid as AudioGuid, SessionId};
+        use rm_audio::types::{BusKind as AudioBus, SessionId};
         use std::sync::atomic::Ordering;
 
         let root = temp_root("mirror");
@@ -3986,6 +4411,276 @@ mod tests {
             ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
             rm_audio::plugins::NATIVE_PASSTHROUGH_ID
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ======================================================================
+    // SETTINGS PANEL (§0.6, §0.8, §0.11)
+    // ======================================================================
+
+    #[test]
+    fn settings_panel_opens_closes_and_publishes_the_profile() {
+        use super::{AppState, DEFAULT_PROFILE_NAME};
+        use rm_config::types::RustMixerPaths;
+
+        let root = temp_root("settings-open");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let ui = crate::test_platform::new_window();
+        state.sync_to_window(&ui);
+        assert!(!ui.get_settings_open());
+        assert_eq!(ui.get_settings_theme().as_str(), "Dark");
+        assert_eq!(ui.get_settings_theme_path().as_str(), "");
+        assert_eq!(ui.get_settings_language().as_str(), "en");
+        assert_eq!(ui.get_settings_view_mode().as_str(), "FullColumn");
+        assert!(ui.get_settings_backup_auto());
+        assert_eq!(ui.get_settings_backup_days_text().as_str(), "30");
+        assert_eq!(ui.get_settings_backup_files_text().as_str(), "50");
+        assert!(!ui.get_settings_diagnostic_wav());
+        assert_eq!(ui.get_settings_profile_name().as_str(), DEFAULT_PROFILE_NAME);
+        assert_eq!(ui.get_settings_labels().title.as_str(), "Settings");
+        assert_eq!(ui.get_settings_hotkeys().row_count(), 5);
+        assert_eq!(ui.get_settings_hotkeys().row_data(0).expect("row").key.as_str(), "mute_monitor");
+
+        state.open_settings();
+        state.publish_settings(&ui);
+        assert!(ui.get_settings_open());
+        assert_eq!(ui.get_settings_status().as_str(), "Settings applied");
+        state.close_settings();
+        state.publish_settings(&ui);
+        assert!(!ui.get_settings_open());
+
+        // The window callbacks drive the same transitions.
+        crate::app::wire_settings_callbacks(&ui, Arc::new(parking_lot::Mutex::new(state)));
+        ui.invoke_settings_open_requested();
+        assert!(ui.get_settings_open());
+        ui.invoke_settings_closed();
+        assert!(!ui.get_settings_open());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_theme_language_and_view_mode_edits_apply_immediately() {
+        use super::{AppState, DEFAULT_PROFILE_NAME};
+        use rm_config::types::{RustMixerPaths, UiTheme, UiViewMode};
+
+        let root = temp_root("settings-theme");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let ui = crate::test_platform::new_window();
+
+        assert!(state.set_theme_choice("Light"));
+        assert_eq!(state.profile.ui_theme, UiTheme::Light);
+        state.publish_theme(&ui);
+        assert_eq!(ui.get_theme_bg().as_argb_encoded(), 0xffeff1f5);
+        assert!(state.set_theme_choice("System"));
+        assert_eq!(state.profile.ui_theme, UiTheme::System);
+        assert!(!state.set_theme_choice("Neon"));
+        assert_eq!(state.profile.ui_theme, UiTheme::System);
+
+        // Custom palette path creates the variant and is stored trimmed.
+        assert!(state.set_theme_path("  palettes/ocean.toml  "));
+        assert_eq!(
+            state.profile.ui_theme,
+            UiTheme::Custom { palette_toml_path: "palettes/ocean.toml".to_owned() }
+        );
+        state.publish_settings(&ui);
+        assert_eq!(ui.get_settings_theme().as_str(), "Custom");
+        assert_eq!(ui.get_settings_theme_path().as_str(), "palettes/ocean.toml");
+        // An empty path keeps the default palette file name.
+        assert!(state.set_theme_path("   "));
+        assert_eq!(
+            state.profile.ui_theme,
+            UiTheme::Custom { palette_toml_path: "palette.toml".to_owned() }
+        );
+
+        // Language: only the supported tags are accepted.
+        assert!(state.set_ui_language("es"));
+        assert_eq!(state.profile.ui_language, "es");
+        assert_eq!(state.status_text, "listo");
+        state.publish_labels(&ui);
+        assert_eq!(ui.get_monitor_bus_title().as_str(), "Bus Monitor");
+        assert!(!state.set_ui_language("fr"));
+        assert_eq!(state.profile.ui_language, "es");
+        state.publish_settings(&ui);
+        assert_eq!(ui.get_settings_labels().title.as_str(), "Ajustes");
+        assert_eq!(ui.get_settings_hotkeys().row_data(0).expect("row").label.as_str(), "Silenciar monitor");
+
+        // View mode: choice name round-trip, unknown rejected.
+        assert!(state.set_view_mode_choice("Compact"));
+        assert_eq!(state.profile.ui_view_mode, UiViewMode::Compact);
+        state.publish_view_mode(&ui);
+        assert_eq!((ui.get_view_width(), ui.get_view_height()), (640, 320));
+        assert!(!state.set_view_mode_choice("Huge"));
+        assert_eq!(state.profile.ui_view_mode, UiViewMode::Compact);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_backup_thresholds_and_diagnostic_toggle_are_bounded() {
+        use super::{AppState, DEFAULT_PROFILE_NAME};
+        use crate::settings::{BACKUP_DAYS_MAX, BACKUP_DAYS_MIN, BACKUP_FILES_MAX, BACKUP_FILES_MIN};
+        use rm_config::types::RustMixerPaths;
+
+        let root = temp_root("settings-backup");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let ui = crate::test_platform::new_window();
+
+        assert!(state.toggle_backup_auto());
+        assert!(!state.profile.backup.auto_backup_on_close);
+        assert!(state.toggle_backup_auto());
+        assert!(state.profile.backup.auto_backup_on_close);
+
+        assert_eq!(state.step_backup_days(1), 31);
+        assert_eq!(state.step_backup_days(-1), 30);
+        // Clamped at both ends of the documented range.
+        for _ in 0..100 {
+            state.step_backup_days(-1);
+        }
+        assert_eq!(state.profile.backup.max_age_days, BACKUP_DAYS_MIN);
+        assert_eq!(state.step_backup_days(5000), BACKUP_DAYS_MAX);
+        state.step_backup_days(-1);
+        assert_eq!(state.profile.backup.max_age_days, BACKUP_DAYS_MAX - 1);
+
+        assert_eq!(state.step_backup_files(1), 51);
+        for _ in 0..2000 {
+            state.step_backup_files(1);
+        }
+        assert_eq!(state.profile.backup.max_files, BACKUP_FILES_MAX);
+        assert_eq!(state.step_backup_files(-5000), BACKUP_FILES_MIN);
+
+        // Diagnostic toggle flips and explains itself on the panel status.
+        assert!(!state.diagnostic_wav);
+        assert!(state.toggle_diagnostic_wav());
+        assert!(state.diagnostic_wav);
+        assert!(state.settings_status.contains("diagnostic WAV"));
+        assert!(!state.toggle_diagnostic_wav());
+        assert!(!state.diagnostic_wav);
+        state.step_backup_days(1);
+        state.publish_settings(&ui);
+        assert_eq!(
+            ui.get_settings_backup_days_text().as_str(),
+            state.profile.backup.max_age_days.to_string()
+        );
+        assert!(!ui.get_settings_diagnostic_wav());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_hotkeys_and_profiles_edit_the_profile() {
+        use super::{AppState, DEFAULT_PROFILE_NAME};
+        use rm_config::types::RustMixerPaths;
+
+        let root = temp_root("settings-hotkeys");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let ui = crate::test_platform::new_window();
+
+        // Hotkey edit marks the map dirty for the hotkey timer.
+        assert!(!state.take_hotkeys_dirty());
+        assert!(state.set_hotkey("mute_monitor", " Ctrl+Shift+M "));
+        assert_eq!(state.profile.hotkeys.mute_monitor.as_deref(), Some("Ctrl+Shift+M"));
+        assert!(state.take_hotkeys_dirty());
+        assert!(!state.take_hotkeys_dirty());
+        assert!(!state.set_hotkey("unknown", "Ctrl+A"));
+        assert!(!state.take_hotkeys_dirty());
+        // Clearing a binding.
+        assert!(state.set_hotkey("mute_monitor", ""));
+        assert_eq!(state.profile.hotkeys.mute_monitor, None);
+        assert!(state.take_hotkeys_dirty());
+        assert!(state.set_hotkey("toggle_mini_mode", "Ctrl+Shift+Space"));
+        assert!(state.take_hotkeys_dirty());
+        state.publish_settings(&ui);
+        let rows = ui.get_settings_hotkeys();
+        let mini = rows
+            .iter()
+            .find(|row| row.key.as_str() == "toggle_mini_mode")
+            .expect("toggle_mini_mode row");
+        assert_eq!(mini.value_text.as_str(), "Ctrl+Shift+Space");
+
+        // save-as writes a new profile file and lists both.
+        let mut fresh =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        rm_config::save_profile(&fresh.paths, &fresh.profile).expect("save default");
+        fresh.set_settings_profile_name("  Gaming  ");
+        assert_eq!(fresh.settings_profile_name, "Gaming");
+        fresh.set_settings_profile_name("Gaming");
+        let path = fresh.save_settings_profile_as().expect("save as");
+        assert_eq!(path, fresh.paths.profiles.join("Gaming.toml"));
+        assert_eq!(fresh.profile.name, "Gaming");
+        assert!(path.exists());
+        assert!(fresh.settings_status.contains("profile saved"));
+        fresh.publish_settings(&ui);
+        let profiles = ui.get_settings_profiles();
+        assert!(profiles.iter().any(|entry| entry.name.as_str() == "Gaming" && entry.active));
+        assert!(profiles.iter().any(|entry| entry.name.as_str() == DEFAULT_PROFILE_NAME && !entry.active));
+
+        // An invalid name is rejected and reported on the panel status.
+        fresh.set_settings_profile_name("bad/name");
+        assert!(fresh.save_settings_profile_as().is_err());
+        assert!(fresh.settings_status.contains("Invalid value"));
+
+        // Switching to another existing profile loads it; unknown names fail.
+        assert!(fresh.choose_settings_profile(DEFAULT_PROFILE_NAME));
+        assert_eq!(fresh.profile.name, DEFAULT_PROFILE_NAME);
+        assert_eq!(fresh.settings_profile_name, DEFAULT_PROFILE_NAME);
+        assert!(!fresh.choose_settings_profile("../missing"));
+        assert!(fresh.settings_status.contains("Invalid value"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_window_callbacks_drive_every_control() {
+        use super::{AppState, DEFAULT_PROFILE_NAME};
+        use rm_config::types::{RustMixerPaths, UiTheme, UiViewMode};
+
+        let root = temp_root("settings-callbacks");
+        let state = Arc::new(parking_lot::Mutex::new(
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state"),
+        ));
+        let ui = crate::test_platform::new_window();
+        state.lock().sync_to_window(&ui);
+        crate::app::wire_settings_callbacks(&ui, Arc::clone(&state));
+
+        ui.invoke_settings_open_requested();
+        assert!(state.lock().settings_open);
+        ui.invoke_settings_theme_chosen("Light".into());
+        assert_eq!(state.lock().profile.ui_theme, UiTheme::Light);
+        assert_eq!(ui.get_theme_bg().as_argb_encoded(), 0xffeff1f5);
+        ui.invoke_settings_theme_path_changed("ocean.toml".into());
+        assert_eq!(
+            state.lock().profile.ui_theme,
+            UiTheme::Custom { palette_toml_path: "ocean.toml".to_owned() }
+        );
+        // The theme callback republishes the palette: the missing custom file
+        // falls back to the dark background (Light was published above).
+        assert_eq!(ui.get_theme_bg().as_argb_encoded(), 0xff1e1e2e);
+        ui.invoke_settings_language_chosen("es".into());
+        assert_eq!(state.lock().profile.ui_language, "es");
+        assert_eq!(ui.get_monitor_bus_title().as_str(), "Bus Monitor");
+        ui.invoke_settings_view_mode_chosen("Mini".into());
+        assert_eq!(state.lock().profile.ui_view_mode, UiViewMode::Mini);
+        assert!(!ui.get_show_channels());
+        ui.invoke_settings_backup_auto_toggled();
+        assert!(!state.lock().profile.backup.auto_backup_on_close);
+        ui.invoke_settings_backup_days_changed(1);
+        assert_eq!(state.lock().profile.backup.max_age_days, 31);
+        ui.invoke_settings_backup_files_changed(-1);
+        assert_eq!(state.lock().profile.backup.max_files, 49);
+        ui.invoke_settings_diagnostic_wav_toggled();
+        assert!(state.lock().diagnostic_wav);
+        ui.invoke_settings_hotkey_changed("mute_stream".into(), "Ctrl+Shift+S".into());
+        assert_eq!(state.lock().profile.hotkeys.mute_stream.as_deref(), Some("Ctrl+Shift+S"));
+        ui.invoke_settings_profile_name_edited("Studio".into());
+        assert_eq!(state.lock().settings_profile_name, "Studio");
+        ui.invoke_settings_profile_save_requested();
+        assert_eq!(state.lock().profile.name, "Studio");
+        assert!(state.lock().paths.profiles.join("Studio.toml").exists());
+        ui.invoke_settings_profile_chosen(DEFAULT_PROFILE_NAME.into());
+        assert_eq!(state.lock().profile.name, DEFAULT_PROFILE_NAME);
+        ui.invoke_settings_closed();
+        assert!(!state.lock().settings_open);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

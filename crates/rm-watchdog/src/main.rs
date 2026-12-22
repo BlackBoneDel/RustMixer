@@ -33,7 +33,8 @@ const STARTUP_PROBES: u32 = 10;
 /// Name of the control pipe, as published by `rm-ipc`.
 const PIPE_PATH: &str = rm_ipc::PIPE_PATH;
 
-/// Entry point: waits for the control pipe to go away, then restores volumes.
+/// Entry point: waits for the mixer's control pipe to go away, then restores
+/// volumes (§0.9).
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -42,10 +43,10 @@ fn main() -> Result<()> {
 
     tracing::info!(pipe = PIPE_PATH, "rm-watchdog starting");
 
-    // Phase 1: wait until the mixer's pipe is reachable. If the mixer is not
-    // running yet, keep polling — the watchdog is usually started by the main
-    // executable right after it creates the pipe, but a manual start must also
-    // work.
+    // Phase 1: wait until the mixer's pipe is reachable. If the pipe is not up
+    // yet, keep polling: the watchdog is started by the mixer right after the
+    // IPC server, and a manual start must also work. The pipe is the only
+    // liveness signal the watchdog needs.
     match wait_for_pipe() {
         Ok(()) => tracing::info!("control pipe reachable; watching"),
         Err(error) => {
@@ -54,8 +55,11 @@ fn main() -> Result<()> {
         }
     }
 
-    // Phase 2: watch the pipe. When the server disconnects, the mixer has
-    // exited (possibly crashed), so restore volumes immediately.
+    // Phase 2: watch the pipe. When the pipe disappears, the mixer has exited
+    // (crashed or was killed): restore every session volume to 1.0. A clean
+    // close also closes the pipe, so this restore-on-disconnect is deliberately
+    // conservative — restoring the user's ears matters more than leaving
+    // volumes alone (§0.9: "restaura todos los volúmenes a 1.0 en < 2 s").
     loop {
         match probe_pipe() {
             PipeState::Alive => std::thread::sleep(Duration::from_millis(POLL_INTERVAL_MS)),
@@ -289,4 +293,5 @@ mod tests {
     fn pipe_path_is_the_rm_ipc_path() {
         assert_eq!(PIPE_PATH, rm_ipc::PIPE_PATH);
     }
+
 }

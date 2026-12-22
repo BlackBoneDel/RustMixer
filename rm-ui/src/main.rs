@@ -70,7 +70,9 @@ mod config_bridge;
 mod dsp_editor;
 mod hotkeys;
 mod i18n;
+mod settings;
 mod theme;
+mod watchdog_launcher;
 #[cfg(feature = "soundboard")]
 mod soundboard;
 
@@ -126,8 +128,16 @@ fn main() -> anyhow::Result<()> {
     );
 
     // §11.11: `process-loopback` stays compiled in by default during Product 1
-    // but is only enabled at runtime when the OS build supports it.
-    let stream_bus_enabled = cfg!(feature = "process-loopback") && caps.supports_process_loopback();
+    // but is only enabled at runtime when the OS build supports it. §0.7: the
+    // portable `.zip` ships no `RustMixer Stream` virtual device, so
+    // `--portable` / `RUSTMIXER_PORTABLE` always disables the Stream Bus.
+    let stream_bus_enabled = cli::stream_bus_available(
+        cfg!(feature = "process-loopback") && caps.supports_process_loopback(),
+        options.portable,
+    );
+    if options.portable {
+        tracing::info!("portable mode: Stream Bus disabled (§0.7)");
+    }
 
     let paths = app::default_paths()?;
     let state = Arc::new(Mutex::new(
@@ -240,6 +250,7 @@ fn main() -> anyhow::Result<()> {
     app::refresh_chat_disabled(&ui);
 
     app::wire_callbacks(&ui, Arc::clone(&state));
+    app::wire_settings_callbacks(&ui, Arc::clone(&state));
     app::wire_plugin_callbacks(&ui, Arc::clone(&state));
     app::wire_exclusive_callbacks(&ui, Arc::clone(&state));
     #[cfg(feature = "soundboard")]
@@ -267,6 +278,19 @@ fn main() -> anyhow::Result<()> {
             tracing::warn!(%error, "IPC named pipe unavailable; continuing without it");
             None
         }
+    };
+
+    // §0.9: the crash watchdog (`rm-watchdog.exe`) is a companion binary next
+    // to `rustmixer.exe`; it watches the control pipe and restores every
+    // session volume to 1.0 when the mixer dies. It only makes sense when the
+    // IPC pipe server is compiled in and reachable, and a missing binary or
+    // failed spawn must never stop the mixer (§4.5).
+    #[cfg(feature = "ipc-api")]
+    let watchdog_child = if ipc_server.is_some() {
+        watchdog_launcher::launch_watchdog()
+    } else {
+        tracing::info!("IPC pipe unavailable; watchdog not launched");
+        None
     };
 
     // Periodic UI refresh (meters and level read-outs from the shared atomics).
@@ -442,13 +466,21 @@ fn main() -> anyhow::Result<()> {
     // before `ui.run()`: starting it after blocks in `ui.run()` until the
     // event loop exits, so no hotkey would ever be polled (§10 Step 9).
     let hotkey_timer = slint::Timer::default();
-    if let Some(manager) = hotkey_manager {
+    if let Some(mut manager) = hotkey_manager {
         let state = Arc::clone(&state);
         let ui_weak = ui.as_weak();
         hotkey_timer.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(UI_REFRESH_MS),
             move || {
+                // A Settings edit to the hotkey map re-registers the bindings
+                // on the next tick (same UI thread that created the manager).
+                let hotkeys_dirty = state.lock().take_hotkeys_dirty();
+                if hotkeys_dirty {
+                    let map = state.lock().profile.hotkeys.clone();
+                    manager.replace(&map);
+                    tracing::info!(count = manager.len(), "global hotkeys reloaded");
+                }
                 let Some(action) = manager.poll() else {
                     return;
                 };
@@ -492,7 +524,12 @@ fn main() -> anyhow::Result<()> {
         thread.stop();
     }
     engine.stop();
-    // Clean shutdown: the next start must not report a crash recovery.
+    // Clean shutdown: the next start must not report a crash recovery. The
+    // watchdog notices the closed control pipe and exits on its own; dropping
+    // the handle is enough (it must not outlive a crash with a kill signal
+    // from us).
+    #[cfg(feature = "ipc-api")]
+    drop(watchdog_child);
     watchdog_state.finish_clean();
     Ok(())
 }
@@ -1293,7 +1330,6 @@ mod ipc_tests {
 )]
 mod ui_tests {
     use crate::app::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
-    use crate::ui::MainWindow;
     // `ModelRc::iter()` / `row_count()` come from the `Model` trait in Slint.
     use slint::Model;
     use parking_lot::Mutex;
@@ -1383,7 +1419,6 @@ mod ipc_soundboard_tests {
     use super::handle_ipc_request_with_soundboard;
     use crate::app::{AppState, DEFAULT_PROFILE_NAME};
     use crate::soundboard::SoundboardBridge;
-    use crate::ui::MainWindow;
     use slint::Model;
     use parking_lot::Mutex;
     use rm_audio::{encode_wav_pcm16, Soundboard, SoundboardPlayer};
@@ -1560,7 +1595,37 @@ mod ipc_soundboard_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+}
 
+#[cfg(test)]
+mod settings_wiring_tests {
+    //! Every UI feature combination must compile and wire the Settings panel
+    //! callbacks (the Settings overlay is not feature-gated, §0.6).
 
-
+    #[test]
+    fn settings_callbacks_are_wired_in_this_build() {
+        let root = std::env::temp_dir().join(format!(
+            "rm-ui-settings-wiring-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("temp root");
+        let state = std::sync::Arc::new(parking_lot::Mutex::new(
+            crate::app::AppState::new(
+                rm_config::types::RustMixerPaths::under(&root),
+                "Default",
+                true,
+            )
+            .expect("state"),
+        ));
+        let ui = crate::test_platform::new_window();
+        crate::app::wire_settings_callbacks(&ui, state);
+        // Opening through the callback publishes the panel state.
+        ui.invoke_settings_open_requested();
+        assert!(ui.get_settings_open());
+        assert_eq!(ui.get_settings_labels().close.as_str(), "Close");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
