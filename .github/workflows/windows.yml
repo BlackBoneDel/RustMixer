@@ -154,7 +154,8 @@ jobs:
           dotnet tool install --global wix
           $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
           & $wix --version
-          & $wix build packaging/wix/RustMixer.wxs -arch x64 "-dVersion=$version" -o "dist/RustMixer-$version-x64.msi"
+          $sourceDir = (Resolve-Path dist).Path
+          & $wix build packaging/wix/RustMixer.wxs -arch x64 "-dVersion=$version" "-dSourceDir=$sourceDir" -o "dist/RustMixer-$version-x64.msi" 2>&1 | Write-Host
           if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
           Get-Item "dist/RustMixer-$version-x64.msi" | Select-Object Name, Length | Write-Host
 
