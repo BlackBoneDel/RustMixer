@@ -393,7 +393,12 @@ mod tests {
         let dir = Path::new("/tmp/rm-theme-unused");
         assert_eq!(resolve_palette(&UiTheme::Dark, dir), ThemePalette::dark());
         assert_eq!(resolve_palette(&UiTheme::Light, dir), ThemePalette::light());
-        assert_eq!(resolve_palette(&UiTheme::System, dir), ThemePalette::dark());
+        // `System` follows the Windows app-theme preference; on hosts that
+        // cannot read it (non-Windows, key missing) that is the dark palette.
+        assert_eq!(
+            resolve_palette(&UiTheme::System, dir),
+            palette_for_system_theme(rm_audio::system_theme_preference())
+        );
 
         // Custom palette loaded from a file next to the profile.
         let root = std::env::temp_dir().join(format!(
