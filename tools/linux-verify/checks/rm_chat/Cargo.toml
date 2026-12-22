@@ -14,5 +14,3 @@ path = "../../../../crates/rm-chat/src/lib.rs"
 tokio = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }

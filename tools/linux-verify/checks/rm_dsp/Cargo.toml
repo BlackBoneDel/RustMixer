@@ -12,5 +12,3 @@ path = "../../../../crates/rm-dsp/src/lib.rs"
 [dependencies]
 serde = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
-atomic_float = { workspace = true }

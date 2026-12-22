@@ -217,18 +217,22 @@ export component SettingsPanel inherits Rectangle {
         background: root.surface-raised;
         border-radius: 3px;
 
+        // Slint 1.19: `TextInput.edited` takes no argument; the typed text is
+        // staged in a local property bound two-way to `TextInput.text` and
+        // forwarded through the callback.
+        property <string> draft: root.theme-path;
         TextInput {
             x: 4px;
             y: 0px;
             width: parent.width - 8px;
             height: parent.height;
-            text: root.theme-path;
+            text <=> root.draft;
             color: root.text;
             font-size: 11px;
             vertical-alignment: center;
             enabled: root.theme == "Custom";
             read-only: root.theme != "Custom";
-            edited(text) => { root.theme-path-changed(text); }
+            edited => { root.theme-path-changed(root.draft); }
         }
     }
 
@@ -658,16 +662,19 @@ export component SettingsPanel inherits Rectangle {
             overflow: elide;
         }
 
+        // The row model is read-only from Slint's side, so the edited text is
+        // staged in a per-row local property and flushed by `edited`.
+        property <string> draft: row.value-text;
         TextInput {
             x: 114px;
             y: 0px;
             width: parent.width - 118px;
             height: parent.height;
-            text: row.value-text;
+            text <=> draft;
             color: root.text;
             font-size: 10px;
             vertical-alignment: center;
-            edited(text) => { root.hotkey-changed(row.key, text); }
+            edited => { root.hotkey-changed(row.key, draft); }
         }
     }
 
@@ -717,16 +724,17 @@ export component SettingsPanel inherits Rectangle {
         background: root.surface-raised;
         border-radius: 3px;
 
+        property <string> draft: root.profile-name;
         TextInput {
             x: 4px;
             y: 0px;
             width: parent.width - 8px;
             height: parent.height;
-            text: root.profile-name;
+            text <=> root.draft;
             color: root.text;
             font-size: 10px;
             vertical-alignment: center;
-            edited(text) => { root.profile-name-edited(text); }
+            edited => { root.profile-name-edited(root.draft); }
         }
     }
 
