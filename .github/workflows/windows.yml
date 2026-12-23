@@ -142,6 +142,8 @@ jobs:
 
       - name: Build MSI with WiX (§0.7)
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF -replace '^refs/tags/', '' } else { $env:RELEASE_TAG_INPUT }
           if (-not $tag) { $tag = "0.0.0" }
@@ -150,14 +152,24 @@ jobs:
             Write-Host "Tag '$tag' is not a X.Y.Z version; falling back to 0.0.0 for the MSI"
             $version = "0.0.0"
           }
-          Write-Host "Installing WiX Toolset"
-          dotnet tool install --global wix
-          $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
-          & $wix --version
-          $sourceDir = (Resolve-Path dist).Path
-          & $wix build packaging/wix/RustMixer.wxs -arch x64 "-dVersion=$version" "-dSourceDir=$sourceDir" -o "dist/RustMixer-$version-x64.msi" 2>&1 | Write-Host
-          if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
-          Get-Item "dist/RustMixer-$version-x64.msi" | Select-Object Name, Length | Write-Host
+          $log = "wix.log"
+          $diag = @()
+          try {
+            Write-Host "Installing WiX Toolset 5"
+            dotnet tool install --global wix --version 5.* *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
+            $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+            & $wix --version *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            $sourceDir = (Resolve-Path dist).Path
+            & $wix build packaging/wix/RustMixer.wxs -arch x64 "-dVersion=$version" "-dSourceDir=$sourceDir" -o "dist/RustMixer-$version-x64.msi" *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
+            Get-Item "dist/RustMixer-$version-x64.msi" | Select-Object Name, Length | Write-Host
+          } catch {
+            $tail = (Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 120) -join "`n"
+            $body = "WiX packaging failed: $($_.Exception.Message)`n```n$tail`n```"
+            gh issue create --title "CI WiX packaging failure $env:GITHUB_RUN_ID" --body $body --repo $env:GITHUB_REPOSITORY
+            throw
+          }
 
       - name: Publish release
         shell: pwsh

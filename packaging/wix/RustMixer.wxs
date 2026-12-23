@@ -10,14 +10,14 @@
   Build (from the repository root, after the binaries are copied to `dist\`):
 
       wix build packaging\wix\RustMixer.wxs -arch x64 ^
-          -d Version=0.1.0 -d SourceDir=%CD%\dist ^
-          -o dist\RustMixer-0.1.0-x64.msi
+          -d Version=0.2.0 -d SourceDir=%CD%\dist ^
+          -o dist\RustMixer-0.2.0-x64.msi
 
   `SourceDir` must be an absolute path to the folder holding the two
   binaries: WiX resolves relative `File/@Source` paths against the `.wxs`
-  directory, not the working directory.
+  directory, not the working directory. `Version` must be a plain `X.Y.Z`
+  version (the release tag without its `v`).
 
-  `Version` must be a plain `X.Y.Z` version (the release tag without its `v`).
   The startup entry (§0.11) is not written by the MSI: Windows Installer runs
   per-machine and the `Run` key lives in HKCU, so the application owns it
   through `rustmixer.exe --enable-autostart` / `--disable-autostart`.
@@ -34,45 +34,46 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of RustMixer is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="RustMixer">
-        <Component Id="RustMixerBinaries" Guid="*">
-          <File
-            Id="RustMixerExe"
-            Source="$(var.SourceDir)\rustmixer.exe"
-            KeyPath="yes"
-          />
-          <File Id="WatchdogExe" Source="$(var.SourceDir)\rm-watchdog.exe" />
-        </Component>
-      </Directory>
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="RustMixer" />
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ApplicationProgramsFolder" Name="RustMixer">
-        <Component Id="StartMenuShortcut" Guid="*">
-          <Shortcut
-            Id="RustMixerStartMenuShortcut"
-            Name="RustMixer"
-            Description="Windows audio session mixer"
-            Target="[INSTALLFOLDER]rustmixer.exe"
-            WorkingDirectory="INSTALLFOLDER"
-          />
-          <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
-          <RegistryValue
-            Root="HKLM"
-            Key="Software\RustMixer"
-            Name="installed"
-            Type="integer"
-            Value="1"
-            KeyPath="yes"
-          />
-        </Component>
-      </Directory>
+      <Directory Id="ApplicationProgramsFolder" Name="RustMixer" />
     </StandardDirectory>
 
+    <ComponentGroup Id="RustMixerComponents">
+      <Component Id="RustMixerBinaries" Directory="INSTALLFOLDER" Guid="*">
+        <File
+          Id="RustMixerExe"
+          Source="$(var.SourceDir)\rustmixer.exe"
+          KeyPath="yes"
+        />
+        <File Id="WatchdogExe" Source="$(var.SourceDir)\rm-watchdog.exe" />
+      </Component>
+
+      <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="*">
+        <Shortcut
+          Id="RustMixerStartMenuShortcut"
+          Name="RustMixer"
+          Description="Windows audio session mixer"
+          Target="[#RustMixerExe]"
+          WorkingDirectory="INSTALLFOLDER"
+        />
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\RustMixer"
+          Name="installed"
+          Type="integer"
+          Value="1"
+          KeyPath="yes"
+        />
+      </Component>
+    </ComponentGroup>
+
     <Feature Id="Main" Title="RustMixer" Level="1">
-      <ComponentRef Id="RustMixerBinaries" />
-      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentGroupRef Id="RustMixerComponents" />
     </Feature>
   </Package>
 </Wix>
