@@ -145,6 +145,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
         run: |
           $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF -replace '^refs/tags/', '' } else { $env:RELEASE_TAG_INPUT }
           if (-not $tag) { $tag = "0.0.0" }
@@ -211,7 +212,12 @@ jobs:
           Verified in the same run: cargo check, cargo test, cargo fmt --check, cargo clippy.
           '@
           $assets = @("dist/rustmixer.exe", "dist/rm-watchdog.exe", "dist/RustMixer-portable-win-x64.zip")
-          $assets += (Get-ChildItem dist -Filter "RustMixer-*-x64.msi" | ForEach-Object { $_.FullName })
+          $msi = Get-ChildItem dist -Filter "RustMixer-*-x64.msi"
+          $assets += ($msi | ForEach-Object { $_.FullName })
+          # Drop stale MSI assets (e.g. an older version name) before uploading.
+          gh release view $tag --json assets -q '.assets[].name' --repo $env:GITHUB_REPOSITORY 2>$null |
+            Where-Object { $_ -like "RustMixer-*-x64.msi" -and ($msi.Name -notcontains $_) } |
+            ForEach-Object { gh release delete-asset $tag $_ --yes --repo $env:GITHUB_REPOSITORY }
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag exists; uploading assets"
