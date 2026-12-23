@@ -12,5 +12,6 @@ impl Fmt {
     pub fn with_env_filter(self, _f: EnvFilter) -> Self { self }
     pub fn with_ansi(self, _b: bool) -> Self { self }
     pub fn json(self) -> Self { self }
+    pub fn with_writer<W>(self, _w: W) -> Self { self }
     pub fn init(self) {}
 }

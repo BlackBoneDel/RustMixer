@@ -47,7 +47,9 @@ The same five commands run on every push in
 [`.github/workflows/windows.yml`](.github/workflows/windows.yml)
 (`windows-latest`, `x86_64-pc-windows-msvc`); the job uploads
 `rustmixer.exe` and `rm-watchdog.exe`, and a tag `v*` (or the
-`workflow_dispatch` `release_tag` input) publishes them as a GitHub release.
+`workflow_dispatch` `release_tag` input) publishes them as a GitHub release
+together with the portable zip (`--portable` disables the Stream Bus, §0.7)
+and the WiX `.msi` built from `packaging/wix/RustMixer.wxs`.
 
 Cargo aliases are defined in `.cargo/config.toml`: `cargo check-all`,
 `cargo test-all`, `cargo clippy-all`, `cargo fmt-check`, `cargo bench-hot`,
@@ -57,8 +59,8 @@ Cargo aliases are defined in `.cargo/config.toml`: `cargo check-all`,
 
 ```bash
 bash tools/linux-verify/bootstrap.sh   # fetch + patch the vendored crates
-bash tools/linux-verify/run-tests.sh   # 19 test runs across crates/features
-python3 tools/linux-verify/mutate.py   # mutation suite (358 mutants)
+bash tools/linux-verify/run-tests.sh   # 19 test runs / 1653 tests
+python3 tools/linux-verify/mutate.py   # mutation suite (399 mutants)
 ```
 
 The harness compiles the real sources of every crate against API-exact stubs

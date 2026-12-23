@@ -17,6 +17,9 @@ pub struct CliOptions {
     /// Maintenance action for the §0.11 startup entry: `Some(true)` registers
     /// the current executable, `Some(false)` removes the registration.
     pub autostart: Option<bool>,
+    /// `true` when the portable distribution is in use (§0.7): the Stream Bus
+    /// is disabled because the portable `.zip` ships no virtual audio device.
+    pub portable: bool,
 }
 
 /// Flag that starts the window hidden (written by the §0.11 startup entry).
@@ -27,6 +30,32 @@ pub const ENABLE_AUTOSTART_ARG: &str = "--enable-autostart";
 
 /// Flag that removes the §0.11 Run key value.
 pub const DISABLE_AUTOSTART_ARG: &str = "--disable-autostart";
+
+/// Flag that runs in portable mode (§0.7 `.zip` distribution): the Stream Bus
+/// is disabled ("Stream Bus desactivado en portable mode").
+pub const PORTABLE_ARG: &str = "--portable";
+
+/// Environment variable that turns on portable mode without a flag.
+///
+/// The portable launcher writes `RUSTMIXER_PORTABLE=1` so a double-clicked
+/// `rustmixer.exe` behaves the same as `rustmixer.exe --portable`.
+pub const PORTABLE_ENV: &str = "RUSTMIXER_PORTABLE";
+
+/// Interprets the textual value of [`PORTABLE_ENV`].
+#[must_use]
+pub fn env_enables_portable(value: &str) -> bool {
+    let normalised = value.trim().to_ascii_lowercase();
+    normalised == "1" || normalised == "true" || normalised == "yes"
+}
+
+/// Applies `portable` to the Stream Bus availability (§0.7).
+///
+/// The Stream Bus needs the `RustMixer Stream` virtual device that only the
+/// `.msi` installs, so portable mode always reports it as disabled.
+#[must_use]
+pub fn stream_bus_available(process_loopback: bool, portable: bool) -> bool {
+    process_loopback && !portable
+}
 
 /// Parses the arguments that follow the executable name.
 ///
@@ -44,16 +73,35 @@ where
             MINIMIZED_ARG | "-m" => options.minimized = true,
             ENABLE_AUTOSTART_ARG => options.autostart = Some(true),
             DISABLE_AUTOSTART_ARG => options.autostart = Some(false),
+            PORTABLE_ARG => options.portable = true,
             other => tracing::warn!(argument = other, "ignoring unknown command-line argument"),
         }
     }
     options
 }
 
-/// Parses `std::env::args().skip(1)`.
+/// Parses `args` and folds the portable environment variable into the result.
+///
+/// `env` is the lookup used for [`PORTABLE_ENV`]; split out from
+/// [`parse_env_args`] so the environment merge can be tested without touching
+/// the process environment (shared by every test in the binary).
+#[must_use]
+pub fn parse_args_with_env<I, S>(args: I, env: impl Fn(&str) -> Option<String>) -> CliOptions
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut options = parse_args(args);
+    if env(PORTABLE_ENV).is_some_and(|value| env_enables_portable(&value)) {
+        options.portable = true;
+    }
+    options
+}
+
+/// Parses `std::env::args().skip(1)` and folds in [`PORTABLE_ENV`].
 #[must_use]
 pub fn parse_env_args() -> CliOptions {
-    parse_args(std::env::args().skip(1))
+    parse_args_with_env(std::env::args().skip(1), |key| std::env::var(key).ok())
 }
 
 /// Environment variable that turns on diagnostic WAV recording (§3.1
@@ -240,8 +288,49 @@ mod tests {
             CliOptions {
                 minimized: false,
                 autostart: None,
+                portable: false,
             }
         );
+    }
+
+    #[test]
+    fn the_portable_flag_and_env_disable_the_stream_bus() {
+        use super::{
+            env_enables_portable, parse_args_with_env, stream_bus_available, PORTABLE_ARG,
+            PORTABLE_ENV,
+        };
+        assert_eq!(PORTABLE_ARG, "--portable");
+        assert_eq!(PORTABLE_ENV, "RUSTMIXER_PORTABLE");
+        assert!(parse_args(["--portable"]).portable);
+        assert!(!parse_args(std::iter::empty::<String>()).portable);
+        // The flag parses alongside the other flags.
+        let both = parse_args(["--portable", "--minimized", "--enable-autostart"]);
+        assert!(both.portable && both.minimized && both.autostart == Some(true));
+        for truthy in ["1", "true", "TRUE", " yes "] {
+            assert!(env_enables_portable(truthy), "{truthy:?}");
+        }
+        for falsy in ["", "0", "false", "no", "off"] {
+            assert!(!env_enables_portable(falsy), "{falsy:?}");
+        }
+        // The environment merge mirrors the flag.
+        let portable_env = |key: &str| {
+            (key == PORTABLE_ENV).then(|| "1".to_owned())
+        };
+        assert!(parse_args_with_env(std::iter::empty::<String>(), portable_env).portable);
+        assert!(
+            !parse_args_with_env(std::iter::empty::<String>(), |_| None).portable
+        );
+        assert!(
+            !parse_args_with_env(std::iter::empty::<String>(), |key| {
+                (key == PORTABLE_ENV).then(|| "0".to_owned())
+            })
+            .portable
+        );
+        // §0.7: portable mode always disables the Stream Bus.
+        assert!(stream_bus_available(true, false));
+        assert!(!stream_bus_available(true, true));
+        assert!(!stream_bus_available(false, false));
+        assert!(!stream_bus_available(false, true));
     }
 
     #[test]
@@ -251,6 +340,7 @@ mod tests {
             CliOptions {
                 minimized: false,
                 autostart: None,
+                portable: false,
             }
         );
         // A valid flag still wins when it appears next to unknown ones.
@@ -260,6 +350,7 @@ mod tests {
             CliOptions {
                 minimized: false,
                 autostart: None,
+                portable: false,
             }
         );
     }

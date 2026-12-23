@@ -299,6 +299,40 @@ pub struct ClipModel {
     pub bus: SharedString,
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SettingRowModel {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub value_text: SharedString,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProfileEntryModel {
+    pub name: SharedString,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SettingsLabels {
+    pub title: SharedString,
+    pub theme: SharedString,
+    pub theme_path: SharedString,
+    pub language: SharedString,
+    pub view_mode: SharedString,
+    pub backup: SharedString,
+    pub backup_auto: SharedString,
+    pub backup_days: SharedString,
+    pub backup_files: SharedString,
+    pub diagnostics: SharedString,
+    pub diagnostic_wav: SharedString,
+    pub hotkeys: SharedString,
+    pub profiles: SharedString,
+    pub profile_name: SharedString,
+    pub save: SharedString,
+    pub reset: SharedString,
+    pub close: SharedString,
+}
+
 #[derive(Default)]
 struct MainWindowProps {
     channels: Option<ModelRc<ChannelModel>>,
@@ -357,6 +391,20 @@ struct MainWindowProps {
     chat_channel: SharedString,
     plugin_enabled: bool,
     plugin_status: SharedString,
+    settings_open: bool,
+    settings_theme: SharedString,
+    settings_theme_path: SharedString,
+    settings_language: SharedString,
+    settings_view_mode: SharedString,
+    settings_backup_auto: bool,
+    settings_backup_days_text: SharedString,
+    settings_backup_files_text: SharedString,
+    settings_diagnostic_wav: bool,
+    settings_status: SharedString,
+    settings_profile_name: SharedString,
+    settings_labels: SettingsLabels,
+    settings_hotkeys: Option<ModelRc<SettingRowModel>>,
+    settings_profiles: Option<ModelRc<ProfileEntryModel>>,
 }
 
 #[allow(clippy::type_complexity)]
@@ -384,6 +432,20 @@ struct MainWindowCallbacks {
     chat_disconnect_requested: Option<Box<dyn FnMut()>>,
     channel_plugin_requested: Option<Box<dyn FnMut(i32)>>,
     channel_plugin_bypass_toggled: Option<Box<dyn FnMut(i32)>>,
+    settings_open_requested: Option<Box<dyn FnMut()>>,
+    settings_closed: Option<Box<dyn FnMut()>>,
+    settings_theme_chosen: Option<Box<dyn FnMut(SharedString)>>,
+    settings_theme_path_changed: Option<Box<dyn FnMut(SharedString)>>,
+    settings_language_chosen: Option<Box<dyn FnMut(SharedString)>>,
+    settings_view_mode_chosen: Option<Box<dyn FnMut(SharedString)>>,
+    settings_backup_auto_toggled: Option<Box<dyn FnMut()>>,
+    settings_backup_days_changed: Option<Box<dyn FnMut(i32)>>,
+    settings_backup_files_changed: Option<Box<dyn FnMut(i32)>>,
+    settings_diagnostic_wav_toggled: Option<Box<dyn FnMut()>>,
+    settings_hotkey_changed: Option<Box<dyn FnMut(SharedString, SharedString)>>,
+    settings_profile_chosen: Option<Box<dyn FnMut(SharedString)>>,
+    settings_profile_name_edited: Option<Box<dyn FnMut(SharedString)>>,
+    settings_profile_save_requested: Option<Box<dyn FnMut()>>,
 }
 
 struct WindowData {
@@ -816,6 +878,117 @@ impl MainWindow {
         self.data.props.borrow().hidden
     }
 
+    // -- settings payload + callbacks stub --------------------------------
+    pub fn set_settings_open(&self, value: bool) {
+        self.data.props.borrow_mut().settings_open = value;
+    }
+    pub fn set_settings_theme(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_theme = value;
+    }
+    pub fn set_settings_theme_path(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_theme_path = value;
+    }
+    pub fn set_settings_language(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_language = value;
+    }
+    pub fn set_settings_view_mode(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_view_mode = value;
+    }
+    pub fn set_settings_backup_auto(&self, value: bool) {
+        self.data.props.borrow_mut().settings_backup_auto = value;
+    }
+    pub fn set_settings_backup_days_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_backup_days_text = value;
+    }
+    pub fn set_settings_backup_files_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_backup_files_text = value;
+    }
+    pub fn set_settings_diagnostic_wav(&self, value: bool) {
+        self.data.props.borrow_mut().settings_diagnostic_wav = value;
+    }
+    pub fn set_settings_status(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_status = value;
+    }
+    pub fn set_settings_profile_name(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_profile_name = value;
+    }
+    pub fn set_settings_labels(&self, value: SettingsLabels) {
+        self.data.props.borrow_mut().settings_labels = value;
+    }
+    pub fn set_settings_hotkeys(&self, value: ModelRc<SettingRowModel>) {
+        self.data.props.borrow_mut().settings_hotkeys = Some(value);
+    }
+    pub fn set_settings_profiles(&self, value: ModelRc<ProfileEntryModel>) {
+        self.data.props.borrow_mut().settings_profiles = Some(value);
+    }
+
+    #[must_use]
+    pub fn get_settings_open(&self) -> bool {
+        self.data.props.borrow().settings_open
+    }
+    #[must_use]
+    pub fn get_settings_theme(&self) -> SharedString {
+        self.data.props.borrow().settings_theme.clone()
+    }
+    #[must_use]
+    pub fn get_settings_theme_path(&self) -> SharedString {
+        self.data.props.borrow().settings_theme_path.clone()
+    }
+    #[must_use]
+    pub fn get_settings_language(&self) -> SharedString {
+        self.data.props.borrow().settings_language.clone()
+    }
+    #[must_use]
+    pub fn get_settings_view_mode(&self) -> SharedString {
+        self.data.props.borrow().settings_view_mode.clone()
+    }
+    #[must_use]
+    pub fn get_settings_backup_auto(&self) -> bool {
+        self.data.props.borrow().settings_backup_auto
+    }
+    #[must_use]
+    pub fn get_settings_backup_days_text(&self) -> SharedString {
+        self.data.props.borrow().settings_backup_days_text.clone()
+    }
+    #[must_use]
+    pub fn get_settings_backup_files_text(&self) -> SharedString {
+        self.data.props.borrow().settings_backup_files_text.clone()
+    }
+    #[must_use]
+    pub fn get_settings_diagnostic_wav(&self) -> bool {
+        self.data.props.borrow().settings_diagnostic_wav
+    }
+    #[must_use]
+    pub fn get_settings_status(&self) -> SharedString {
+        self.data.props.borrow().settings_status.clone()
+    }
+    #[must_use]
+    pub fn get_settings_profile_name(&self) -> SharedString {
+        self.data.props.borrow().settings_profile_name.clone()
+    }
+    #[must_use]
+    pub fn get_settings_labels(&self) -> SettingsLabels {
+        self.data.props.borrow().settings_labels.clone()
+    }
+    #[must_use]
+    pub fn get_settings_hotkeys(&self) -> ModelRc<SettingRowModel> {
+        self.data
+            .props
+            .borrow()
+            .settings_hotkeys
+            .clone()
+            .unwrap_or_default()
+    }
+    #[must_use]
+    pub fn get_settings_profiles(&self) -> ModelRc<ProfileEntryModel> {
+        self.data
+            .props
+            .borrow()
+            .settings_profiles
+            .clone()
+            .unwrap_or_default()
+    }
+
     // -- callbacks -------------------------------------------------------
     pub fn on_channel_volume_changed(&self, callback: impl FnMut(i32, f32) + 'static) {
         self.data.callbacks.borrow_mut().channel_volume_changed = Some(Box::new(callback));
@@ -885,6 +1058,123 @@ impl MainWindow {
     }
     pub fn on_channel_plugin_bypass_toggled(&self, callback: impl FnMut(i32) + 'static) {
         self.data.callbacks.borrow_mut().channel_plugin_bypass_toggled = Some(Box::new(callback));
+    }
+
+    pub fn on_settings_open_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().settings_open_requested = Some(Box::new(callback));
+    }
+    pub fn on_settings_closed(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().settings_closed = Some(Box::new(callback));
+    }
+    pub fn on_settings_theme_chosen(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_theme_chosen = Some(Box::new(callback));
+    }
+    pub fn on_settings_theme_path_changed(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_theme_path_changed = Some(Box::new(callback));
+    }
+    pub fn on_settings_language_chosen(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_language_chosen = Some(Box::new(callback));
+    }
+    pub fn on_settings_view_mode_chosen(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_view_mode_chosen = Some(Box::new(callback));
+    }
+    pub fn on_settings_backup_auto_toggled(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().settings_backup_auto_toggled = Some(Box::new(callback));
+    }
+    pub fn on_settings_backup_days_changed(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().settings_backup_days_changed = Some(Box::new(callback));
+    }
+    pub fn on_settings_backup_files_changed(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().settings_backup_files_changed = Some(Box::new(callback));
+    }
+    pub fn on_settings_diagnostic_wav_toggled(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().settings_diagnostic_wav_toggled = Some(Box::new(callback));
+    }
+    pub fn on_settings_hotkey_changed(
+        &self,
+        callback: impl FnMut(SharedString, SharedString) + 'static,
+    ) {
+        self.data.callbacks.borrow_mut().settings_hotkey_changed = Some(Box::new(callback));
+    }
+    pub fn on_settings_profile_chosen(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_profile_chosen = Some(Box::new(callback));
+    }
+    pub fn on_settings_profile_name_edited(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_profile_name_edited = Some(Box::new(callback));
+    }
+    pub fn on_settings_profile_save_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().settings_profile_save_requested = Some(Box::new(callback));
+    }
+
+    pub fn invoke_settings_open_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_open_requested.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_settings_closed(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_closed.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_settings_theme_chosen(&self, label: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_theme_chosen.as_mut() {
+            cb(label);
+        }
+    }
+    pub fn invoke_settings_theme_path_changed(&self, path: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_theme_path_changed.as_mut() {
+            cb(path);
+        }
+    }
+    pub fn invoke_settings_language_chosen(&self, language: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_language_chosen.as_mut() {
+            cb(language);
+        }
+    }
+    pub fn invoke_settings_view_mode_chosen(&self, name: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_view_mode_chosen.as_mut() {
+            cb(name);
+        }
+    }
+    pub fn invoke_settings_backup_auto_toggled(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_backup_auto_toggled.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_settings_backup_days_changed(&self, delta: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_backup_days_changed.as_mut() {
+            cb(delta);
+        }
+    }
+    pub fn invoke_settings_backup_files_changed(&self, delta: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_backup_files_changed.as_mut() {
+            cb(delta);
+        }
+    }
+    pub fn invoke_settings_diagnostic_wav_toggled(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_diagnostic_wav_toggled.as_mut() {
+            cb();
+        }
+    }
+    pub fn invoke_settings_hotkey_changed(&self, key: SharedString, binding: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_hotkey_changed.as_mut() {
+            cb(key, binding);
+        }
+    }
+    pub fn invoke_settings_profile_chosen(&self, name: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_profile_chosen.as_mut() {
+            cb(name);
+        }
+    }
+    pub fn invoke_settings_profile_name_edited(&self, name: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_profile_name_edited.as_mut() {
+            cb(name);
+        }
+    }
+    pub fn invoke_settings_profile_save_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_profile_save_requested.as_mut() {
+            cb();
+        }
     }
 
     // -- test invokers ---------------------------------------------------
@@ -1076,8 +1366,8 @@ impl ComponentHandle for MainWindow {
 
 pub mod stub_generated {
     pub use super::{
-        ChannelModel, ClipModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel,
-        TrayIcon,
+        ChannelModel, ClipModel, DspModel, EqBandModel, MainWindow, ProfileEntryModel,
+        SettingRowModel, SettingsLabels, SliderModel, StageModel, TrayIcon,
     };
 }
 

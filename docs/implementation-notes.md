@@ -429,8 +429,9 @@ Todas están justificadas y son reversibles en una línea:
     `UiTheme` y `UiViewMode` del perfil. Paletas: `ThemePalette::dark()` y
     `light()` contienen los 13 tokens de color de `themes/*.slint` en
     `0xAARRGGBB` (opaco, listo para `slint::Color::from_argb_encoded`);
-    `UiTheme::System` se resuelve a oscuro (el registro `AppsUseLightTheme` no
-    se consulta; queda documentado y logeado) y `UiTheme::Custom` carga
+    `UiTheme::System` consulta `AppsUseLightTheme` en el registro
+    (`rm_audio::system_theme_preference`, ver desviación 39) y cae a oscuro
+    cuando no se puede leer; `UiTheme::Custom` carga
     `palette.toml` (`parse_palette` acepta `#rrggbb`/`#aarrggbb`, las claves
     ausentes conservan el valor oscuro, un color inválido conserva solo ese
     token; la ruta relativa se resuelve contra `paths.profiles`; archivo
@@ -532,7 +533,75 @@ Todas están justificadas y son reversibles en una línea:
     En el stub de `slint` del harness se añadió el mismo módulo `platform` para
     que el harness compile ese código.
 
-39. **Build real en Windows (CI):** `.github/workflows/windows.yml` ejecuta en
+39. **Ajustes (Settings UI), `UiTheme::System` real y watchdog lanzado (§0.6, §0.8, §0.9, §0.11):**
+    - **Settings UI:** nuevo overlay `rm-ui/ui/components/settings_panel.slint`
+      (`SettingsPanel`, 620×400) montado en `main.slint` sobre `settings-open`
+      y abierto con el botón **Settings** de la cabecera. Edita el perfil
+      activo: tema (`Dark`/`Light`/`System`/`Custom` + ruta `palette.toml`),
+      idioma (`en`/`es`), modo de vista (`FullColumn`/`Compact`/`Mini`),
+      umbrales de backup (`auto_backup_on_close`, `max_age_days` 1–3650,
+      `max_files` 1–1000 — §0.8 "Umbral configurable"), grabación WAV de
+      diagnóstico, los cinco atajos globales (`HotkeyMap`) y la lista de
+      perfiles con *guardar como* (`save_profile_as`) y cambio
+      (`switch_profile`). El view-model puro vive en `rm-ui/src/settings.rs`
+      (`theme_label`, `parse_theme_choice`, `theme_path`, `view_mode_name`,
+      `parse_view_mode`, `stepped_u32`, `hotkey_binding`,
+      `set_hotkey_binding`, `settings_labels`, `hotkey_rows`,
+      `profile_entries`); `AppState` añade `open_settings`/`close_settings`,
+      `set_theme_choice`/`set_theme_path`/`set_ui_language`/
+      `set_view_mode_choice`, `toggle_backup_auto`/`step_backup_days`/
+      `step_backup_files`, `toggle_diagnostic_wav`, `set_hotkey`/
+      `take_hotkeys_dirty`, `set_settings_profile_name`/
+      `save_settings_profile_as`/`choose_settings_profile` y
+      `publish_settings` (llamado desde `sync_to_window` y, con el panel
+      abierto, desde `refresh_meters`). Un cambio de atajo marca
+      `settings_hotkeys_dirty` y el timer de UI llama a
+      `HotkeyManager::replace` en el siguiente tick (mismo hilo que creó el
+      gestor). Textos traducidos en `ui/i18n/{en,es}.toml` (`[settings]`).
+      El panel no está gateado por feature: un test en `main.rs`
+      (`settings_wiring_tests`) comprueba el cableado en cada combinación.
+    - **`UiTheme::System` real:** `crates/rm-audio/src/system_theme.rs` lee
+      `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`
+      con `RegOpenKeyExW`/`RegQueryValueExW` (RAII `KeyGuard` + `RegCloseKey`,
+      `// SAFETY:` por bloque; `unsafe` confinado a `rm-audio` §6.3), expone
+      `SystemTheme{Dark,Light,Unknown}`, `interpret_dword`,
+      `interpret_query`, `system_theme_from_preference`,
+      `apps_use_light_theme()` y `system_theme_preference()`. `theme.rs`
+      mapea `Light → paleta clara` y `Dark`/`Unknown` (host no Windows, clave
+      o valor ausente, tipo distinto de `REG_DWORD`) → paleta oscura, que
+      sigue siendo el default documentado.
+    - **Watchdog lanzado:** `rm-ui/src/watchdog_launcher.rs` resuelve
+      `rm-watchdog.exe` junto a `rustmixer.exe` (`watchdog_path_for`), lo
+      arranca con `Command` (stdin/stdout/stderr nulos) justo después de
+      crear el servidor IPC y degrada sin error si falta el binario o falla
+      el `spawn` (§4.5). `RUSTMIXER_NO_WATCHDOG` (`1`/`true`/`yes`) desactiva
+      el lanzamiento. `rm-watchdog` conserva su comportamiento §0.9:
+      restaura todos los volúmenes a `1.0` en < 2 s cuando el pipe
+      desaparece (también en cierre limpio, postura conservadora elegida
+      para no dejar el audio atenuado).
+    - **Modo portable (§0.7 `.zip`):** `rustmixer.exe --portable` (o
+      `RUSTMIXER_PORTABLE=1`/`true`/`yes`) desactiva el Stream Bus
+      (`cli::stream_bus_available(process_loopback, portable)`), porque el
+      `.zip` portable no instala el dispositivo virtual `RustMixer Stream`.
+    - **Empaquetado (§0.7):** `packaging/wix/RustMixer.wxs` (WiX v4/v5,
+      per-machine, `Program Files\RustMixer`, acceso directo en el menú
+      Inicio) y dos pasos nuevos en `.github/workflows/windows.yml`:
+      `Package portable zip` (`rustmixer.exe` + `rm-watchdog.exe` + lanzador
+      `Start RustMixer portable.cmd` que fija `RUSTMIXER_PORTABLE=1` →
+      `dist/RustMixer-portable-win-x64.zip`) y `Build MSI with WiX`
+      (`dotnet tool install --global wix`, `wix build … -dVersion=<X.Y.Z>` →
+      `dist/RustMixer-<version>-x64.msi`); la release publica ambos artefactos
+      además de los binarios y el `.wxs`.
+    - Verificación: 5 tests nuevos en `app.rs` (panel, tema/idioma/vista,
+      umbrales y diagnóstico, atajos y perfiles, todos los callbacks), 4 en
+      `system_theme`, 1 en `theme`, 6 en `settings`, 5 en
+      `watchdog_launcher`, 1 en `main.rs` y 1 en `cli` (portable); 40
+      mutantes nuevos (m360–m399) y `m74`/`m285`/`m330`/`m336` actualizados
+      (m74 era equivalente en `global-hotkey`: `HotKey::new(None, _)` y un
+      `Modifiers::empty()` producen el mismo `HotKey`; ahora muta a
+      `let modifiers = None;`).
+
+40. **Build real en Windows (CI):** `.github/workflows/windows.yml` ejecuta en
     `windows-latest` con `x86_64-pc-windows-msvc`: `cargo generate-lockfile`,
     `cargo check --workspace --all-features`, `cargo test --workspace
     --all-features`, `cargo build --release --workspace --all-features`,
@@ -621,23 +690,35 @@ mutantes muertos y notas actualizadas:
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 1438 tests, todas
-  verdes** (rm-dsp 63, rm-audio 128, rm-audio+`clap-plugins` 143,
-  rm-audio+`diagnostics` 128, rm-config 33, rm-ipc 24, rm-chat 2/36,
-  rm-watchdog 3, rm-ui 79/87/83/94/79/88/94/102/82/90).
-- `python3 tools/linux-verify/mutate.py` → **358/358 mutantes muertos**, sin
-  patrones perdidos.
-- **Windows real (GitHub Actions `windows-latest`, run 50901398001 del commit
-  `d5bd4c3`):** `cargo check --workspace --all-features`, `cargo test
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 1653 tests, todas
+  verdes** (rm-dsp 63, rm-audio 133, rm-audio+`clap-plugins` 148,
+  rm-audio+`diagnostics` 133, rm-config 33, rm-ipc 24, rm-chat 2/36,
+  rm-watchdog 3, rm-ui 99/107/103/114/99/108/114/122/102/110).
+- `python3 tools/linux-verify/mutate.py` → **395/395 mutantes muertos** (tras
+  añadir `cli` portable son 399 mutantes; los 4 nuevos m396–m399 también
+  mueren), sin patrones perdidos.
+- **Windows real (GitHub Actions `windows-latest`, run 51188394241 del commit
+  `256d2a9`):** `cargo check --workspace --all-features`, `cargo test
   --workspace --all-features`, `cargo build --release --workspace
   --all-features`, `cargo fmt --all --check` y `cargo clippy --workspace
   --all-features -- -D warnings` **todos en verde**, con `windows 0.62.2` y
   `slint 1.19.1` reales; artefacto `rustmixer-windows` (`rustmixer.exe` +
-  `rm-watchdog.exe`) subido, `Cargo.lock` generado y versionado.
+  `rm-watchdog.exe`) subido, `Cargo.lock` generado y versionado. En esa misma
+  ejecución compilan el panel de Ajustes (`settings_panel.slint`), el tema
+  `System` real (`AppsUseLightTheme`) y el lanzamiento de `rm-watchdog`.
+- **Empaquetado §0.7 verificado en Windows real:** el workflow `packaging.yml`
+  (run 51224208240, commit `44e1f9c`) construye `RustMixer-0.0.1-x64.msi`
+  con WiX 5.0.2 y `RustMixer-portable-win-x64.zip` con binarios de relleno;
+  las tres correcciones que hicieron falta (variables `-d Name=Value`, comentario
+  XML sin `--`, un componente por `.exe` para `Guid="*"`) están aplicadas. El
+  job `release` de `windows.yml` produce ambos artefactos con los binarios
+  reales y los adjunta a la release junto con el `.wxs`.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son
   feature-gated y ninguno entra en `default`.
-- Pendiente fuera de este entorno (documentado en §4): QA de ejecución en un
-  host Windows real (validación de WASAPI/pipe/Slint reales y las métricas de
-  §9.3), el host `clack-host`/VST3 real sobre la frontera de traits
-  (desviación 26) y la superficie de UI de Ajustes.
+- Pendiente fuera de este entorno (documentado en §4 y en las desviaciones):
+  QA de ejecución en un host Windows real (validación de WASAPI/pipe/Slint
+  reales y las métricas de §9.3), el host `clack-host`/VST3 real sobre la
+  frontera de traits (desviación 26), el dispositivo virtual
+  `RustMixer Stream` (§0.10, driver aparte) y la firma EV del ejecutable y
+  del `.msi` (certificado externo).

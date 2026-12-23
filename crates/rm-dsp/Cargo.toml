@@ -11,9 +11,7 @@ default = []
 
 [dependencies]
 thiserror    = { workspace = true }
-tracing      = { workspace = true }
 serde        = { workspace = true }
-atomic_float = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

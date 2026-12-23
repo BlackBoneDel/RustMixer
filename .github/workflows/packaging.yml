@@ -1,0 +1,94 @@
+name: packaging
+
+# Independent check of the §0.7 packaging steps (WiX .msi + portable .zip).
+# Runs in under two minutes with placeholder binaries so the authoring can be
+# validated without waiting for the full Windows build; the release job in
+# windows.yml reuses the same commands with the real binaries.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/packaging.yml"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create placeholder binaries
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Set-Content -Path dist/rustmixer.exe -Value "placeholder" -Encoding ASCII
+          Set-Content -Path dist/rm-watchdog.exe -Value "placeholder" -Encoding ASCII
+          Get-ChildItem dist | Select-Object Name, Length | Write-Host
+
+      - name: Build MSI with WiX (§0.7)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = "0.0.1"
+          $log = "wix.log"
+          $ok = $true
+          try {
+            Write-Host "dotnet SDK:"
+            dotnet --list-sdks *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            Write-Host "Installing WiX Toolset 5"
+            dotnet tool install --global wix --version 5.0.2 *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
+            $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+            if (-not (Test-Path $wix)) {
+              $wix = (Get-ChildItem "$env:USERPROFILE\.dotnet\tools" -Filter "wix.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+            }
+            Write-Host "wix at $wix"
+            & $wix --version *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            $sourceDir = (Resolve-Path dist).Path
+            & $wix build packaging/wix/RustMixer.wxs -arch x64 -d Version=$version -d SourceDir=$sourceDir -o "dist/RustMixer-$version-x64.msi" *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
+            Get-Item "dist/RustMixer-$version-x64.msi" | Select-Object Name, Length | Write-Host
+          } catch {
+            $ok = $false
+            Write-Host "::error::WiX packaging failed: $($_.Exception.Message)"
+            $tail = (Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 80) -join "`n"
+            $body = @"
+          WiX packaging check failed: $($_.Exception.Message)
+          ```
+          $tail
+          ```
+          "@
+            Set-Content -Path issue-body.md -Value $body -Encoding UTF8
+            gh issue create --title "CI packaging failure $env:GITHUB_RUN_ID" --body-file issue-body.md --repo $env:GITHUB_REPOSITORY
+          }
+          if (-not $ok) { exit 1 }
+
+      - name: Package portable zip (§0.7)
+        run: |
+          $portable = "dist/portable/RustMixer"
+          New-Item -ItemType Directory -Force -Path $portable | Out-Null
+          Copy-Item dist/rustmixer.exe $portable/rustmixer.exe
+          Copy-Item dist/rm-watchdog.exe $portable/rm-watchdog.exe
+          @'
+          @echo off
+          rem RustMixer portable launcher (no Stream Bus: no virtual device, see the spec §0.7)
+          set RUSTMIXER_PORTABLE=1
+          start "" "%~dp0rustmixer.exe" %*
+          '@ | Set-Content -Encoding ASCII "$portable/Start RustMixer portable.cmd"
+          Copy-Item LICENSE $portable/LICENSE.txt
+          Compress-Archive -Path "$portable/*" -DestinationPath dist/RustMixer-portable-win-x64.zip -Force
+          Get-Item dist/RustMixer-portable-win-x64.zip | Select-Object Name, Length | Write-Host
+
+      - name: Upload packaging artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustmixer-packaging
+          path: |
+            dist/RustMixer-portable-win-x64.zip
+            dist/RustMixer-*-x64.msi

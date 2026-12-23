@@ -63,6 +63,11 @@ pub mod stream;
 #[cfg(feature = "clap-plugins")]
 pub mod plugins;
 mod system;
+/// Windows app-theme preference reader (`UiTheme::System`, §0.6).
+///
+/// Public so `rm-ui` can follow the OS light/dark setting without touching
+/// the registry itself (§6.3: `unsafe` lives only in `rm-audio`).
+pub mod system_theme;
 pub mod watchdog;
 mod wasapi;
 
@@ -89,3 +94,4 @@ pub use plugins::{
     PluginFormat, PluginHost, PluginInstance, PluginMailbox, PluginSlot, PluginSlotHandle,
 };
 pub use system::detect_windows_capabilities;
+pub use system_theme::{apps_use_light_theme, system_theme_preference, SystemTheme};

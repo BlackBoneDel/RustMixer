@@ -26,7 +26,6 @@ windows = { workspace = true, features = [
 windows-core = { workspace = true }
 crossbeam-channel = { workspace = true }
 parking_lot = { workspace = true }
-ringbuf = { workspace = true }
 rubato = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

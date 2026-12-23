@@ -1,0 +1,776 @@
+// settings_panel.slint — Settings overlay (§0.6, §0.8 "Umbral configurable en
+// Settings UI").
+//
+// The panel renders the Settings view-model owned by `rm-ui/src/settings.rs`
+// and reports every edit to Rust through callbacks; Rust validates the draft,
+// updates the active profile and publishes the formatted texts back. Layout is
+// absolute (like `dsp_panel.slint`) so the overlay keeps a fixed size over the
+// main window.
+
+import { ProfileEntryModel, SettingRowModel, SettingsLabels } from "../models.slint";
+
+export component SettingsPanel inherits Rectangle {
+    in property <SettingsLabels> labels;
+    // Selected values of the profile (`theme` is "Dark" / "Light" / "System" /
+    // "Custom"; `language` is "en" / "es"; `view-mode` is the enum name).
+    in property <string> theme: "Dark";
+    in property <string> theme-path: "";
+    in property <string> language: "en";
+    in property <string> view-mode: "FullColumn";
+    in property <bool> backup-auto: true;
+    // Formatted values published by Rust (`SettingsDraft::backup_days_text`).
+    in property <string> backup-days-text: "30";
+    in property <string> backup-files-text: "50";
+    in property <bool> diagnostic-wav: false;
+    in property <string> status-text: "";
+    in property <string> profile-name: "";
+    in property <[SettingRowModel]> hotkeys: [];
+    in property <[ProfileEntryModel]> profiles: [];
+
+    in property <color> surface: #2a2a3c;
+    in property <color> surface-raised: #313244;
+    in property <color> text: #cdd6f4;
+    in property <color> muted-text: #a6adc8;
+    in property <color> accent: #61afef;
+    in property <color> border: #45475a;
+    in property <color> error: #f38ba8;
+
+    callback closed();
+    callback theme-chosen(string);
+    callback theme-path-changed(string);
+    callback language-chosen(string);
+    callback view-mode-chosen(string);
+    callback backup-auto-toggled();
+    callback backup-days-changed(int);
+    callback backup-files-changed(int);
+    callback diagnostic-wav-toggled();
+    callback hotkey-changed(string, string);
+    callback profile-chosen(string);
+    callback profile-name-edited(string);
+    callback profile-save-requested();
+
+    width: 620px;
+    height: 400px;
+    background: root.surface;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.border;
+
+    // --- Header -----------------------------------------------------------
+    Text {
+        x: 12px;
+        y: 8px;
+        width: 300px;
+        height: 22px;
+        text: root.labels.title;
+        color: root.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 536px;
+        y: 8px;
+        width: 72px;
+        height: 22px;
+        background: root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.labels.close;
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.closed(); }
+        }
+    }
+
+    // --- Theme row --------------------------------------------------------
+    Text {
+        x: 12px;
+        y: 40px;
+        width: 96px;
+        height: 22px;
+        text: root.labels.theme;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 112px;
+        y: 40px;
+        width: 56px;
+        height: 22px;
+        background: root.theme == "Dark" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Dark";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.theme-chosen("Dark"); }
+        }
+    }
+
+    Rectangle {
+        x: 172px;
+        y: 40px;
+        width: 56px;
+        height: 22px;
+        background: root.theme == "Light" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Light";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.theme-chosen("Light"); }
+        }
+    }
+
+    Rectangle {
+        x: 232px;
+        y: 40px;
+        width: 60px;
+        height: 22px;
+        background: root.theme == "System" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "System";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.theme-chosen("System"); }
+        }
+    }
+
+    Rectangle {
+        x: 296px;
+        y: 40px;
+        width: 56px;
+        height: 22px;
+        background: root.theme == "Custom" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Custom";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.theme-chosen("Custom"); }
+        }
+    }
+
+    Text {
+        x: 12px;
+        y: 66px;
+        width: 96px;
+        height: 20px;
+        text: root.labels.theme-path;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 112px;
+        y: 66px;
+        width: 440px;
+        height: 20px;
+        background: root.surface-raised;
+        border-radius: 3px;
+
+        // Slint 1.19: `TextInput.edited` takes no argument; the typed text is
+        // staged in a local property bound two-way to `TextInput.text` and
+        // forwarded through the callback.
+        property <string> draft: root.theme-path;
+        TextInput {
+            x: 4px;
+            y: 0px;
+            width: parent.width - 8px;
+            height: parent.height;
+            text <=> draft;
+            color: root.text;
+            font-size: 11px;
+            vertical-alignment: center;
+            enabled: root.theme == "Custom";
+            read-only: root.theme != "Custom";
+            edited => { root.theme-path-changed(draft); }
+        }
+    }
+
+    // --- Language row -----------------------------------------------------
+    Text {
+        x: 12px;
+        y: 94px;
+        width: 96px;
+        height: 22px;
+        text: root.labels.language;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 112px;
+        y: 94px;
+        width: 56px;
+        height: 22px;
+        background: root.language == "en" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "EN";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.language-chosen("en"); }
+        }
+    }
+
+    Rectangle {
+        x: 172px;
+        y: 94px;
+        width: 56px;
+        height: 22px;
+        background: root.language == "es" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "ES";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.language-chosen("es"); }
+        }
+    }
+
+    // --- View mode row ----------------------------------------------------
+    Text {
+        x: 260px;
+        y: 94px;
+        width: 66px;
+        height: 22px;
+        text: root.labels.view-mode;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 330px;
+        y: 94px;
+        width: 84px;
+        height: 22px;
+        background: root.view-mode == "FullColumn" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Full";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.view-mode-chosen("FullColumn"); }
+        }
+    }
+
+    Rectangle {
+        x: 418px;
+        y: 94px;
+        width: 70px;
+        height: 22px;
+        background: root.view-mode == "Compact" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Compact";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.view-mode-chosen("Compact"); }
+        }
+    }
+
+    Rectangle {
+        x: 492px;
+        y: 94px;
+        width: 60px;
+        height: 22px;
+        background: root.view-mode == "Mini" ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Mini";
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.view-mode-chosen("Mini"); }
+        }
+    }
+
+    // --- Backup section ---------------------------------------------------
+    Rectangle {
+        x: 12px;
+        y: 124px;
+        width: 596px;
+        height: 1px;
+        background: root.border;
+    }
+
+    Text {
+        x: 12px;
+        y: 130px;
+        width: 96px;
+        height: 22px;
+        text: root.labels.backup;
+        color: root.accent;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Text {
+        x: 112px;
+        y: 130px;
+        width: 430px;
+        height: 22px;
+        text: root.labels.backup-auto;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 552px;
+        y: 130px;
+        width: 56px;
+        height: 22px;
+        background: root.backup-auto ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.backup-auto ? "ON" : "OFF";
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.backup-auto-toggled(); }
+        }
+    }
+
+    Text {
+        x: 12px;
+        y: 158px;
+        width: 156px;
+        height: 22px;
+        text: root.labels.backup-days;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 172px;
+        y: 158px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "-";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.backup-days-changed(-1); }
+        }
+    }
+
+    Text {
+        x: 198px;
+        y: 158px;
+        width: 44px;
+        height: 22px;
+        text: root.backup-days-text;
+        color: root.text;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: 244px;
+        y: 158px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "+";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.backup-days-changed(1); }
+        }
+    }
+
+    Text {
+        x: 310px;
+        y: 158px;
+        width: 156px;
+        height: 22px;
+        text: root.labels.backup-files;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 468px;
+        y: 158px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "-";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.backup-files-changed(-1); }
+        }
+    }
+
+    Text {
+        x: 494px;
+        y: 158px;
+        width: 44px;
+        height: 22px;
+        text: root.backup-files-text;
+        color: root.text;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: 584px;
+        y: 158px;
+        width: 24px;
+        height: 22px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "+";
+            color: root.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.backup-files-changed(1); }
+        }
+    }
+
+    // --- Diagnostics row --------------------------------------------------
+    Text {
+        x: 12px;
+        y: 190px;
+        width: 96px;
+        height: 22px;
+        text: root.labels.diagnostics;
+        color: root.accent;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Text {
+        x: 112px;
+        y: 190px;
+        width: 170px;
+        height: 22px;
+        text: root.labels.diagnostic-wav;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 288px;
+        y: 190px;
+        width: 56px;
+        height: 22px;
+        background: root.diagnostic-wav ? root.accent : root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.diagnostic-wav ? "ON" : "OFF";
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.diagnostic-wav-toggled(); }
+        }
+    }
+
+    // --- Hotkeys section --------------------------------------------------
+    Rectangle {
+        x: 12px;
+        y: 220px;
+        width: 596px;
+        height: 1px;
+        background: root.border;
+    }
+
+    Text {
+        x: 12px;
+        y: 226px;
+        width: 120px;
+        height: 20px;
+        text: root.labels.hotkeys;
+        color: root.accent;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    for row[idx] in root.hotkeys : Rectangle {
+        x: 12px;
+        y: 248px + idx * 24px;
+        width: 300px;
+        height: 20px;
+        background: root.surface-raised;
+        border-radius: 3px;
+
+        Text {
+            x: 6px;
+            y: 0px;
+            width: 104px;
+            height: parent.height;
+            text: row.label;
+            color: root.text;
+            font-size: 10px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // The row model is read-only from Slint's side, so the edited text is
+        // staged in a per-row local property and flushed by `edited`.
+        property <string> draft: row.value-text;
+        TextInput {
+            x: 114px;
+            y: 0px;
+            width: parent.width - 118px;
+            height: parent.height;
+            text <=> draft;
+            color: root.text;
+            font-size: 10px;
+            vertical-alignment: center;
+            edited => { root.hotkey-changed(row.key, draft); }
+        }
+    }
+
+    // --- Profiles section -------------------------------------------------
+    Text {
+        x: 324px;
+        y: 226px;
+        width: 120px;
+        height: 20px;
+        text: root.labels.profiles;
+        color: root.accent;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    for entry[idx] in root.profiles : Rectangle {
+        x: 324px;
+        y: 248px + idx * 24px;
+        width: 284px;
+        height: 20px;
+        background: entry.active ? root.accent : root.border;
+        border-radius: 3px;
+
+        Text {
+            x: 6px;
+            y: 0px;
+            width: parent.width - 12px;
+            height: parent.height;
+            text: entry.name;
+            color: root.text;
+            font-size: 10px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        TouchArea {
+            clicked => { root.profile-chosen(entry.name); }
+        }
+    }
+
+    Rectangle {
+        x: 324px;
+        y: 360px;
+        width: 150px;
+        height: 20px;
+        background: root.surface-raised;
+        border-radius: 3px;
+
+        property <string> draft: root.profile-name;
+        TextInput {
+            x: 4px;
+            y: 0px;
+            width: parent.width - 8px;
+            height: parent.height;
+            text <=> draft;
+            color: root.text;
+            font-size: 10px;
+            vertical-alignment: center;
+            edited => { root.profile-name-edited(draft); }
+        }
+    }
+
+    Rectangle {
+        x: 552px;
+        y: 360px;
+        width: 56px;
+        height: 20px;
+        background: root.accent;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.labels.save;
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.profile-save-requested(); }
+        }
+    }
+
+    // --- Footer status ----------------------------------------------------
+    Text {
+        x: 12px;
+        y: 376px;
+        width: 596px;
+        height: 18px;
+        text: root.status-text;
+        color: root.muted-text;
+        font-size: 10px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

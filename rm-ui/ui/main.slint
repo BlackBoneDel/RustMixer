@@ -9,8 +9,11 @@ import { MasterBus } from "components/master_bus.slint";
 import { ChatBar } from "components/chat_bar.slint";
 import { SoundboardBar } from "components/soundboard_bar.slint";
 import { PluginBar } from "components/plugin_bar.slint";
+import { SettingsPanel } from "components/settings_panel.slint";
 import { ThemeDark } from "themes/dark.slint";
-import { ChannelModel, ClipModel, DspModel } from "models.slint";
+import {
+    ChannelModel, ClipModel, DspModel, ProfileEntryModel, SettingRowModel, SettingsLabels
+} from "models.slint";
 // Imported for its exported `TrayIcon` (instantiated from Rust, not in this
 // window): Slint only generates Rust code for files reachable from main.slint.
 import { TrayIcon } from "tray.slint";
@@ -105,6 +108,23 @@ export component MainWindow inherits Window {
     in property <string> chat-transcript: "";
     in-out property <string> chat-channel: "";
 
+    // Settings overlay (§0.6, §0.8): visible while `settings-open`. Rust owns
+    // the draft (`rm-ui/src/settings.rs`) and publishes every field back.
+    in property <bool> settings-open: false;
+    in property <string> settings-theme: "Dark";
+    in property <string> settings-theme-path: "";
+    in property <string> settings-language: "en";
+    in property <string> settings-view-mode: "FullColumn";
+    in property <bool> settings-backup-auto: true;
+    in property <string> settings-backup-days-text: "30";
+    in property <string> settings-backup-files-text: "50";
+    in property <bool> settings-diagnostic-wav: false;
+    in property <string> settings-status: "";
+    in property <string> settings-profile-name: "";
+    in property <SettingsLabels> settings-labels;
+    in property <[SettingRowModel]> settings-hotkeys: [];
+    in property <[ProfileEntryModel]> settings-profiles: [];
+
     // --- Callbacks to Rust ------------------------------------------------
     callback channel-volume-changed(int, float);
     callback channel-mute-toggled(int);
@@ -128,6 +148,22 @@ export component MainWindow inherits Window {
     callback chat-disconnect-requested();
     callback channel-plugin-requested(int);
     callback channel-plugin-bypass-toggled(int);
+
+    // --- Settings overlay ---------------------------------------------------
+    callback settings-open-requested();
+    callback settings-closed();
+    callback settings-theme-chosen(string);
+    callback settings-theme-path-changed(string);
+    callback settings-language-chosen(string);
+    callback settings-view-mode-chosen(string);
+    callback settings-backup-auto-toggled();
+    callback settings-backup-days-changed(int);
+    callback settings-backup-files-changed(int);
+    callback settings-diagnostic-wav-toggled();
+    callback settings-hotkey-changed(string, string);
+    callback settings-profile-chosen(string);
+    callback settings-profile-name-edited(string);
+    callback settings-profile-save-requested();
 
     // --- Layout -----------------------------------------------------------
     // A plain Rectangle fills the window; the VerticalLayout flows inside it
@@ -170,6 +206,29 @@ export component MainWindow inherits Window {
                     color: root.theme-text-muted;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+
+                Rectangle {
+                    width: 64px;
+                    height: 20px;
+                    background: root.theme-surface;
+                    border-radius: 3px;
+                    border-width: 1px;
+                    border-color: root.theme-border;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "Settings";
+                        color: root.theme-text;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    TouchArea {
+                        clicked => { root.settings-open-requested(); }
+                    }
                 }
             }
 
@@ -374,6 +433,45 @@ export component MainWindow inherits Window {
             stage-toggled(key, enabled) => { root.dsp-stage-toggled(key, enabled); }
             param-changed(key, value) => { root.dsp-param-changed(key, value); }
             eq-band-changed(band, field, value) => { root.dsp-eq-band-changed(band, field, value); }
+        }
+
+        // Settings overlay: shown over the window while `settings-open`.
+        if root.settings-open : SettingsPanel {
+            x: 100px;
+            y: 10px;
+            labels: root.settings-labels;
+            theme: root.settings-theme;
+            theme-path: root.settings-theme-path;
+            language: root.settings-language;
+            view-mode: root.settings-view-mode;
+            backup-auto: root.settings-backup-auto;
+            backup-days-text: root.settings-backup-days-text;
+            backup-files-text: root.settings-backup-files-text;
+            diagnostic-wav: root.settings-diagnostic-wav;
+            status-text: root.settings-status;
+            profile-name: root.settings-profile-name;
+            hotkeys: root.settings-hotkeys;
+            profiles: root.settings-profiles;
+            surface: root.theme-surface;
+            surface-raised: root.theme-surface-raised;
+            text: root.theme-text;
+            muted-text: root.theme-text-muted;
+            accent: root.theme-accent;
+            border: root.theme-border;
+            error: root.theme-error;
+            closed => { root.settings-closed(); }
+            theme-chosen(theme) => { root.settings-theme-chosen(theme); }
+            theme-path-changed(path) => { root.settings-theme-path-changed(path); }
+            language-chosen(language) => { root.settings-language-chosen(language); }
+            view-mode-chosen(mode) => { root.settings-view-mode-chosen(mode); }
+            backup-auto-toggled => { root.settings-backup-auto-toggled(); }
+            backup-days-changed(delta) => { root.settings-backup-days-changed(delta); }
+            backup-files-changed(delta) => { root.settings-backup-files-changed(delta); }
+            diagnostic-wav-toggled => { root.settings-diagnostic-wav-toggled(); }
+            hotkey-changed(key, binding) => { root.settings-hotkey-changed(key, binding); }
+            profile-chosen(name) => { root.settings-profile-chosen(name); }
+            profile-name-edited(name) => { root.settings-profile-name-edited(name); }
+            profile-save-requested => { root.settings-profile-save-requested(); }
         }
     }
 }

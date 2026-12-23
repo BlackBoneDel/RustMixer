@@ -111,6 +111,7 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+      issues: write
     steps:
       - uses: actions/checkout@v4
 
@@ -119,6 +120,74 @@ jobs:
         with:
           name: rustmixer-windows
           path: dist
+
+      - name: Package portable zip (§0.7)
+        shell: pwsh
+        run: |
+          # Portable distribution: the two binaries plus a launcher that turns
+          # on portable mode, which disables the Stream Bus (no virtual device
+          # ships in the zip, §0.7).
+          $portable = "dist/portable/RustMixer"
+          New-Item -ItemType Directory -Force -Path $portable | Out-Null
+          Copy-Item dist/rustmixer.exe $portable/rustmixer.exe
+          Copy-Item dist/rm-watchdog.exe $portable/rm-watchdog.exe
+          @'
+          @echo off
+          rem RustMixer portable launcher (no Stream Bus: no virtual device, see the spec §0.7)
+          set RUSTMIXER_PORTABLE=1
+          start "" "%~dp0rustmixer.exe" %*
+          '@ | Set-Content -Encoding ASCII "$portable/Start RustMixer portable.cmd"
+          Copy-Item LICENSE $portable/LICENSE.txt
+          Compress-Archive -Path "$portable/*" -DestinationPath dist/RustMixer-portable-win-x64.zip -Force
+          Get-Item dist/RustMixer-portable-win-x64.zip | Select-Object Name, Length | Write-Host
+
+      - name: Build MSI with WiX (§0.7)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF -replace '^refs/tags/', '' } else { $env:RELEASE_TAG_INPUT }
+          if (-not $tag) { $tag = "0.0.0" }
+          $version = $tag.TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Host "Tag '$tag' is not a X.Y.Z version; falling back to 0.0.0 for the MSI"
+            $version = "0.0.0"
+          }
+          $log = "wix.log"
+          $ok = $true
+          try {
+            Write-Host "dotnet SDK:"
+            dotnet --list-sdks *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            Write-Host "Installing WiX Toolset 5.0.2"
+            dotnet tool install --global wix --version 5.0.2 *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
+            $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+            if (-not (Test-Path $wix)) {
+              $wix = (Get-ChildItem "$env:USERPROFILE\.dotnet\tools" -Filter "wix.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+            }
+            Write-Host "wix at $wix"
+            & $wix --version *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            $sourceDir = (Resolve-Path dist).Path
+            & $wix build packaging/wix/RustMixer.wxs -arch x64 -d Version=$version -d SourceDir=$sourceDir -o "dist/RustMixer-$version-x64.msi" *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
+            Get-Item "dist/RustMixer-$version-x64.msi" | Select-Object Name, Length | Write-Host
+          } catch {
+            $ok = $false
+            Write-Host "::error::WiX packaging failed: $($_.Exception.Message)"
+            $tail = (Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 120) -join "`n"
+            Write-Host "--- wix.log tail ---"
+            Write-Host $tail
+            $body = @"
+          WiX packaging failed: $($_.Exception.Message)
+          ```
+          $tail
+          ```
+          "@
+            Set-Content -Path issue-body.md -Value $body -Encoding UTF8
+            gh issue create --title "CI WiX packaging failure $env:GITHUB_RUN_ID" --body-file issue-body.md --repo $env:GITHUB_REPOSITORY
+          }
+          if (-not $ok) { exit 1 }
 
       - name: Publish release
         shell: pwsh
@@ -135,14 +204,24 @@ jobs:
           Contents:
           - rustmixer.exe — main GUI + audio engine (Slint UI, WASAPI monitor/stream mix)
           - rm-watchdog.exe — crash watchdog / restart helper
+          - RustMixer-portable-win-x64.zip — portable distribution (§0.7); Stream Bus disabled
+          - RustMixer-<version>-x64.msi — WiX installer (§0.7)
+          - packaging/wix/RustMixer.wxs — WiX source for the installer
 
           Build: cargo build --release --workspace --all-features (Rust stable, x86_64-pc-windows-msvc).
           Verified in the same run: cargo check, cargo test, cargo fmt --check, cargo clippy.
           '@
+          $assets = @("dist/rustmixer.exe", "dist/rm-watchdog.exe", "dist/RustMixer-portable-win-x64.zip")
+          $msi = Get-ChildItem dist -Filter "RustMixer-*-x64.msi"
+          $assets += ($msi | ForEach-Object { $_.FullName })
+          # Drop stale MSI assets (e.g. an older version name) before uploading.
+          gh release view $tag --json assets -q '.assets[].name' --repo $env:GITHUB_REPOSITORY 2>$null |
+            Where-Object { $_ -like "RustMixer-*-x64.msi" -and ($msi.Name -notcontains $_) } |
+            ForEach-Object { gh release delete-asset $tag $_ --yes --repo $env:GITHUB_REPOSITORY }
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag exists; uploading assets"
-            gh release upload $tag dist/rustmixer.exe dist/rm-watchdog.exe --clobber --repo $env:GITHUB_REPOSITORY
+            gh release upload $tag @assets packaging/wix/RustMixer.wxs --clobber --repo $env:GITHUB_REPOSITORY
           } else {
-            gh release create $tag dist/rustmixer.exe dist/rm-watchdog.exe --title "RustMixer $tag" --notes $notes --repo $env:GITHUB_REPOSITORY
+            gh release create $tag @assets packaging/wix/RustMixer.wxs --title "RustMixer $tag" --notes $notes --repo $env:GITHUB_REPOSITORY
           }
