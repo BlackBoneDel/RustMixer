@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   package:
@@ -31,6 +32,8 @@ jobs:
           Get-ChildItem dist | Select-Object Name, Length | Write-Host
 
       - name: Build MSI with WiX (§0.7)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = "0.0.1"
           $log = "wix.log"
@@ -39,7 +42,7 @@ jobs:
             Write-Host "dotnet SDK:"
             dotnet --list-sdks *>&1 | Tee-Object -FilePath $log -Append | Write-Host
             Write-Host "Installing WiX Toolset 5"
-            dotnet tool install --global wix --version 5.* *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            dotnet tool install --global wix --version 5.0.2 *>&1 | Tee-Object -FilePath $log -Append | Write-Host
             if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
             $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
             if (-not (Test-Path $wix)) {
@@ -54,8 +57,15 @@ jobs:
           } catch {
             $ok = $false
             Write-Host "::error::WiX packaging failed: $($_.Exception.Message)"
-            Write-Host "--- wix.log tail ---"
-            Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 80 | Write-Host
+            $tail = (Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 80) -join "`n"
+            $body = @"
+          WiX packaging check failed: $($_.Exception.Message)
+          ```
+          $tail
+          ```
+          "@
+            Set-Content -Path issue-body.md -Value $body -Encoding UTF8
+            gh issue create --title "CI packaging failure $env:GITHUB_RUN_ID" --body-file issue-body.md --repo $env:GITHUB_REPOSITORY
           }
           if (-not $ok) { exit 1 }
 
