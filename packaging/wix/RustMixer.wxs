@@ -2,25 +2,25 @@
 <!--
   RustMixer.wxs — WiX (v4/v5 schema) authoring for the primary .msi package (§0.7).
 
-  Installs the two binaries produced by `cargo build --release --workspace
-  --all-features` into `C:\Program Files\RustMixer` and creates a Start Menu
-  shortcut. UAC stays `asInvoker` for the application itself (§0.11): only the
-  installer needs elevation, which is why the package is per-machine.
+  Installs the two binaries produced by the workspace release build into
+  C:\Program Files\RustMixer and creates a Start Menu shortcut. UAC stays
+  asInvoker for the application itself (§0.11): only the installer needs
+  elevation, which is why the package is per-machine.
 
-  Build (from the repository root, after the binaries are copied to `dist\`):
+  Build (from the repository root, after the binaries are copied to dist\):
 
-      wix build packaging\wix\RustMixer.wxs -arch x64 ^
-          -d Version=0.2.0 -d SourceDir=%CD%\dist ^
-          -o dist\RustMixer-0.2.0-x64.msi
+      wix build packaging\wix\RustMixer.wxs -arch x64 -d Version=0.2.0 -d SourceDir=%CD%\dist -o dist\RustMixer-0.2.0-x64.msi
 
-  `SourceDir` must be an absolute path to the folder holding the two
-  binaries: WiX resolves relative `File/@Source` paths against the `.wxs`
-  directory, not the working directory. `Version` must be a plain `X.Y.Z`
-  version (the release tag without its `v`).
+  SourceDir must be an absolute path to the folder holding the two binaries:
+  WiX resolves relative File/@Source paths against the .wxs directory, not the
+  working directory. Version must be a plain X.Y.Z version (the release tag
+  without its v).
 
   The startup entry (§0.11) is not written by the MSI: Windows Installer runs
-  per-machine and the `Run` key lives in HKCU, so the application owns it
-  through `rustmixer.exe --enable-autostart` / `--disable-autostart`.
+  per-machine and the Run key lives in HKCU, so the application owns it
+  through rustmixer.exe --enable-autostart / --disable-autostart.
+
+  (Note: XML comments cannot contain a double hyphen, hence the prose above.)
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
