@@ -18,9 +18,8 @@
 
   The startup entry (§0.11) is not written by the MSI: Windows Installer runs
   per-machine and the Run key lives in HKCU, so the application owns it
-  through rustmixer.exe --enable-autostart / --disable-autostart.
+  through the enable-autostart / disable-autostart flags.
 
-  (Note: XML comments cannot contain a double hyphen, hence the prose above.)
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
