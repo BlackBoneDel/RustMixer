@@ -42,13 +42,21 @@
     </StandardDirectory>
 
     <ComponentGroup Id="RustMixerComponents">
-      <Component Id="RustMixerBinaries" Directory="INSTALLFOLDER" Guid="*">
+      <!-- One component per file: WiX cannot auto-generate a single Guid for
+           a component holding two unversioned executables (WIX0367). -->
+      <Component Id="RustMixerExeComponent" Directory="INSTALLFOLDER" Guid="*">
         <File
           Id="RustMixerExe"
           Source="$(var.SourceDir)\rustmixer.exe"
           KeyPath="yes"
         />
-        <File Id="WatchdogExe" Source="$(var.SourceDir)\rm-watchdog.exe" />
+      </Component>
+      <Component Id="WatchdogExeComponent" Directory="INSTALLFOLDER" Guid="*">
+        <File
+          Id="WatchdogExe"
+          Source="$(var.SourceDir)\rm-watchdog.exe"
+          KeyPath="yes"
+        />
       </Component>
 
       <Component Id="StartMenuShortcut" Directory="ApplicationProgramsFolder" Guid="*">
