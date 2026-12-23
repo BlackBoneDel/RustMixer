@@ -89,6 +89,39 @@ pub enum IpcCommand {
         /// `true` to bypass the plugin, `false` to run it.
         bypassed: bool,
     },
+
+    /// Select the output device of one bus (`AppProfile::monitor_device_id`
+    /// / `stream_device_id`). `bus` is `"Monitor"` or `"Stream"`; an empty
+    /// `device_id` selects the default device (Monitor) or the `"RustMixer
+    /// Stream"` virtual device (Stream).
+    SetBusDevice {
+        /// `"Monitor"` or `"Stream"`.
+        bus: String,
+        /// Endpoint id, or `""` for the default device.
+        device_id: String,
+    },
+
+    /// Delete a saved profile file (§0.8). The active profile is refused.
+    DeleteProfile {
+        /// Profile name (file stem without `.toml`).
+        name: String,
+    },
+
+    /// Export the active profile to `path` (§0.1): `.json` writes JSON, any
+    /// other extension writes TOML.
+    ExportProfile {
+        /// Destination file path.
+        path: String,
+    },
+
+    /// Show or hide one channel in the strip row (`ChannelProfile::visible`).
+    /// A hidden channel keeps playing and mixing; only its strip is hidden.
+    SetChannelVisible {
+        /// SessionInstanceIdentifier GUID string of the target session.
+        session_guid: String,
+        /// `true` to show the channel, `false` to hide its strip.
+        visible: bool,
+    },
 }
 
 /// Response from the `RustMixerControl` pipe server.
@@ -175,6 +208,24 @@ mod tests {
                 plugin_id: String::new(),
                 bypassed: true,
             },
+            IpcCommand::SetChannelVisible {
+                session_guid: "{guid}".to_owned(),
+                visible: false,
+            },
+            IpcCommand::SetBusDevice {
+                bus: "Monitor".to_owned(),
+                device_id: "{0.0.0.00000000}.{speakers}".to_owned(),
+            },
+            IpcCommand::SetBusDevice {
+                bus: "Stream".to_owned(),
+                device_id: String::new(),
+            },
+            IpcCommand::DeleteProfile {
+                name: "Old".to_owned(),
+            },
+            IpcCommand::ExportProfile {
+                path: "C:\\Temp\\profile.json".to_owned(),
+            },
         ];
 
         for command in &commands {
@@ -243,5 +294,63 @@ mod tests {
             .expect("serialize snapshot"),
             "{\"status\":\"state_snapshot\",\"json\":\"{}\"}"
         );
+    }
+    #[test]
+    fn device_and_profile_commands_use_the_documented_wire_names() {
+        let json = serde_json::to_string(&IpcCommand::SetBusDevice {
+            bus: "Monitor".to_owned(),
+            device_id: "dev-1".to_owned(),
+        })
+        .expect("serialize set_bus_device");
+        assert_eq!(
+            json,
+            "{\"command\":\"set_bus_device\",\"bus\":\"Monitor\",\"device_id\":\"dev-1\"}"
+        );
+
+        let json = serde_json::to_string(&IpcCommand::DeleteProfile {
+            name: "Old".to_owned(),
+        })
+        .expect("serialize delete_profile");
+        assert_eq!(json, "{\"command\":\"delete_profile\",\"name\":\"Old\"}");
+
+        let json = serde_json::to_string(&IpcCommand::ExportProfile {
+            path: "C:/out/p.json".to_owned(),
+        })
+        .expect("serialize export_profile");
+        assert_eq!(json, "{\"command\":\"export_profile\",\"path\":\"C:/out/p.json\"}");
+
+        let json = serde_json::to_string(&IpcCommand::SetChannelVisible {
+            session_guid: "{g}".to_owned(),
+            visible: false,
+        })
+        .expect("serialize set_channel_visible");
+        assert_eq!(
+            json,
+            "{\"command\":\"set_channel_visible\",\"session_guid\":\"{g}\",\"visible\":false}"
+        );
+    }
+
+    #[test]
+    fn device_and_profile_commands_round_trip_through_json() {
+        for command in [
+            IpcCommand::SetBusDevice {
+                bus: "Stream".to_owned(),
+                device_id: String::new(),
+            },
+            IpcCommand::DeleteProfile {
+                name: "Streaming".to_owned(),
+            },
+            IpcCommand::ExportProfile {
+                path: "D:\\Profiles\\Export.toml".to_owned(),
+            },
+            IpcCommand::SetChannelVisible {
+                session_guid: "obs64.exe|42|{g}".to_owned(),
+                visible: true,
+            },
+        ] {
+            let json = serde_json::to_string(&command).expect("serialize");
+            let decoded: IpcCommand = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded, command);
+        }
     }
 }

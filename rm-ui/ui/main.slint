@@ -12,7 +12,7 @@ import { PluginBar } from "components/plugin_bar.slint";
 import { SettingsPanel } from "components/settings_panel.slint";
 import { ThemeDark } from "themes/dark.slint";
 import {
-    ChannelModel, ClipModel, DspModel, ProfileEntryModel, SettingRowModel, SettingsLabels
+    ChannelModel, ClipModel, DspModel, HiddenChannelModel, ProfileEntryModel, SettingRowModel, SettingsLabels
 } from "models.slint";
 // Imported for its exported `TrayIcon` (instantiated from Rust, not in this
 // window): Slint only generates Rust code for files reachable from main.slint.
@@ -22,9 +22,22 @@ export { TrayIcon }
 export component MainWindow inherits Window {
     title: "RustMixer";
     // Geometry and palette come from the profile (§0.6): Rust publishes them
-    // through `AppState::publish_view_mode` / `publish_theme`.
-    width: root.view-width * 1px;
-    height: root.view-height * 1px;
+    // through `AppState::publish_view_mode` / `publish_theme`. The `width` /
+    // `height` pair is completed by the overlay minimums just below.
+    // The window grows while an overlay is open so a panel is never clipped
+    // (the base layout keeps the view-mode size owned by Rust). Mini (400x160)
+    // and Compact (640x320) are smaller than both panels in *both* directions,
+    // so each overlay asks for its own minimum.
+    // Height: the 500px Settings panel sits at y = 6px and needs 512px with the
+    // matching bottom margin; the 372px DSP panel sits at y = 24px and needs
+    // 420px. Width: the 620px Settings panel sits at x = 100px (720 in total)
+    // and the 520px DSP panel at x = 150px (670 in total); both get a 20px
+    // margin on the right.
+    width: Math.max(
+        root.view-width,
+        root.settings-open ? 740 : root.dsp-active ? 690 : 0
+    ) * 1px;
+    height: Math.max(root.view-height, root.settings-open ? 512 : root.dsp-active ? 420 : 0) * 1px;
     background: root.theme-bg;
     default-font-size: ThemeDark.font-size-normal;
 
@@ -32,6 +45,10 @@ export component MainWindow inherits Window {
     in property <string> monitor-device: "(system default)";
     in property <string> stream-device: "(not configured)";
     in property <string> status-text: "ready";
+    // Non-intrusive notice banner (§0.6 "Option C"): a new app was detected or
+    // the profile was recovered. Never a modal dialog.
+    in property <bool> notice-visible: false;
+    in property <string> notice-text: "";
     // Translated labels published by Rust (`rm-ui::i18n`, §6.4).
     in property <string> monitor-bus-title: "Monitor Bus";
     in property <string> stream-bus-title: "Stream Bus";
@@ -124,6 +141,10 @@ export component MainWindow inherits Window {
     in property <SettingsLabels> settings-labels;
     in property <[SettingRowModel]> settings-hotkeys: [];
     in property <[ProfileEntryModel]> settings-profiles: [];
+    in property <[HiddenChannelModel]> settings-hidden-channels: [];
+    in property <string> settings-monitor-device: "";
+    in property <string> settings-stream-device: "";
+    in property <string> settings-export-path: "";
 
     // --- Callbacks to Rust ------------------------------------------------
     callback channel-volume-changed(int, float);
@@ -164,6 +185,14 @@ export component MainWindow inherits Window {
     callback settings-profile-chosen(string);
     callback settings-profile-name-edited(string);
     callback settings-profile-save-requested();
+    callback settings-channel-shown(int);
+    callback settings-monitor-device-changed(string);
+    callback settings-stream-device-changed(string);
+    callback settings-profile-delete-requested(int);
+    callback settings-export-path-changed(string);
+    callback settings-profile-export-requested();
+    callback notice-dismissed();
+    callback channel-visibility-toggled(int);
 
     // --- Layout -----------------------------------------------------------
     // A plain Rectangle fills the window; the VerticalLayout flows inside it
@@ -171,7 +200,7 @@ export component MainWindow inherits Window {
     // (Slint forbids setting x/y on children of a layout, so the overlay is a
     // sibling of the layout, not one of its children.)
     Rectangle {
-        width: root.view-width * 1px;
+        width: parent.width;
         height: root.view-height * 1px;
 
         VerticalLayout {
@@ -271,6 +300,7 @@ export component MainWindow inherits Window {
                     exclusive-toggled => { root.channel-exclusive-toggled(idx); }
                     plugin-toggled => { root.channel-plugin-requested(idx); }
                     plugin-bypass-toggled => { root.channel-plugin-bypass-toggled(idx); }
+                    visibility-toggled => { root.channel-visibility-toggled(idx); }
                 }
             }
 
@@ -311,6 +341,51 @@ export component MainWindow inherits Window {
                     border: root.theme-border;
                     volume-changed(v) => { root.master-volume-changed("Stream", v); }
                     mute-toggled => { root.master-mute-toggled("Stream"); }
+                }
+            }
+
+            // Non-intrusive notice banner (§0.6 "Option C"): newly detected
+            // app, recovered profile. The close button dismisses it.
+            if root.notice-visible : Rectangle {
+                height: 22px;
+                background: root.theme-surface-raised;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.theme-accent;
+
+                Text {
+                    x: 8px;
+                    y: 0px;
+                    width: parent.width - 40px;
+                    height: 22px;
+                    text: root.notice-text;
+                    color: root.theme-text;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Rectangle {
+                    x: parent.width - 26px;
+                    y: 2px;
+                    width: 22px;
+                    height: 18px;
+                    background: root.theme-surface;
+                    border-radius: 3px;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "x";
+                        color: root.theme-text;
+                        font-size: 10px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    TouchArea {
+                        clicked => { root.notice-dismissed(); }
+                    }
                 }
             }
 
@@ -438,7 +513,7 @@ export component MainWindow inherits Window {
         // Settings overlay: shown over the window while `settings-open`.
         if root.settings-open : SettingsPanel {
             x: 100px;
-            y: 10px;
+            y: 6px;
             labels: root.settings-labels;
             theme: root.settings-theme;
             theme-path: root.settings-theme-path;
@@ -452,6 +527,10 @@ export component MainWindow inherits Window {
             profile-name: root.settings-profile-name;
             hotkeys: root.settings-hotkeys;
             profiles: root.settings-profiles;
+            hidden-channels: root.settings-hidden-channels;
+            monitor-device: root.settings-monitor-device;
+            stream-device: root.settings-stream-device;
+            export-path: root.settings-export-path;
             surface: root.theme-surface;
             surface-raised: root.theme-surface-raised;
             text: root.theme-text;
@@ -472,6 +551,12 @@ export component MainWindow inherits Window {
             profile-chosen(name) => { root.settings-profile-chosen(name); }
             profile-name-edited(name) => { root.settings-profile-name-edited(name); }
             profile-save-requested => { root.settings-profile-save-requested(); }
+            channel-shown(index) => { root.settings-channel-shown(index); }
+            monitor-device-changed(device) => { root.settings-monitor-device-changed(device); }
+            stream-device-changed(device) => { root.settings-stream-device-changed(device); }
+            profile-delete-requested(index) => { root.settings-profile-delete-requested(index); }
+            export-path-changed(path) => { root.settings-export-path-changed(path); }
+            profile-export-requested => { root.settings-profile-export-requested(); }
         }
     }
 }

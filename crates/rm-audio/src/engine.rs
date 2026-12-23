@@ -28,6 +28,7 @@ use crate::types::{AudioEngineConfig, ChannelState, CHANNELS};
 
 /// Stereo channel count as `usize` for slice chunking.
 const CHANNEL_COUNT: usize = CHANNELS as usize;
+use crate::wasapi::output::OutputControl;
 use crate::wasapi::render::RenderSource;
 use parking_lot::Mutex;
 use rm_dsp::gain::Gain;
@@ -255,6 +256,11 @@ pub struct MonitorMixer {
     /// Diagnostic WAV recorder (`diagnostics` feature): `Some` only when the
     /// engine was configured with `diagnostic_wav` and a path.
     diagnostics: Option<crate::diagnostics::DiagnosticRecorder>,
+    /// Monitor Bus endpoint the render client must be opened on (empty = the
+    /// system default). Read by the render loop before every open (§3.1).
+    monitor_device: Arc<Mutex<String>>,
+    /// Restart control of the render loop: bumped on `DefaultDeviceChanged`.
+    output: Arc<OutputControl>,
 }
 
 impl MonitorMixer {
@@ -323,6 +329,8 @@ impl MonitorMixer {
             dsp_configs,
             soundboard: None,
             exclusive: None,
+            monitor_device: Arc::new(Mutex::new(String::new())),
+            output: Arc::new(OutputControl::new()),
             #[cfg(feature = "clap-plugins")]
             plugins: None,
             diagnostics: None,
@@ -368,6 +376,31 @@ impl MonitorMixer {
     pub fn with_exclusive_mode(mut self, exclusive: Arc<crate::exclusive::ExclusiveMode>) -> Self {
         self.exclusive = Some(exclusive);
         self
+    }
+
+    /// Shares the Monitor Bus endpoint selection and the restart control with
+    /// the engine handle (§3.1).
+    #[must_use]
+    pub fn with_output(
+        mut self,
+        monitor_device: Arc<Mutex<String>>,
+        output: Arc<OutputControl>,
+    ) -> Self {
+        self.monitor_device = monitor_device;
+        self.output = output;
+        self
+    }
+
+    /// Returns the Monitor Bus endpoint this mix renders to (empty = default).
+    #[must_use]
+    pub fn monitor_device_id(&self) -> String {
+        self.monitor_device.lock().clone()
+    }
+
+    /// Returns the restart control shared with the render loop (§3.1).
+    #[must_use]
+    pub fn output_control(&self) -> Arc<OutputControl> {
+        Arc::clone(&self.output)
     }
 
     /// Returns `true` when `session_id`'s channel currently runs an active
@@ -580,6 +613,15 @@ pub struct AudioEngine {
     /// `clap-plugins`).
     #[cfg(feature = "clap-plugins")]
     plugins: Arc<crate::plugins::PluginManager>,
+    /// Stream Bus endpoint the render loop (thread #4) opens: `None` = the
+    /// `"RustMixer Stream"` virtual device (§0.10). Starts as a copy of
+    /// `config.stream_device_id` and is replaced by
+    /// [`AudioEngine::set_stream_device`] (§3.3, hot change).
+    stream_device: Mutex<Option<String>>,
+    /// Producer half of the Stream Bus block queue handed to the mixer by
+    /// [`AudioEngine::start`]. Replaced by a fresh queue in
+    /// [`AudioEngine::stop`] so the engine can be started again.
+    stream_producer: Mutex<Option<crate::mixer::CaptureProducer>>,
     /// Consumer half of the Stream Bus block queue (thread #4 reads it).
     stream_consumer: Mutex<Option<crate::mixer::CaptureConsumer>>,
     /// Sender of the `SessionEvent` channel (`bounded(64)`), installed by the
@@ -587,6 +629,16 @@ pub struct AudioEngine {
     session_events: Mutex<Option<crossbeam_channel::Sender<crate::types::SessionEvent>>>,
     /// Stop flag for the render thread (1 = stop), `Release`/`Acquire`.
     stop_flag: Arc<AtomicU32>,
+    /// Monitor Bus endpoint the render client must be opened on (empty = the
+    /// system default endpoint). Updated by [`AudioEngine::on_default_device_changed`]
+    /// (§3.1).
+    monitor_device: Arc<Mutex<String>>,
+    /// Restart control shared with the render loop (§3.1).
+    output: Arc<OutputControl>,
+    /// The mix handed to the render thread, kept here so its processing
+    /// state is never rebuilt when the render client restarts. `Some` while
+    /// the render thread is running.
+    mixer: Arc<Mutex<Option<MonitorMixer>>>,
     /// Join handle of the render thread, if started.
     render_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Stream Bus render thread (thread #4), when started.
@@ -641,7 +693,14 @@ impl AudioEngine {
             ));
         }
 
+        let monitor_device = Arc::new(Mutex::new(config.monitor_device_id.clone()));
         Ok(Self {
+            stream_device: Mutex::new(
+                config
+                    .stream_device_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty()),
+            ),
             config,
             registry: Arc::new(SessionRegistry::new()),
             master_volume: Arc::new(atomic_float::AtomicF32::new(1.0)),
@@ -655,9 +714,13 @@ impl AudioEngine {
             exclusive: Arc::new(crate::exclusive::ExclusiveMode::new()),
             #[cfg(feature = "clap-plugins")]
             plugins: Arc::new(crate::plugins::PluginManager::native()),
+            stream_producer: Mutex::new(None),
             stream_consumer: Mutex::new(None),
             session_events: Mutex::new(None),
+            monitor_device,
+            output: Arc::new(OutputControl::new()),
             stop_flag: Arc::new(AtomicU32::new(1)),
+            mixer: Arc::new(Mutex::new(None)),
             render_thread: Mutex::new(None),
             stream_thread: Mutex::new(None),
         })
@@ -830,11 +893,15 @@ impl AudioEngine {
         let mixer = self.build_mixer(Some(stream_producer))?;
         let stop_flag = Arc::clone(&self.stop_flag);
         stop_flag.store(0, Ordering::Release);
+        *self.mixer.lock() = Some(mixer);
 
+        let device = Arc::clone(&self.monitor_device);
+        let output = Arc::clone(&self.output);
+        let thread_mixer = Arc::clone(&self.mixer);
         let handle = std::thread::Builder::new()
             .name("rm-audio-render".to_owned())
             .spawn(move || {
-                render_thread_main(mixer, stop_flag);
+                render_thread_main(thread_mixer, stop_flag, device, output);
             })
             .map_err(|source| AudioError::Unexpected(format!("render thread spawn: {source}")))?;
 
@@ -843,20 +910,44 @@ impl AudioEngine {
         // Thread #4: Stream Bus render loop consuming the block queue.
         let stream_consumer = self.stream_consumer.lock().take();
         if let Some(consumer) = stream_consumer {
-            let device_id = self
-                .config
-                .stream_device_id
-                .clone()
-                .filter(|id| !id.is_empty());
-            let needs_drift = crate::drift::stream_needs_drift_correction(&self.config);
-            match crate::stream::StreamBusThread::spawn(device_id, consumer, needs_drift) {
-                Ok(thread) => *self.stream_thread.lock() = Some(thread),
-                Err(error) => {
-                    tracing::warn!(%error, "Stream Bus thread unavailable; Stream Bus is silent");
-                }
-            }
+            self.spawn_stream_thread(consumer);
         }
         Ok(())
+    }
+
+    /// Starts the Stream Bus render thread (thread #4) on the current Stream
+    /// device, with or without drift correction (§0.5, §1).
+    ///
+    /// Drift correction is decided against the endpoint the Monitor render
+    /// loop opens right now, so a Monitor device chosen at runtime is taken
+    /// into account.
+    fn spawn_stream_thread(&self, consumer: crate::mixer::CaptureConsumer) {
+        let device_id = self.stream_device.lock().clone();
+        let needs_drift = crate::drift::stream_needs_drift_correction_for(
+            &self.config,
+            self.monitor_device.lock().as_str(),
+        );
+        match crate::stream::StreamBusThread::spawn(device_id, consumer, needs_drift) {
+            Ok(thread) => *self.stream_thread.lock() = Some(thread),
+            Err(error) => {
+                tracing::warn!(%error, "Stream Bus thread unavailable; Stream Bus is silent");
+            }
+        }
+    }
+
+    /// Re-decides the drift correction of the running Stream Bus thread.
+    ///
+    /// Only the resampler's pass-through switch is flipped: the thread, its
+    /// render client and the block queue keep running, so a Monitor device
+    /// change never interrupts the Stream Bus.
+    fn refresh_stream_drift(&self) {
+        let needs_drift = crate::drift::stream_needs_drift_correction_for(
+            &self.config,
+            self.monitor_device.lock().as_str(),
+        );
+        if let Some(thread) = self.stream_thread.lock().as_ref() {
+            let _ = thread.set_drift_corrected(needs_drift);
+        }
     }
 
     /// Builds the [`MonitorMixer`] wired to this engine's shared handles
@@ -887,7 +978,8 @@ impl AudioEngine {
                 .with_soundboard(crate::soundboard::SoundboardPlayer::new(Arc::clone(
                     &self.soundboard,
                 )))
-                .with_exclusive_mode(Arc::clone(&self.exclusive));
+                .with_exclusive_mode(Arc::clone(&self.exclusive))
+                .with_output(Arc::clone(&self.monitor_device), Arc::clone(&self.output));
             #[cfg(feature = "clap-plugins")]
             let mixer = mixer.with_plugin_manager(Arc::clone(&self.plugins));
             self.attach_diagnostics(mixer)
@@ -929,6 +1021,159 @@ impl AudioEngine {
         }
     }
 
+    /// Handles `SessionEvent::DefaultDeviceChanged` (§3.1).
+    ///
+    /// The event reported a new default render endpoint. When the profile did
+    /// **not** pin a Monitor Bus device (`monitor_device_id` empty) the render
+    /// client is restarted on the new endpoint: the render loop drops the old
+    /// `RenderClient`, opens the current default and keeps feeding the same
+    /// mix, so faders, DSP chains, capture rings, the soundboard and exclusive
+    /// mode survive the switch.
+    ///
+    /// When the profile pins an explicit Monitor Bus device, the saved choice
+    /// wins and nothing restarts (the Monitor Bus was never on the default
+    /// endpoint).
+    ///
+    /// Returns `true` when a restart was requested.
+    pub fn on_default_device_changed(&self, new_device_id: &str) -> bool {
+        if !self.config.monitor_device_id.is_empty() {
+            tracing::debug!(
+                device = %self.config.monitor_device_id,
+                "default device changed; the Monitor Bus keeps its configured endpoint"
+            );
+            return false;
+        }
+        *self.monitor_device.lock() = String::new();
+        let generation = self.output.request_restart();
+        self.refresh_stream_drift();
+        tracing::info!(
+            device = %new_device_id,
+            generation,
+            "default output device changed; restarting the Monitor render client"
+        );
+        true
+    }
+
+    /// Points the Monitor Bus at `device_id` (empty = system default) and
+    /// restarts the render client (§3.1 "hot changes").
+    ///
+    /// Used when the user picks another Monitor Bus device at runtime (Settings
+    /// panel, §3.3) and by [`AudioEngine::on_default_device_changed`]. Nothing
+    /// restarts when `device_id` already is the endpoint the render loop opens.
+    ///
+    /// The Stream Bus stays where it is. It does re-decide its drift
+    /// correction, because the Monitor endpoint it was compared with changed
+    /// (§1: correction is off only when both buses share one endpoint).
+    pub fn set_monitor_device(&self, device_id: &str) {
+        let changed = {
+            let mut current = self.monitor_device.lock();
+            if current.as_str() == device_id {
+                false
+            } else {
+                device_id.clone_into(&mut current);
+                true
+            }
+        };
+        if changed {
+            self.output.request_restart();
+            self.refresh_stream_drift();
+            tracing::info!(
+                device = %device_id,
+                "Monitor Bus device changed; restarting the render client"
+            );
+        }
+    }
+
+    /// Sets the Stream Bus output device (`None` or empty = the `"RustMixer
+    /// Stream"` virtual device, §0.10; §3.3 `AppProfile::stream_device_id`).
+    ///
+    /// The device takes effect immediately when the Stream Bus thread is
+    /// running: that thread renders to exactly one endpoint for its whole life,
+    /// so it is stopped and started again on the new one. The block queue and
+    /// the mix are shared with the engine, so nothing is lost apart from the
+    /// few milliseconds the switch takes. When the engine is not running the
+    /// choice is stored and used by the next [`AudioEngine::start`].
+    ///
+    /// Returns `true` when the stored device changed (whitespace is trimmed,
+    /// an empty string is stored as `None`).
+    pub fn set_stream_device(&self, device_id: Option<&str>) -> bool {
+        let wanted = device_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let changed = {
+            let mut current = self.stream_device.lock();
+            if *current == wanted {
+                false
+            } else {
+                *current = wanted.clone();
+                true
+            }
+        };
+        if !changed {
+            return false;
+        }
+        tracing::info!(device = ?wanted, "Stream Bus device changed");
+        if self.is_running() {
+            // The mixer has already handed its consumer over to the thread;
+            // without a fresh block queue there is nothing to restart with, and
+            // the new device is reported on the next start.
+            let consumer = self.stream_consumer.lock().take();
+            if let Some(consumer) = consumer {
+                if let Some(thread) = self.stream_thread.lock().take() {
+                    thread.stop();
+                }
+                self.spawn_stream_thread(consumer);
+            }
+        }
+        true
+    }
+
+    /// Returns the Stream Bus endpoint the engine renders to: `None` for the
+    /// `"RustMixer Stream"` virtual device (§0.10).
+    #[must_use]
+    pub fn stream_device(&self) -> Option<String> {
+        self.stream_device.lock().clone()
+    }
+
+    /// Returns `true` when the Stream Bus thread is correcting the drift
+    /// against the Monitor Bus endpoint (§0.5 thread #4, §1). `false` while
+    /// no Stream Bus thread is running.
+    #[must_use]
+    pub fn stream_drift_corrected(&self) -> bool {
+        self.stream_thread
+            .lock()
+            .as_ref()
+            .is_some_and(crate::stream::StreamBusThread::is_drift_corrected)
+    }
+
+    /// Returns the Monitor Bus endpoint the render loop opens (empty = the
+    /// system default endpoint).
+    #[must_use]
+    pub fn monitor_device(&self) -> String {
+        self.monitor_device.lock().clone()
+    }
+
+    /// Returns the number of render clients the render loop has opened so far
+    /// (0 before the first [`AudioEngine::start`]).
+    #[must_use]
+    pub fn render_client_open_count(&self) -> u32 {
+        self.output.open_count()
+    }
+
+    /// Returns `true` when a requested render-client restart has not been
+    /// served yet (no render thread running, or still switching devices).
+    #[must_use]
+    pub fn render_restart_pending(&self) -> bool {
+        self.output.restart_pending()
+    }
+
+    /// Returns the render-loop restart control (diagnostics and tests).
+    #[must_use]
+    pub fn output_control(&self) -> Arc<OutputControl> {
+        Arc::clone(&self.output)
+    }
+
     /// Signals the render thread to stop and waits for it to finish.
     pub fn stop(&self) {
         self.stop_flag.store(1, Ordering::Release);
@@ -938,6 +1183,14 @@ impl AudioEngine {
         }
         if let Some(thread) = self.stream_thread.lock().take() {
             thread.stop();
+        }
+        // The mixer hands its Stream block consumer to `start`; put a fresh one
+        // in place so the engine can be started again, e.g. after a Stream Bus
+        // device change while stopped or a full stop/start cycle.
+        if self.mixer.lock().take().is_some() {
+            let (producer, consumer) = crate::mixer::StreamBlockQueue::new().split();
+            *self.stream_consumer.lock() = Some(consumer);
+            *self.stream_producer.lock() = Some(producer);
         }
     }
 }
@@ -958,32 +1211,49 @@ impl Drop for AudioEngine {
 
 /// Body of the render thread (thread #3).
 ///
-/// * Windows: opens the default endpoint, enters MMCSS `"Audio"`, runs
-///   `RenderClient::run` until the stop flag is set, then leaves MMCSS.
+/// * Windows: requests MMCSS `"Audio"` and runs
+///   [`crate::wasapi::output::run_output_loop`], which opens the Monitor Bus
+///   endpoint, renders the mix and re-opens the render client whenever the
+///   endpoint fails or a device change is reported through `output` (§3.1:
+///   "send `SessionEvent::DefaultDeviceChanged` and the engine restarts the
+///   render client"). The mix lives in `mixer` for the whole run, so a restart
+///   never rebuilds channels, DSP chains or capture rings.
 /// * Non-Windows (compile checks only): idles until the stop flag is set.
-fn render_thread_main(mut mixer: MonitorMixer, stop_flag: Arc<AtomicU32>) {
+fn render_thread_main(
+    mixer: Arc<Mutex<Option<MonitorMixer>>>,
+    stop_flag: Arc<AtomicU32>,
+    monitor_device: Arc<Mutex<String>>,
+    output: Arc<OutputControl>,
+) {
+    let should_stop = || stop_flag.load(Ordering::Acquire) != 0;
+    #[cfg(not(windows))]
+    let _ = (&monitor_device, &output, &should_stop);
     #[cfg(windows)]
     {
+        let device_id = || monitor_device.lock().clone();
         let mmcss = crate::wasapi::render::RenderClient::enter_mmcss_audio();
-        match crate::wasapi::render::RenderClient::open_default() {
-            Ok(client) => {
-                let should_stop = || stop_flag.load(Ordering::Acquire) != 0;
-                if let Err(error) = client.run(&mut mixer, should_stop) {
-                    tracing::error!(%error, "monitor render loop stopped with an error");
-                }
-            }
-            Err(error) => {
-                tracing::error!(%error, "cannot open the default render endpoint; Monitor Bus is silent");
-            }
+        let mut slot = mixer.lock();
+        if let Some(source) = slot.as_mut() {
+            crate::wasapi::output::run_output_loop(
+                &crate::wasapi::output::WasapiOpener,
+                source,
+                &device_id,
+                &output,
+                &should_stop,
+                &std::thread::sleep,
+            );
         }
+        drop(slot);
         crate::wasapi::render::RenderClient::leave_mmcss_audio(mmcss);
     }
     #[cfg(not(windows))]
     {
-        while stop_flag.load(Ordering::Acquire) == 0 {
+        // Compile-only host: no WASAPI, so no endpoint is ever opened. The
+        // loop still honours stop requests so the thread joins promptly.
+        while !should_stop() {
             std::thread::sleep(Duration::from_millis(u64::from(ENGINE_IDLE_WAIT_MS)));
         }
-        let _ = &mut mixer;
+        let _ = &mixer;
     }
 }
 
@@ -1994,18 +2264,113 @@ mod tests {
     }
 
     #[test]
+    fn default_device_change_restarts_the_render_client_unless_the_profile_pins_a_device() {
+        // No pinned Monitor device: the engine re-opens the default endpoint.
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        assert_eq!(engine.monitor_device(), "");
+        assert!(!engine.render_restart_pending());
+
+        assert!(engine.on_default_device_changed("speakers-b"));
+        assert!(engine.render_restart_pending());
+        // The Monitor Bus follows the system default, so no endpoint is stored.
+        assert_eq!(engine.monitor_device(), "");
+        // The same control is handed out to the mixer and to diagnostics.
+        assert!(engine.output_control().restart_pending());
+
+        // A profile that pins the Monitor Bus device wins over the system
+        // default: nothing restarts.
+        let mut config = AudioEngineConfig::default();
+        config.monitor_device_id = "headset".to_owned();
+        let pinned = AudioEngine::new(config).expect("engine");
+        assert!(!pinned.on_default_device_changed("speakers-b"));
+        assert!(!pinned.render_restart_pending());
+        assert_eq!(pinned.monitor_device(), "headset");
+    }
+
+    #[test]
+    fn set_monitor_device_switches_the_endpoint_and_restarts_once() {
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        let before = engine.output_control().restart_generation();
+
+        engine.set_monitor_device("headset");
+        assert_eq!(engine.monitor_device(), "headset");
+        assert!(engine.output_control().restart_generation() > before);
+        // No render thread is running, so nothing has been re-opened yet.
+        assert!(engine.render_restart_pending());
+        assert_eq!(engine.render_client_open_count(), 0);
+
+        // Selecting the endpoint that is already open is a no-op: no second
+        // restart is requested and the number of opens does not move.
+        let generation = engine.output_control().restart_generation();
+        let opens = engine.render_client_open_count();
+        engine.set_monitor_device("headset");
+        assert_eq!(engine.output_control().restart_generation(), generation);
+        assert_eq!(engine.render_client_open_count(), opens);
+
+        // Back to the system default.
+        engine.set_monitor_device("");
+        assert_eq!(engine.monitor_device(), "");
+        assert!(engine.render_restart_pending());
+    }
+
+    #[test]
+    fn mixer_shares_the_engine_output_selection() {
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        engine.set_monitor_device("headset");
+        let mixer = engine.build_mixer(None).expect("mixer");
+        assert_eq!(mixer.monitor_device_id(), "headset");
+        // The mixer and the engine talk about the same restart control.
+        assert!(Arc::ptr_eq(&mixer.output_control(), &engine.output_control()));
+        // A device change made through the engine handle is visible to the mix
+        // that is already built: the selection is shared, not copied.
+        engine.set_monitor_device("speakers");
+        assert_eq!(mixer.monitor_device_id(), "speakers");
+    }
+
+    #[test]
+    fn stream_device_can_be_set_before_and_after_start() {
+        let mut config = AudioEngineConfig::default();
+        config.stream_device_id = Some("  ".to_owned());
+        let engine = AudioEngine::new(config).expect("engine");
+        // Whitespace-only ids mean the virtual device.
+        assert_eq!(engine.stream_device(), None);
+
+        assert!(engine.set_stream_device(Some("stream-endpoint")));
+        assert_eq!(engine.stream_device().as_deref(), Some("stream-endpoint"));
+        assert!(!engine.set_stream_device(Some(" stream-endpoint ")));
+        assert_eq!(engine.stream_device().as_deref(), Some("stream-endpoint"));
+
+        // The stored device survives a start/stop cycle...
+        engine.start().expect("start");
+        engine.stop();
+        assert_eq!(engine.stream_device().as_deref(), Some("stream-endpoint"));
+        // ...and the engine can be started again.
+        engine.start().expect("restart");
+        assert!(engine.is_running());
+        assert!(engine.set_stream_device(None));
+        assert_eq!(engine.stream_device(), None);
+        engine.stop();
+        assert!(!engine.is_running());
+    }
+
+    #[test]
     fn stream_thread_gets_the_drift_resampler_only_with_a_separate_endpoint() {
-        // Default configuration: Monitor and Stream share the default endpoint,
-        // so the Stream Bus thread runs un-resampled.
-        let shared = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        // Default configuration: the Stream Bus renders to the "RustMixer
+        // Stream" virtual device, an endpoint of its own next to the default
+        // Monitor endpoint, so its clock must be corrected.
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        engine.start().expect("start");
+        assert!(wait_until_drift_state(&engine, true));
+        engine.stop();
+
+        // Both buses pinned to the same endpoint: one clock, no correction.
+        let mut config = AudioEngineConfig::default();
+        config.monitor_device_id = "shared-endpoint".to_owned();
+        config.stream_device_id = Some("shared-endpoint".to_owned());
+        let shared = AudioEngine::new(config).expect("engine");
         shared.start().expect("start");
-        let plain = shared
-            .stream_thread
-            .lock()
-            .as_ref()
-            .map(crate::stream::StreamBusThread::is_drift_corrected);
+        assert!(wait_until_drift_state(&shared, false));
         shared.stop();
-        assert_eq!(plain, Some(false));
 
         // A dedicated Stream device makes the endpoints differ, which is the
         // §0.5/§1 condition for drift correction.
@@ -2013,19 +2378,82 @@ mod tests {
         config.stream_device_id = Some("stream-endpoint".to_owned());
         let separate = AudioEngine::new(config).expect("engine");
         separate.start().expect("start");
-        let mut corrected = None;
-        for _ in 0..100 {
-            corrected = separate
-                .stream_thread
-                .lock()
-                .as_ref()
-                .map(crate::stream::StreamBusThread::is_drift_corrected);
-            if corrected == Some(true) {
-                break;
+        assert!(wait_until_drift_state(&separate, true));
+        separate.stop();
+    }
+
+    #[test]
+    fn monitor_device_change_redecides_stream_drift_correction_live() {
+        let mut config = AudioEngineConfig::default();
+        config.stream_device_id = Some("shared-endpoint".to_owned());
+        let engine = AudioEngine::new(config).expect("engine");
+        engine.start().expect("start");
+        // The Monitor Bus is on the default endpoint, the Stream Bus elsewhere.
+        assert!(wait_until_drift_state(&engine, true));
+
+        // Pointing the Monitor Bus at the Stream endpoint leaves one clock:
+        // the resampler is bypassed without restarting the Stream thread.
+        let stream_thread_running = engine
+            .stream_thread
+            .lock()
+            .as_ref()
+            .map(|thread| thread.is_running());
+        assert_eq!(stream_thread_running, Some(true));
+        engine.set_monitor_device("shared-endpoint");
+        assert!(wait_until_drift_state(&engine, false));
+        assert!(!engine.stream_drift_corrected());
+
+        // Moving the Monitor Bus elsewhere switches the correction back on.
+        engine.set_monitor_device("headset");
+        assert!(wait_until_drift_state(&engine, true));
+
+        // The system default device changed as well: the Stream endpoint is
+        // still a different one, so the correction stays on.
+        assert!(engine.on_default_device_changed("speakers-b"));
+        assert!(wait_until_drift_state(&engine, true));
+        engine.stop();
+    }
+
+    #[test]
+    fn stream_device_change_restarts_the_stream_thread_and_keeps_mixing() {
+        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
+        let registry = engine.registry();
+        let descriptor =
+            crate::session::SessionDescriptor::from_com("guid-hot-stream", 53, "Game", "");
+        let state = registry.insert(&descriptor, BusKind::Monitor);
+        state.fader_volume.store(1.0, Ordering::Release);
+
+        engine.start().expect("start");
+        assert!(wait_until_drift_state(&engine, true));
+        // On the virtual device the Stream Bus corrects its drift.
+        assert!(engine.stream_drift_corrected());
+
+        assert!(engine.set_stream_device(Some("usb-dac")));
+        assert_eq!(engine.stream_device().as_deref(), Some("usb-dac"));
+        assert!(engine.is_running());
+        // The restarted thread still corrects drift against the Monitor
+        // endpoint and the session is untouched by the switch.
+        assert!(wait_until_drift_state(&engine, true));
+        assert!(registry.get(state.session_id).is_some());
+        assert!(engine.stream_thread.lock().as_ref().is_some_and(|thread| thread.is_running()));
+
+        // The Monitor Bus stays up through all of it: the render loop was
+        // never asked to restart by a Stream device change.
+        assert!(!engine.render_restart_pending());
+        engine.stop();
+    }
+
+    /// Polls [`AudioEngine::stream_drift_corrected`] for up to 2 s.
+    ///
+    /// The Stream thread records its state from its own thread, and a drift
+    /// request is applied between two render blocks.
+    fn wait_until_drift_state(engine: &AudioEngine, expected: bool) -> bool {
+        for _ in 0..1_000 {
+            if engine.stream_drift_corrected() == expected {
+                return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        separate.stop();
-        assert_eq!(corrected, Some(true));
+        engine.stream_drift_corrected() == expected
     }
 }

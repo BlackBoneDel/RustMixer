@@ -43,6 +43,7 @@ export component ChannelStrip inherits Rectangle {
     callback exclusive-toggled();
     callback plugin-toggled();
     callback plugin-bypass-toggled();
+    callback visibility-toggled();
 
     width: 96px;
     height: 260px;
@@ -62,6 +63,31 @@ export component ChannelStrip inherits Rectangle {
         font-size: 12px;
         horizontal-alignment: center;
         overflow: elide;
+    }
+
+    // Hide button: leaves the channel out of the strip row without muting it
+    // (`ChannelProfile::visible`). Hidden channels are listed in Settings.
+    Rectangle {
+        x: parent.width - 22px;
+        y: 4px;
+        width: 18px;
+        height: 16px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "x";
+            color: root.muted-text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.visibility-toggled(); }
+        }
     }
 
     // Bus badge: click toggles Monitor <-> Stream.

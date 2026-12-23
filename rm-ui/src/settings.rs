@@ -16,7 +16,7 @@
 //! builders); `AppState` owns the `&mut self` transitions and the persistence
 //! (`save_profile` / `save_on_close`).
 
-use crate::ui::{ProfileEntryModel, SettingRowModel, SettingsLabels};
+use crate::ui::{HiddenChannelModel, ProfileEntryModel, SettingRowModel, SettingsLabels};
 use rm_config::types::{HotkeyMap, UiTheme, UiViewMode};
 
 /// Default `palette.toml` file name used when the `Custom` theme has no path.
@@ -81,6 +81,21 @@ pub const HOTKEY_ROWS: [(&str, &str, &str); 5] = [
         "Monitor vol -",
     ),
 ];
+
+/// Most hidden channels the Settings panel lists (§3.3).
+///
+/// The panel lays the entries out in rows of six; twelve entries fill two rows,
+/// which is what the overlay height is designed for. Channels beyond the cap
+/// stay hidden and mixing: they are listed again as soon as an earlier one is
+/// shown.
+pub const MAX_VISIBLE_HIDDEN_CHANNELS: usize = 12;
+
+/// Most saved profiles the Settings panel lists.
+///
+/// Four rows (248..340px) keep the profile list clear of the device inputs
+/// below it. The active profile is always listed; the remaining slots are
+/// filled in name order.
+pub const MAX_VISIBLE_PROFILES: usize = 4;
 
 /// Returns the panel choice label of `theme`.
 #[must_use]
@@ -212,6 +227,46 @@ pub fn settings_labels(language: &str) -> SettingsLabels {
         save: tr("settings.save", "Save").into(),
         reset: tr("settings.reset", "Reset").into(),
         close: tr("settings.close", "Close").into(),
+        monitor_device: tr("settings.monitor-device", "Monitor device").into(),
+        stream_device: tr("settings.stream-device", "Stream device").into(),
+        profile_export: tr("settings.profile-export", "Export profile").into(),
+        profile_delete: tr("settings.profile-delete", "Delete").into(),
+        hidden_channels: tr("settings.hidden-channels", "Hidden channels").into(),
+        show: tr("settings.show", "Show").into(),
+    }
+}
+
+/// Builds the rows of the "hidden channels" list in Settings.
+///
+/// `channels` yields `(index in the full channel list, display name, visible)`
+/// in display order; every invisible channel becomes one row that can be shown
+/// again (§3.3 `ChannelProfile::visible`).
+#[must_use]
+pub fn hidden_channel_rows<'a>(
+    channels: impl IntoIterator<Item = (usize, &'a str, bool)>,
+) -> Vec<HiddenChannelModel> {
+    channels
+        .into_iter()
+        .filter(|(_, _, visible)| !visible)
+        .take(MAX_VISIBLE_HIDDEN_CHANNELS)
+        .map(|(index, name, _)| HiddenChannelModel {
+            index: i32::try_from(index).unwrap_or(-1),
+            name: name.into(),
+        })
+        .collect()
+}
+
+/// Builds the label of the "hidden channels" section.
+///
+/// The panel has room for [`MAX_VISIBLE_HIDDEN_CHANNELS`] chips. When more
+/// channels are hidden than that, the real count is appended so the user knows
+/// the list is partial instead of silently losing the rest (§3.3).
+#[must_use]
+pub fn hidden_channels_label(base: &str, hidden_total: usize) -> String {
+    if hidden_total > MAX_VISIBLE_HIDDEN_CHANNELS {
+        format!("{base} ({hidden_total})")
+    } else {
+        base.to_owned()
     }
 }
 
@@ -231,8 +286,13 @@ pub fn hotkey_rows(language: &str, map: &HotkeyMap) -> Vec<SettingRowModel> {
 /// Builds the profiles list of the panel (`active` marks the loaded profile).
 #[must_use]
 pub fn profile_entries(names: &[String], active: &str) -> Vec<ProfileEntryModel> {
-    names
-        .iter()
+    // The active profile comes first so the cap below can never hide it; the
+    // rest keeps the (sorted) order the profile store returned.
+    let mut ordered: Vec<&String> = names.iter().collect();
+    ordered.sort_by_key(|name| **name != active);
+    ordered
+        .into_iter()
+        .take(MAX_VISIBLE_PROFILES)
         .map(|name| ProfileEntryModel {
             name: name.as_str().into(),
             active: name == active,
@@ -253,10 +313,12 @@ pub fn profile_entries(names: &[String], active: &str) -> Vec<ProfileEntryModel>
 )]
 mod tests {
     use super::{
-        hotkey_binding, hotkey_rows, parse_theme_choice, parse_view_mode, profile_entries,
-        set_hotkey_binding, settings_labels, stepped_u32, theme_label, theme_path, view_mode_name,
-        BACKUP_DAYS_MAX, BACKUP_DAYS_MIN, BACKUP_FILES_MAX, BACKUP_FILES_MIN, HOTKEY_MUTE_MONITOR,
-        HOTKEY_ROWS, HOTKEY_VOLUME_DOWN_MONITOR, THEME_CHOICES, VIEW_COMPACT, VIEW_FULL, VIEW_MINI,
+        hidden_channel_rows, hidden_channels_label, hotkey_binding, hotkey_rows, parse_theme_choice,
+        parse_view_mode, profile_entries, set_hotkey_binding, settings_labels, stepped_u32,
+        theme_label, theme_path,
+        view_mode_name, BACKUP_DAYS_MAX, BACKUP_DAYS_MIN, BACKUP_FILES_MAX, BACKUP_FILES_MIN,
+        HOTKEY_MUTE_MONITOR, HOTKEY_ROWS, HOTKEY_VOLUME_DOWN_MONITOR, MAX_VISIBLE_HIDDEN_CHANNELS,
+        MAX_VISIBLE_PROFILES, THEME_CHOICES, VIEW_COMPACT, VIEW_FULL, VIEW_MINI,
     };
     use rm_config::types::{HotkeyMap, UiTheme, UiViewMode};
 
@@ -352,5 +414,105 @@ mod tests {
         // A non-string entry of the catalog would be ignored; every label uses
         // the i18n table for the requested language.
         assert_eq!(settings_labels("fr").title.as_str(), "Settings");
+    }
+    #[test]
+    fn profile_entries_are_capped_and_always_list_the_active_profile() {
+        // More profiles than the panel has rows for.
+        let names: Vec<String> = (0..10).map(|i| format!("P{i}")).collect();
+        let entries = profile_entries(&names, "P7");
+        assert_eq!(entries.len(), MAX_VISIBLE_PROFILES);
+        // The active profile is listed first, so the cap can never hide it.
+        assert_eq!(entries[0].name.as_str(), "P7");
+        assert!(entries[0].active);
+        assert_eq!(entries.iter().filter(|e| e.active).count(), 1);
+        // The remaining slots keep the store's (sorted) order.
+        let rest: Vec<String> = entries[1..].iter().map(|e| e.name.to_string()).collect();
+        assert_eq!(rest, vec!["P0".to_owned(), "P1".to_owned(), "P2".to_owned()]);
+
+        // An active profile that is not stored yet is simply absent.
+        let entries = profile_entries(&names, "Missing");
+        assert_eq!(entries.len(), MAX_VISIBLE_PROFILES);
+        assert!(entries.iter().all(|e| !e.active));
+    }
+
+    #[test]
+    fn hidden_channel_rows_keep_the_full_index_and_are_capped() {
+        // (index, name, visible)
+        let channels: Vec<(usize, String, bool)> = vec![
+            (0, "Spotify".to_owned(), true),
+            (1, "Discord".to_owned(), false),
+            (2, "Game".to_owned(), true),
+            (3, "Browser".to_owned(), false),
+        ];
+        let rows = hidden_channel_rows(
+            channels
+                .iter()
+                .map(|(index, name, visible)| (*index, name.as_str(), *visible)),
+        );
+        // Only the hidden ones, with their position in the full list so the
+        // "show" action targets the right channel.
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].index, 1);
+        assert_eq!(rows[0].name.as_str(), "Discord");
+        assert_eq!(rows[1].index, 3);
+        assert_eq!(rows[1].name.as_str(), "Browser");
+
+        // All visible: nothing to list.
+        assert!(
+            hidden_channel_rows(channels.iter().map(|(i, n, _)| (*i, n.as_str(), true))).is_empty()
+        );
+
+        // More hidden channels than the panel has room for: the list stops at
+        // the cap instead of overflowing the layout.
+        let many: Vec<(usize, String, bool)> =
+            (0..40).map(|i| (i, format!("App{i}"), false)).collect();
+        let rows = hidden_channel_rows(
+            many.iter().map(|(index, name, visible)| (*index, name.as_str(), *visible)),
+        );
+        assert_eq!(rows.len(), MAX_VISIBLE_HIDDEN_CHANNELS);
+        assert_eq!(rows[0].index, 0);
+        assert_eq!(
+            rows[MAX_VISIBLE_HIDDEN_CHANNELS - 1].index as usize,
+            MAX_VISIBLE_HIDDEN_CHANNELS - 1
+        );
+    }
+
+    #[test]
+    fn settings_labels_cover_the_device_profile_and_hidden_channel_rows() {
+        let en = settings_labels("en");
+        assert_eq!(en.monitor_device.as_str(), "Monitor device");
+        assert_eq!(en.stream_device.as_str(), "Stream device");
+        assert_eq!(en.profile_export.as_str(), "Export profile");
+        assert_eq!(en.profile_delete.as_str(), "Delete");
+        assert_eq!(en.hidden_channels.as_str(), "Hidden channels");
+        assert_eq!(en.show.as_str(), "Show");
+
+        let es = settings_labels("es");
+        assert_eq!(es.monitor_device.as_str(), "Dispositivo monitor");
+        assert_eq!(es.stream_device.as_str(), "Dispositivo stream");
+        assert_eq!(es.profile_export.as_str(), "Exportar perfil");
+        assert_eq!(es.profile_delete.as_str(), "Borrar");
+        assert_eq!(es.hidden_channels.as_str(), "Canales ocultos");
+        assert_eq!(es.show.as_str(), "Mostrar");
+    }
+
+    #[test]
+    fn the_hidden_channels_label_counts_the_channels_it_could_not_list() {
+        // Nothing is cut short up to the cap, so the label is untouched.
+        assert_eq!(hidden_channels_label("Hidden channels", 0), "Hidden channels");
+        assert_eq!(
+            hidden_channels_label("Hidden channels", MAX_VISIBLE_HIDDEN_CHANNELS),
+            "Hidden channels"
+        );
+        // Beyond the cap the real total is shown, so the partial list is
+        // obvious rather than silent.
+        assert_eq!(
+            hidden_channels_label("Hidden channels", MAX_VISIBLE_HIDDEN_CHANNELS + 3),
+            format!("Hidden channels ({})", MAX_VISIBLE_HIDDEN_CHANNELS + 3)
+        );
+        assert_eq!(
+            hidden_channels_label("Canales ocultos", 40),
+            "Canales ocultos (40)".to_owned()
+        );
     }
 }

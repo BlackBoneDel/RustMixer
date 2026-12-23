@@ -153,6 +153,39 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
             }
             Ok(())
         }
+        IpcCommand::SetBusDevice { bus, .. } => {
+            if !bus.eq_ignore_ascii_case("monitor") && !bus.eq_ignore_ascii_case("stream") {
+                return Err(IpcResponse::Error {
+                    message: format!("unknown bus {bus:?}; expected \"Monitor\" or \"Stream\""),
+                });
+            }
+            Ok(())
+        }
+        IpcCommand::DeleteProfile { name } => {
+            if crate::validators::valid_profile_name(name) {
+                Ok(())
+            } else {
+                Err(IpcResponse::Error {
+                    message: "invalid profile name".to_owned(),
+                })
+            }
+        }
+        IpcCommand::ExportProfile { path } => {
+            if path.trim().is_empty() {
+                return Err(IpcResponse::Error {
+                    message: "path must not be empty".to_owned(),
+                });
+            }
+            Ok(())
+        }
+        IpcCommand::SetChannelVisible { session_guid, .. } => {
+            if session_guid.is_empty() {
+                return Err(IpcResponse::Error {
+                    message: "session_guid must not be empty".to_owned(),
+                });
+            }
+            Ok(())
+        }
         IpcCommand::MuteSession { session_guid, .. } => {
             if session_guid.is_empty() {
                 return Err(IpcResponse::Error {
@@ -939,5 +972,111 @@ mod tests {
             decode_command(&oversized),
             Err(crate::IpcError::MessageTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn set_bus_device_accepts_monitor_and_stream_in_any_case() {
+        for bus in ["Monitor", "monitor", "MONITOR", "Stream", "stream", "StReAm"] {
+            for device_id in ["{0.0.0.00000000}.{speakers}", ""] {
+                let command = IpcCommand::SetBusDevice {
+                    bus: bus.to_owned(),
+                    device_id: device_id.to_owned(),
+                };
+                assert!(validate_command(&command).is_ok(), "{bus} / {device_id:?}");
+            }
+        }
+        let unknown = IpcCommand::SetBusDevice {
+            bus: "Headphones".to_owned(),
+            device_id: "x".to_owned(),
+        };
+        match validate_command(&unknown) {
+            Err(IpcResponse::Error { message }) => {
+                assert!(message.contains("Headphones"), "{message}");
+            }
+            other => panic!("expected an error, got {other:?}"),
+        }
+        let empty_bus = IpcCommand::SetBusDevice {
+            bus: String::new(),
+            device_id: "x".to_owned(),
+        };
+        assert!(validate_command(&empty_bus).is_err());
+    }
+
+    #[test]
+    fn delete_profile_validates_the_name_like_rm_config() {
+        assert!(validate_command(&IpcCommand::DeleteProfile {
+            name: "Streaming".to_owned(),
+        })
+        .is_ok());
+        for name in ["", "../evil", "a/b", "C:evil", "trailing."] {
+            assert!(
+                matches!(
+                    validate_command(&IpcCommand::DeleteProfile {
+                        name: name.to_owned(),
+                    }),
+                    Err(IpcResponse::Error { .. })
+                ),
+                "{name:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn export_profile_requires_a_non_blank_path() {
+        assert!(validate_command(&IpcCommand::ExportProfile {
+            path: "C:/Users/me/profile.json".to_owned(),
+        })
+        .is_ok());
+        for path in ["", "   ", "	"] {
+            assert!(
+                matches!(
+                    validate_command(&IpcCommand::ExportProfile {
+                        path: path.to_owned(),
+                    }),
+                    Err(IpcResponse::Error { .. })
+                ),
+                "{path:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn set_channel_visible_requires_a_session_guid() {
+        assert!(validate_command(&IpcCommand::SetChannelVisible {
+            session_guid: "spotify.exe|1|{g}".to_owned(),
+            visible: false,
+        })
+        .is_ok());
+        assert!(matches!(
+            validate_command(&IpcCommand::SetChannelVisible {
+                session_guid: String::new(),
+                visible: true,
+            }),
+            Err(IpcResponse::Error { .. })
+        ));
+    }
+
+    #[test]
+    fn device_and_profile_commands_round_trip_through_the_pipe_framing() {
+        for command in [
+            IpcCommand::SetBusDevice {
+                bus: "Monitor".to_owned(),
+                device_id: "{0.0.0.00000000}.{headset}".to_owned(),
+            },
+            IpcCommand::DeleteProfile {
+                name: "Old".to_owned(),
+            },
+            IpcCommand::ExportProfile {
+                path: "C:/Temp/export.toml".to_owned(),
+            },
+            IpcCommand::SetChannelVisible {
+                session_guid: "g".to_owned(),
+                visible: false,
+            },
+        ] {
+            let line = encode_command(&command).expect("encode");
+            assert!(line.ends_with('\n'));
+            assert_eq!(decode_command(&line).expect("decode"), command);
+        }
     }
 }

@@ -162,6 +162,107 @@ pub fn load_or_default(paths: &RustMixerPaths, name: &str) -> Result<AppProfile,
     }
 }
 
+/// File name suffix given to a profile that could not be loaded.
+///
+/// `Streaming.toml` is moved to `Streaming.toml.corrupt-<timestamp>` so the
+/// broken text is preserved for inspection instead of being overwritten by the
+/// next save.
+pub const CORRUPT_PROFILE_SUFFIX: &str = ".corrupt-";
+
+/// Outcome of [`load_or_recover`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileLoad {
+    /// The profile to run with: the one on disk, a fresh default, or a default
+    /// substituted for a broken file.
+    pub profile: AppProfile,
+    /// `Some(reason)` when the profile on disk could not be used and a default
+    /// was substituted; `None` for a clean load (including a missing file).
+    pub recovered_from: Option<String>,
+    /// Where the broken profile file was moved, when it could be preserved.
+    pub preserved_at: Option<PathBuf>,
+}
+
+/// Loads the named profile, recovering from a broken file instead of failing.
+///
+/// This is the startup entry point (§4.5, §9.2): a profile that cannot be read
+/// or parsed must never stop the application from opening.
+///
+/// * No file yet → a fresh default named `name`, `recovered_from: None`.
+/// * Valid file → the stored profile, `recovered_from: None`.
+/// * Broken file (parse error, unsupported `format_version`, I/O error) → the
+///   file is copied to `<name>.toml.corrupt-<YYYYMMDD-HHMMSS>` when possible
+///   (the original is left in place only when the rename fails), a default
+///   profile is returned, and `recovered_from` carries the reason.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::InvalidProfileName`] when `name` is invalid: that is
+/// a programming error, not a broken profile, and has no safe default.
+pub fn load_or_recover(
+    paths: &RustMixerPaths,
+    name: &str,
+    now: std::time::SystemTime,
+) -> Result<ProfileLoad, ConfigError> {
+    let path = profile_path(paths, name)?;
+    match load_profile(&path) {
+        Ok(profile) => Ok(ProfileLoad {
+            profile,
+            recovered_from: None,
+            preserved_at: None,
+        }),
+        Err(ConfigError::ProfileNotFound { .. }) => Ok(ProfileLoad {
+            profile: AppProfile {
+                name: name.to_owned(),
+                ..AppProfile::default()
+            },
+            recovered_from: None,
+            preserved_at: None,
+        }),
+        Err(error) => {
+            let reason = error.to_string();
+            tracing::error!(
+            %error,
+            path = %path.display(),
+            "profile could not be loaded; using defaults"
+        );
+            let preserved_at = preserve_corrupt_profile(&path, now);
+            Ok(ProfileLoad {
+                profile: AppProfile {
+                    name: name.to_owned(),
+                    ..AppProfile::default()
+                },
+                recovered_from: Some(reason),
+                preserved_at,
+            })
+        }
+    }
+}
+
+/// Moves a broken profile file aside so the next save does not overwrite it.
+///
+/// Returns the new path, or `None` when the file does not exist or cannot be
+/// renamed (the caller still starts with defaults; the error is logged).
+#[must_use]
+pub fn preserve_corrupt_profile(path: &Path, now: std::time::SystemTime) -> Option<PathBuf> {
+    if !path.exists() {
+        return None;
+    }
+    let file_name = path.file_name()?.to_string_lossy().into_owned();
+    let stamp = crate::backup::format_timestamp(now);
+    let target = path.with_file_name(format!("{file_name}{CORRUPT_PROFILE_SUFFIX}{stamp}"));
+    match fs::rename(path, &target) {
+        Ok(()) => Some(target),
+        Err(source) => {
+            tracing::warn!(
+                error = %source,
+                path = %path.display(),
+                "could not set the broken profile file aside"
+            );
+            None
+        }
+    }
+}
+
 /// Saves `profile` under its own name with an atomic write.
 ///
 /// Creates the `profiles` directory when needed. The TOML text is written to
@@ -226,6 +327,72 @@ pub fn save_profile_as(
     }
 
     Ok(path)
+}
+
+/// Exports `profile` as TOML into `target`, which may be any path.
+///
+/// The canonical document (§0.1) names `serde_json` for "profile export": a
+/// target ending in `.json` (case-insensitive) receives a pretty-printed JSON
+/// document, every other target receives the same pretty TOML that
+/// [`save_profile`] writes. Unlike [`save_profile_as`] the target is not
+/// validated as a profile name — the user picks where the copy goes.
+///
+/// The write is atomic (temporary file in the same directory, then rename) and
+/// creates the parent directory when needed.
+///
+/// # Errors
+///
+/// - [`ConfigError::DirectoryCreate`] when the target directory cannot be
+///   created.
+/// - [`ConfigError::WriteError`] when the profile cannot be serialized or the
+///   file cannot be written.
+pub fn export_profile(profile: &AppProfile, target: &Path) -> Result<(), ConfigError> {
+    let is_json = target
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    let text = if is_json {
+        serde_json::to_string_pretty(profile).map_err(|source| ConfigError::WriteError {
+            path: target.display().to_string(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, source.to_string()),
+        })?
+    } else {
+        serialize_profile(profile)?
+    };
+
+    let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(directory) = directory {
+        fs::create_dir_all(directory).map_err(|source| ConfigError::DirectoryCreate {
+            path: directory.display().to_string(),
+            source,
+        })?;
+    }
+
+    let mut tmp_name = target
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    tmp_name.push(".export.tmp");
+    let tmp_path = target.with_file_name(tmp_name);
+    let write_err = |source: std::io::Error| ConfigError::WriteError {
+        path: target.display().to_string(),
+        source,
+    };
+    let written = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(source) = written {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(write_err(source));
+    }
+    if let Err(source) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(write_err(source));
+    }
+    Ok(())
 }
 
 /// Deletes the named profile file.
@@ -307,7 +474,7 @@ mod tests {
     use super::{
         delete_profile, list_profiles, load_or_default, load_profile, parse_profile, profile_path,
         save_profile, save_profile_as, serialize_profile, validate_profile_name,
-        CURRENT_FORMAT_VERSION,
+        load_or_recover, CURRENT_FORMAT_VERSION,
     };
     use crate::error::ConfigError;
     use crate::types::{
@@ -447,9 +614,12 @@ mod tests {
 
     #[test]
     fn minimal_toml_uses_serde_defaults_only_where_present() {
-        // `AppProfile` has no serde defaults: every field is required. A missing
-        // field must be reported as a parse error, never silently defaulted.
-        // (Only this test needs to unwrap; it is isolated from the others.)
+        // Almost every field of `AppProfile` is required. A missing field must
+        // be reported as a parse error, never silently defaulted. The only
+        // fields with a serde default are the ones added after v0.2.0
+        // (`monitor_device_id`, `stream_device_id`, `ChannelProfile::visible`),
+        // which must keep older profiles loadable; see
+        // `profiles_written_before_the_output_devices_existed_still_load`.
         let result = parse_profile(&PathBuf::from("broken.toml"), "name = \"Default\"\n");
         assert!(matches!(result, Err(ConfigError::ParseError { .. })));
     }
@@ -698,6 +868,312 @@ mod tests {
             save_profile(&paths, &profile),
             Err(ConfigError::InvalidProfileName { .. })
         ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_or_recover_reports_a_clean_load() {
+        let root = temp_root("recover-clean");
+        let paths = RustMixerPaths::under(&root);
+        let saved = sample_profile();
+        save_profile(&paths, &saved).expect("save");
+
+        let loaded =
+            load_or_recover(&paths, "Streaming", std::time::SystemTime::now()).expect("load");
+        assert!(loaded.recovered_from.is_none());
+        assert!(loaded.preserved_at.is_none());
+        assert!((loaded.profile.master_monitor_vol - saved.master_monitor_vol).abs() < 1e-6);
+
+        let missing =
+            load_or_recover(&paths, "Nope", std::time::SystemTime::now()).expect("missing");
+        assert!(missing.recovered_from.is_none());
+        assert_eq!(missing.profile.name, "Nope");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_or_recover_substitutes_defaults_and_preserves_a_broken_profile() {
+        let root = temp_root("recover-broken");
+        let paths = RustMixerPaths::under(&root);
+        fs::create_dir_all(&paths.profiles).expect("mkdir");
+        let broken = paths.profiles.join("Streaming.toml");
+        fs::write(&broken, "this is not toml ====").expect("write broken");
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+
+        let loaded = load_or_recover(&paths, "Streaming", now).expect("recover");
+        let reason = loaded.recovered_from.expect("recovery reason");
+        assert!(reason.contains("parse error"), "{reason}");
+        // Defaults, under the requested name.
+        assert_eq!(loaded.profile.name, "Streaming");
+        assert_eq!(loaded.profile.master_monitor_vol, 1.0);
+        assert!(loaded.profile.channels.is_empty());
+        // The broken file was set aside, not deleted, and no longer blocks
+        // the next save.
+        let preserved = loaded.preserved_at.expect("preserved path");
+        assert!(preserved.exists());
+        let preserved_name = preserved.file_name().and_then(|n| n.to_str()).expect("name");
+        assert!(preserved_name.starts_with("Streaming.toml.corrupt-"), "{preserved_name}");
+        assert!(!broken.exists());
+        save_profile(&paths, &loaded.profile).expect("save default");
+        let again = load_or_recover(&paths, "Streaming", now).expect("reload");
+        assert!(again.recovered_from.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_or_recover_handles_an_unsupported_format_version() {
+        let root = temp_root("recover-version");
+        let paths = RustMixerPaths::under(&root);
+        fs::create_dir_all(&paths.profiles).expect("mkdir");
+        let future = AppProfile {
+            name: "Future".to_owned(),
+            format_version: CURRENT_FORMAT_VERSION + 5,
+            master_monitor_vol: 0.1,
+            ..AppProfile::default()
+        };
+        fs::write(
+            paths.profiles.join("Future.toml"),
+            serialize_profile_raw(&future),
+        )
+        .expect("write future profile");
+
+        let loaded =
+            load_or_recover(&paths, "Future", std::time::SystemTime::now()).expect("recover");
+        let reason = loaded.recovered_from.expect("reason");
+        assert!(reason.contains("not supported"), "{reason}");
+        assert_eq!(loaded.profile.master_monitor_vol, 1.0);
+        assert!(loaded.preserved_at.expect("preserved").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_or_recover_still_rejects_an_invalid_name() {
+        let root = temp_root("recover-name");
+        let paths = RustMixerPaths::under(&root);
+        let result = load_or_recover(&paths, "../evil", std::time::SystemTime::now());
+        assert!(matches!(result, Err(ConfigError::InvalidProfileName { .. })));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preserve_corrupt_profile_is_none_for_a_missing_file() {
+        let root = temp_root("preserve-missing");
+        let missing = root.join("Ghost.toml");
+        assert!(super::preserve_corrupt_profile(&missing, std::time::SystemTime::now()).is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Serializes a profile without the version guard (test helper for
+    /// writing a file from a newer build).
+    fn serialize_profile_raw(profile: &AppProfile) -> String {
+        toml::to_string_pretty(profile).expect("raw serialize")
+    }
+
+    #[test]
+    fn export_profile_writes_toml_or_json_by_extension() {
+        let root = temp_root("export");
+        let profile = sample_profile();
+
+        let toml_target = root.join("out").join("Copy.toml");
+        super::export_profile(&profile, &toml_target).expect("export toml");
+        let text = fs::read_to_string(&toml_target).expect("read toml");
+        assert!(text.contains("name = \"Streaming\""), "{text}");
+        let parsed = parse_profile(&toml_target, &text).expect("round trip");
+        assert_eq!(parsed.master_monitor_vol, profile.master_monitor_vol);
+        assert!(!toml_target.with_file_name("Copy.toml.export.tmp").exists());
+
+        let json_target = root.join("out").join("Copy.JSON");
+        super::export_profile(&profile, &json_target).expect("export json");
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&json_target).expect("read json"))
+            .expect("json");
+        assert_eq!(value["name"], "Streaming");
+        assert_eq!(value["channels"]["spotify.exe|1234|{guid}"]["muted"], true);
+        // The parent directory was created for both exports.
+        assert!(root.join("out").is_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn export_profile_reports_a_target_that_cannot_be_written() {
+        let root = temp_root("export-bad");
+        let blocker = root.join("blocker");
+        fs::write(&blocker, "a file, not a directory").expect("write blocker");
+        let result = super::export_profile(&sample_profile(), &blocker.join("Copy.toml"));
+        assert!(matches!(result, Err(ConfigError::DirectoryCreate { .. })));
+        let _ = fs::remove_dir_all(&root);
+    }
+    /// Rewrites `profile` as the TOML text a given older build would have saved.
+    ///
+    /// The keys named in `app_keys` are removed from the profile table and the
+    /// keys in `channel_keys` from every channel table.
+    fn toml_without_keys(profile: &AppProfile, app_keys: &[&str], channel_keys: &[&str]) -> String {
+        let mut value: toml::Value = toml::Value::try_from(profile).expect("to value");
+        let table = value.as_table_mut().expect("table");
+        for key in app_keys {
+            table.remove(*key);
+        }
+        if let Some(channels) = table.get_mut("channels").and_then(toml::Value::as_table_mut) {
+            for (_, channel) in channels.iter_mut() {
+                if let Some(channel) = channel.as_table_mut() {
+                    for key in channel_keys {
+                        channel.remove(*key);
+                    }
+                }
+            }
+        }
+        toml::to_string_pretty(&value).expect("text")
+    }
+
+    /// A profile with two channels, one of them hidden from the strip row.
+    fn profile_with_channels() -> AppProfile {
+        let mut profile = AppProfile::default();
+        profile.name = "Old".to_owned();
+        let shown = ChannelProfile::for_session(SessionGuid("shown|1".to_owned()));
+        let mut hidden = ChannelProfile::for_session(SessionGuid("hidden|2".to_owned()));
+        hidden.visible = false;
+        profile.channels.insert("shown|1".to_owned(), shown);
+        profile.channels.insert("hidden|2".to_owned(), hidden);
+        profile
+    }
+
+    #[test]
+    fn a_default_profile_pins_no_output_device() {
+        // §3.3: an absent device means "system default" / the "RustMixer
+        // Stream" virtual device. A profile that already pins an endpoint on
+        // first run would make the default install device-dependent.
+        let profile = AppProfile::default();
+        assert_eq!(profile.monitor_device_id, None);
+        assert_eq!(profile.stream_device_id, None);
+        assert!(profile.channels.is_empty());
+        assert!(!profile.channels.values().any(|channel| channel.visible));
+    }
+
+    #[test]
+    fn profiles_written_before_the_output_devices_existed_still_load() {
+        // v0.2.0 had no `monitor_device_id`, `stream_device_id` or
+        // `ChannelProfile::visible`. Such a file must load, not be treated as
+        // broken: the recovery path would set the user's profile aside.
+        let profile = profile_with_channels();
+        let text = toml_without_keys(
+            &profile,
+            &["monitor_device_id", "stream_device_id"],
+            &["visible"],
+        );
+        assert!(!text.contains("monitor_device_id"));
+        assert!(!text.contains("visible"));
+
+        let path = PathBuf::from("Old.toml");
+        let parsed = parse_profile(&path, &text).expect("old profile parses");
+        assert_eq!(parsed.monitor_device_id, None);
+        assert_eq!(parsed.stream_device_id, None);
+        // Channels of the older build were all visible.
+        assert!(parsed.channels.values().all(|channel| channel.visible));
+        assert_eq!(parsed.channels.len(), 2);
+        assert!((parsed.master_monitor_vol - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_old_profile_loads_through_load_profile_without_recovery() {
+        let root = temp_root("old-profile-load");
+        let paths = RustMixerPaths::under(&root);
+        fs::create_dir_all(&paths.profiles).expect("mkdir");
+        let text = toml_without_keys(
+            &profile_with_channels(),
+            &["monitor_device_id", "stream_device_id"],
+            &["visible"],
+        );
+        fs::write(paths.profiles.join("Old.toml"), &text).expect("write old profile");
+
+        let loaded = load_or_recover(&paths, "Old", std::time::SystemTime::now()).expect("load");
+        assert!(loaded.recovered_from.is_none(), "{:?}", loaded.recovered_from);
+        assert!(loaded.preserved_at.is_none());
+        assert_eq!(loaded.profile.channels.len(), 2);
+        assert!(loaded.profile.channels.values().all(|channel| channel.visible));
+        // Saving it again writes the current schema (channels carry `visible`;
+        // the `None` device ids are left out of the TOML) and round-trips.
+        save_profile(&paths, &loaded.profile).expect("save");
+        let rewritten = fs::read_to_string(paths.profiles.join("Old.toml")).expect("read");
+        assert_eq!(rewritten.matches("visible = true").count(), 2);
+        assert!(!rewritten.contains("monitor_device_id"));
+        let reloaded = load_profile(&paths.profiles.join("Old.toml")).expect("reload");
+        assert_eq!(reloaded, loaded.profile);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hidden_channels_and_output_devices_round_trip_through_toml_and_json() {
+        let mut profile = profile_with_channels();
+        profile.monitor_device_id = Some("{0.0.0.00000000}.{speakers}".to_owned());
+        profile.stream_device_id = Some("RustMixer Stream".to_owned());
+
+        let text = serialize_profile(&profile).expect("serialize");
+        assert!(text.contains("visible = false"));
+        let parsed = parse_profile(&PathBuf::from("Old.toml"), &text).expect("parse");
+        assert_eq!(parsed, profile);
+
+        let json = serde_json::to_string(&profile).expect("json");
+        let from_json: AppProfile = serde_json::from_str(&json).expect("parse json");
+        assert_eq!(from_json, profile);
+    }
+
+    #[test]
+    fn a_profile_that_explicitly_hides_a_channel_stays_hidden() {
+        // The serde default is `true`, so an explicit `false` must survive.
+        let text = serialize_profile(&profile_with_channels()).expect("serialize");
+        let parsed = parse_profile(&PathBuf::from("Old.toml"), &text).expect("parse");
+        let hidden = parsed.channels.get("hidden|2").expect("hidden channel");
+        let shown = parsed.channels.get("shown|1").expect("shown channel");
+        assert!(!hidden.visible);
+        assert!(shown.visible);
+    }
+
+    #[test]
+    fn export_profile_preserves_hidden_channels_and_devices_in_both_formats() {
+        let root = temp_root("export-devices");
+        let mut profile = profile_with_channels();
+        profile.monitor_device_id = Some("headset".to_owned());
+        profile.stream_device_id = None;
+
+        let toml_target = root.join("copy.toml");
+        super::export_profile(&profile, &toml_target).expect("export toml");
+        let text = fs::read_to_string(&toml_target).expect("read toml");
+        assert_eq!(parse_profile(&toml_target, &text).expect("parse"), profile);
+
+        // Any extension other than `.json` (also none) is written as TOML.
+        let bare_target = root.join("PROFILE-COPY");
+        super::export_profile(&profile, &bare_target).expect("export bare");
+        let bare = fs::read_to_string(&bare_target).expect("read bare");
+        assert_eq!(parse_profile(&bare_target, &bare).expect("parse bare"), profile);
+
+        let json_target = root.join("copy.json");
+        super::export_profile(&profile, &json_target).expect("export json");
+        let parsed: AppProfile =
+            serde_json::from_str(&fs::read_to_string(&json_target).expect("read json"))
+            .expect("json");
+        assert_eq!(parsed, profile);
+        assert_eq!(parsed.monitor_device_id.as_deref(), Some("headset"));
+        assert!(parsed.channels.get("hidden|2").is_some_and(|c| !c.visible));
+        // No temporary file is left next to any of the exports.
+        let leftovers: Vec<_> = fs::read_dir(&root)
+            .expect("list")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn export_profile_rejects_a_profile_from_a_newer_build() {
+        let root = temp_root("export-future");
+        let mut profile = AppProfile::default();
+        profile.format_version = CURRENT_FORMAT_VERSION + 1;
+        let target = root.join("future.toml");
+        let result = super::export_profile(&profile, &target);
+        assert!(matches!(result, Err(ConfigError::UnsupportedVersion { .. })));
+        assert!(!target.exists());
+        assert!(!target.with_file_name("future.toml.export.tmp").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

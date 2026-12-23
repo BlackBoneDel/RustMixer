@@ -108,8 +108,11 @@ struct BusRecorder {
     buffer: Vec<f32>,
     /// Queue to the writer thread.
     sender: Option<crossbeam_channel::Sender<Chunk>>,
-    /// Join handle of the writer thread.
-    handle: Option<std::thread::JoinHandle<()>>,
+    /// Join handle of the writer thread, taken once by [`BusRecorder::finish`].
+    /// Behind a mutex so the recorder is `Sync` inside the mixer (§3.1: the
+    /// engine shares the mix between render-client restarts); the render
+    /// thread never takes it while recording.
+    handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Chunks dropped because the queue was full.
     dropped: Arc<DropCounter>,
     /// Samples dropped since the last chunk boundary (tail of a partial push).
@@ -150,7 +153,7 @@ impl BusRecorder {
         Ok(Self {
             buffer: Vec::with_capacity(CHUNK_SAMPLES),
             sender: Some(sender),
-            handle: Some(handle),
+            handle: std::sync::Mutex::new(Some(handle)),
             dropped: Arc::new(DropCounter::default()),
             carry: Vec::new(),
         })
@@ -209,7 +212,8 @@ impl BusRecorder {
             self.send_chunk(Vec::new(), true);
         }
         self.sender = None;
-        if let Some(handle) = self.handle.take() {
+        let handle = self.handle.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(handle) = handle {
             let _ = handle.join();
         }
     }

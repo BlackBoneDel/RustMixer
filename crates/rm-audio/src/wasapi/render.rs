@@ -8,6 +8,9 @@
 //! `unsafe` is authorised here for the `IAudioRenderClient` raw buffer (§6.3,
 //! §11.9). Every block carries a `// SAFETY:` comment.
 //!
+//! On non-Windows hosts [`RenderClient`] is a compile-only stand-in whose
+//! constructors fail with [`crate::error::AudioError::FormatNotSupported`].
+//!
 //! Fault policy (§9.2): a permanently failing `IAudioRenderClient` is retried
 //! three times, one second apart; if it still fails the engine reports the
 //! error to the UI and keeps delivering silence — it never crashes.
@@ -27,6 +30,13 @@ pub const RENDER_BUFFER_FRAMES: u32 = crate::types::BUFFER_FRAMES;
 pub fn render_buffer_frames_usize() -> usize {
     usize::try_from(RENDER_BUFFER_FRAMES).unwrap_or(0)
 }
+
+/// Function that fills one block of interleaved stereo `f32` samples
+/// (`(out, frames)`).
+///
+/// Used where the producer of the block is not a [`RenderSource`] value — the
+/// Stream Bus loop, which polls its drift switch between two blocks.
+pub type BlockFiller<'a> = dyn FnMut(&mut [f32], usize) + 'a;
 
 /// Trait for the object that fills one interleaved stereo block of `f32`
 /// samples on the audio thread.
@@ -345,6 +355,20 @@ mod windows_impl {
             source: &mut dyn RenderSource,
             frames: u32,
         ) -> Result<u32, AudioError> {
+            self.render_once_with(&mut |out, count| source.render_block(out, count), frames)
+        }
+
+        /// Like [`RenderClient::render_once`], but the block producer is any
+        /// function that fills `out` (see [`super::BlockFiller`]).
+        ///
+        /// # Errors
+        ///
+        /// Same as [`RenderClient::render_once`].
+        pub fn render_once_with(
+            &self,
+            fill: &mut super::super::BlockFiller<'_>,
+            frames: u32,
+        ) -> Result<u32, AudioError> {
             if frames == 0 {
                 return Ok(0);
             }
@@ -365,7 +389,7 @@ mod windows_impl {
             // count for stereo f32 frames. The slice does not outlive the
             // borrow; `ReleaseBuffer` is called before returning on both paths.
             let buffer = unsafe { std::slice::from_raw_parts_mut(raw.cast::<f32>(), sample_count) };
-            source.render_block(buffer, usize::try_from(frames).unwrap_or(0));
+            fill(buffer, usize::try_from(frames).unwrap_or(0));
 
             // SAFETY: `self.render` is live and `frames` is the same count
             // passed to `GetBuffer`. `AUDCLNT_BUFFERFLAGS` is 0 for a full
@@ -399,6 +423,49 @@ mod windows_impl {
             source: &mut dyn RenderSource,
             should_stop: impl Fn() -> bool,
         ) -> Result<(), AudioError> {
+            self.run_shared(std::sync::Mutex::new(source), should_stop)
+        }
+
+        /// Runs the render loop with the source behind a [`std::sync::Mutex`].
+        ///
+        /// Identical to [`RenderClient::run`], except that the caller keeps
+        /// shared ownership of the source, so the same mix can be fed to a new
+        /// render client after a device change (§3.1). The lock is taken once
+        /// per 10 ms block and never contended (one render thread owns it).
+        ///
+        /// # Errors
+        ///
+        /// Same as [`RenderClient::run`].
+        pub fn run_shared(
+            &self,
+            source: std::sync::Mutex<&mut dyn RenderSource>,
+            should_stop: impl Fn() -> bool,
+        ) -> Result<(), AudioError> {
+            let mut source = source;
+            let fill = |out: &mut [f32], frames: usize| match source.get_mut() {
+                Ok(guard) => guard.render_block(out, frames),
+                // A poisoned lock means a panic inside the mix; the render
+                // loop keeps delivering silence instead of unwinding (§4.6).
+                Err(poisoned) => poisoned.into_inner().render_block(out, frames),
+            };
+            self.run_with(&fill, should_stop)
+        }
+
+        /// Runs the render loop until `should_stop` returns `true`, filling
+        /// every endpoint buffer through `fill`.
+        ///
+        /// Identical to [`RenderClient::run`], except that the caller supplies
+        /// the block producer instead of a [`RenderSource`]. The Stream Bus
+        /// thread uses it so it can apply a drift switch between two blocks.
+        ///
+        /// # Errors
+        ///
+        /// Same as [`RenderClient::run`].
+        pub fn run_with(
+            &self,
+            fill: &super::super::BlockFiller<'_>,
+            should_stop: impl Fn() -> bool,
+        ) -> Result<(), AudioError> {
             self.start()?;
             let mut consecutive_failures: u32 = 0;
             while !should_stop() {
@@ -423,7 +490,8 @@ mod windows_impl {
                 if frames == 0 {
                     continue;
                 }
-                match self.render_once(source, frames) {
+                let rendered = self.render_once_with(&mut fill, frames);
+                match rendered {
                     Ok(_) => consecutive_failures = 0,
                     Err(error) => {
                         consecutive_failures = consecutive_failures.saturating_add(1);
@@ -441,6 +509,16 @@ mod windows_impl {
         }
     }
 
+    impl super::super::output::OutputEndpoint for RenderClient {
+        fn render(
+            &mut self,
+            source: &mut dyn RenderSource,
+            should_stop: &dyn Fn() -> bool,
+        ) -> Result<(), AudioError> {
+            self.run(source, should_stop)
+        }
+    }
+
     impl Drop for RenderClient {
         fn drop(&mut self) {
             // Stop is best-effort; a device that disappeared may reject it.
@@ -455,6 +533,8 @@ mod windows_impl {
 
 #[cfg(windows)]
 pub use windows_impl::RenderClient;
+#[cfg(not(windows))]
+pub use non_windows::RenderClient;
 
 /// The exact 48 kHz stereo f32 format requested from WASAPI, exposed on all
 /// hosts for documentation and tests.
@@ -546,11 +626,50 @@ mod non_windows {
         pub fn run(&self, _source: &mut dyn RenderSource, _should_stop: impl Fn() -> bool) -> Result<(), AudioError> {
             Ok(())
         }
+
+        /// Stops immediately (compile-only host).
+        ///
+        /// # Errors
+        ///
+        /// Never fails.
+        pub fn run_shared(
+            &self,
+            _source: std::sync::Mutex<&mut dyn RenderSource>,
+            _should_stop: impl Fn() -> bool,
+        ) -> Result<(), AudioError> {
+            Ok(())
+        }
+
+        /// Stops immediately (compile-only host).
+        ///
+        /// # Errors
+        ///
+        /// Never fails.
+        pub fn run_with(
+            &self,
+            _fill: &super::BlockFiller<'_>,
+            _should_stop: impl Fn() -> bool,
+        ) -> Result<(), AudioError> {
+            Ok(())
+        }
+    }
+
+    impl crate::wasapi::output::OutputEndpoint for RenderClient {
+        /// Stops immediately (compile-only host).
+        ///
+        /// # Errors
+        ///
+        /// Never fails.
+        fn render(
+            &mut self,
+            _source: &mut dyn RenderSource,
+            _should_stop: &dyn Fn() -> bool,
+        ) -> Result<(), AudioError> {
+            Ok(())
+        }
     }
 }
 
-#[cfg(not(windows))]
-pub use non_windows::RenderClient;
 
 /// `WAVE_FORMAT_EXTENSIBLE` helper: returns the 16-byte channel mask suffix
 /// used for a stereo pair (front left + front right).
@@ -570,7 +689,7 @@ pub fn stereo_channel_mask() -> u32 {
 )]
 mod tests {
     use super::{
-        internal_format_description, render_buffer_frames_usize, stereo_channel_mask,
+        internal_format_description, render_buffer_frames_usize, stereo_channel_mask, RenderClient,
         MAX_RENDER_RETRIES, RENDER_BUFFER_FRAMES, RENDER_RETRY_DELAY_MS,
     };
 
@@ -597,5 +716,68 @@ mod tests {
         assert!(text.contains("48000"));
         assert!(text.contains("stereo"));
         assert!(text.contains("float"));
+    }
+
+    #[test]
+    fn the_render_client_stub_reports_that_wasapi_is_windows_only() {
+        // On Linux/macOS CI the stub exists so the crate type-checks; every
+        // constructor reports the platform limitation instead of panicking.
+        let default = RenderClient::open_default();
+        let named = RenderClient::open_device_by_id("device");
+        #[cfg(not(windows))]
+        {
+            assert!(matches!(
+                default,
+                Err(crate::error::AudioError::FormatNotSupported(_))
+            ));
+            assert!(matches!(
+                named,
+                Err(crate::error::AudioError::FormatNotSupported(_))
+            ));
+            // The stand-in loop entry points return immediately without
+            // touching any device.
+            let mut client = RenderClient;
+            let mut out = [0.0_f32; 4];
+            let mut filled = 0_usize;
+            let fill = |out: &mut [f32], frames: usize| {
+                out.fill(0.5);
+                filled += frames;
+            };
+            assert!(client.run_with(&fill, || true).is_ok());
+            assert_eq!(filled, 0);
+            assert!(client.start().is_ok());
+            assert!(client.stop().is_ok());
+            assert_eq!(client.buffer_frames(), RENDER_BUFFER_FRAMES);
+            assert!(!client.wait_for_period(1));
+        }
+        #[cfg(windows)]
+        {
+            // On Windows the constructors talk to the real WASAPI stack; a CI
+            // runner may or may not have a render endpoint, so only check that
+            // neither call panics.
+            let _ = default;
+            let _ = named;
+        }
+    }
+
+    #[test]
+    fn run_with_accepts_a_block_filler_that_is_not_a_render_source() {
+        // `run_with` exists so the Stream Bus loop can poll its drift switch
+        // between blocks; the closure shape is part of the public surface.
+        let mut client = RenderClient;
+        let mut blocks = 0_usize;
+        let fill = |_out: &mut [f32], frames: usize| {
+            blocks += frames;
+        };
+        let result = client.run_with(&fill, || true);
+        #[cfg(not(windows))]
+        {
+            assert!(result.is_ok());
+            assert_eq!(blocks, 0);
+        }
+        #[cfg(windows)]
+        {
+            let _ = result;
+        }
     }
 }

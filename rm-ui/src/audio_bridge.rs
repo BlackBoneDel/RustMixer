@@ -48,6 +48,7 @@ pub fn pending_channel_from_event(event: &SessionEvent) -> Option<(SessionId, Ch
                 exclusive: false,
                 plugin_id: String::new(),
                 plugin_bypassed: false,
+                visible: true,
             },
         )),
         _ => None,
@@ -69,6 +70,12 @@ pub fn mirror_mute(state: &ChannelState, muted: bool) {
     state
         .muted
         .store(u32::from(muted), Ordering::Release);
+}
+
+/// Mirrors a UI visibility toggle into the engine's shared channel state
+/// (`1` = visible in the strip row, `0` = hidden; §3.1 `ChannelState::visible`).
+pub fn mirror_visible(state: &ChannelState, visible: bool) {
+    state.visible.store(u32::from(visible), Ordering::Release);
 }
 
 /// Returns the channel's current visible flag (`1` = visible).

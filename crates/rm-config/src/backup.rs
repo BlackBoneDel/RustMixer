@@ -1,18 +1,21 @@
 //! Automatic backup management (§0.8).
 //!
-//! Two directories are managed:
+//! Three directories are managed:
 //!   - `backups\sessions\` — snapshots of the active profile written when
 //!     RustMixer closes cleanly (`BackupConfig::auto_backup_on_close`).
 //!   - `backups\crash\`    — crash dumps written by the crash handler.
+//!   - `logs\`              — one structured `crash.log` file per run (§4.7).
 //!
-//! Both are pruned at startup with the same rule: delete a file when it is
-//! older than `max_age_days` **or** when the directory holds more than
-//! `max_files` files (the oldest are removed first).
+//! The two backup directories are pruned at startup with the same rule: delete
+//! a file when it is older than `max_age_days` **or** when the directory holds
+//! more than `max_files` files (the oldest are removed first). Log rotation
+//! uses its own fixed limit, [`MAX_CRASH_LOG_FILES`].
 
 use crate::error::ConfigError;
 use crate::types::{AppProfile, BackupConfig, RustMixerPaths};
 use std::{
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -302,6 +305,206 @@ pub fn write_crash_dump(
     Ok(path)
 }
 
+/// Builds the `logs/crash.log` entry that records a crash recovery (§0.9).
+///
+/// The line is one JSON object (the log is written as JSON lines, §4.7) so the
+/// entry stays greppable next to the `tracing-subscriber` output:
+/// `{"ts":<unix seconds>,"event":"crash_recovery","reason":"…",`
+/// `"preserved_profile":"…","channels":N}`.
+/// Optional fields are written as `null` and quotes/backslashes inside values
+/// are escaped, so the result is always valid JSON.
+#[must_use]
+pub fn crash_recovery_log_entry(
+    reason: &str,
+    preserved_profile: Option<&Path>,
+    channels: usize,
+    now: SystemTime,
+) -> String {
+    let ts = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let reason = json_escape(reason);
+    let preserved = preserved_profile.map_or_else(
+        || "null".to_owned(),
+        |path| format!("\"{}\"", json_escape(&path.display().to_string())),
+    );
+    format!(
+        "{{\"ts\":{ts},\"event\":\"crash_recovery\",\"reason\":\"{reason}\",\"preserved_profile\":{preserved},\"channels\":{channels}}}"
+    )
+}
+
+/// Escapes `value` for use inside a JSON string literal.
+fn json_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if u32::from(other) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", u32::from(other)));
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Appends the crash-recovery entry of §0.9 to `logs/crash.log` and returns
+/// the path written.
+///
+/// Creates `logs\` when needed. The file is opened in append mode, so the
+/// entry joins the structured log of the current run (§4.7) and never
+/// truncates it.
+///
+/// # Errors
+///
+/// - [`ConfigError::DirectoryCreate`] when `logs\` cannot be created.
+/// - [`ConfigError::WriteError`] when the log file cannot be opened or written.
+pub fn append_crash_recovery_log(
+    paths: &RustMixerPaths,
+    entry: &str,
+) -> Result<PathBuf, ConfigError> {
+    fs::create_dir_all(&paths.logs).map_err(|source| ConfigError::DirectoryCreate {
+        path: paths.logs.display().to_string(),
+        source,
+    })?;
+    let path = paths.logs.join(CRASH_LOG_NAME);
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|source| ConfigError::WriteError {
+            path: path.display().to_string(),
+            source,
+        })?;
+    let line = format!("{entry}\n");
+    file.write_all(line.as_bytes())
+        .map_err(|source| ConfigError::WriteError {
+            path: path.display().to_string(),
+            source,
+        })?;
+    Ok(path)
+}
+
+
+// =============================================================================
+// CRASH LOG ROTATION (§4.7)
+// =============================================================================
+
+/// Base name of the structured log file written by every run (§4.7).
+pub const CRASH_LOG_NAME: &str = "crash.log";
+
+/// How many rotated `crash.log` files are kept in `logs\` (§4.7: last 10).
+pub const MAX_CRASH_LOG_FILES: usize = 10;
+
+/// Prefix shared by every rotated log file (`crash-<timestamp>.log`).
+const ROTATED_LOG_PREFIX: &str = "crash-";
+
+/// Returns `true` for a file name that belongs to the rotated log series:
+/// `crash-<timestamp>.log`. The live `crash.log`, the run marker and any other
+/// file are never rotated away.
+#[must_use]
+pub fn is_rotated_crash_log_name(file_name: &str) -> bool {
+    file_name.starts_with(ROTATED_LOG_PREFIX)
+        && file_name.ends_with(".log")
+        && file_name != CRASH_LOG_NAME
+}
+
+/// Chooses the rotated log files to delete so that at most `keep` of them
+/// remain once a new run has started.
+///
+/// `files` holds `(file_name, modified)` pairs in any order. Only names
+/// accepted by [`is_rotated_crash_log_name`] count; the result lists the
+/// oldest ones to delete (never the newest), with ties broken by name so the
+/// choice is deterministic.
+#[must_use]
+pub fn crash_logs_to_prune(mut files: Vec<(String, SystemTime)>, keep: usize) -> Vec<String> {
+    files.retain(|(name, _)| is_rotated_crash_log_name(name));
+    // Newest last: sort by modification time, then by name.
+    files.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let excess = files.len().saturating_sub(keep);
+    files
+        .into_iter()
+        .take(excess)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Rotates `logs\crash.log` for a new run and returns the file to write to.
+///
+/// §4.7: "new file per run; keep the last 10 files". The previous run's
+/// `crash.log` — if it exists and is not empty — is renamed to
+/// `crash-<YYYYMMDD-HHMMSS>.log`, the rotated series is pruned so at most
+/// [`MAX_CRASH_LOG_FILES`] files remain, and the path of the fresh (not yet
+/// created) `crash.log` is returned.
+///
+/// The run marker (`runtime.marker`) and every other file in the directory are
+/// left untouched.
+///
+/// # Errors
+///
+/// - [`ConfigError::DirectoryCreate`] when `logs\` cannot be created.
+/// - [`ConfigError::BackupRead`] when `logs\` exists but cannot be listed.
+pub fn rotate_crash_log(logs_dir: &Path, now: SystemTime) -> Result<PathBuf, ConfigError> {
+    fs::create_dir_all(logs_dir).map_err(|source| ConfigError::DirectoryCreate {
+        path: logs_dir.display().to_string(),
+        source,
+    })?;
+
+    let current = logs_dir.join(CRASH_LOG_NAME);
+    let has_content = fs::metadata(&current).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+    if has_content {
+        let rotated = logs_dir.join(format!("{ROTATED_LOG_PREFIX}{}.log", format_timestamp(now)));
+        if let Err(source) = fs::rename(&current, &rotated) {
+            // Keep appending to the existing file rather than lose this run's
+            // log; the next start tries again.
+            tracing::warn!(
+                error = %source,
+                path = %current.display(),
+                "could not rotate crash.log; appending to it"
+            );
+            return Ok(current);
+        }
+    }
+
+    let entries = match fs::read_dir(logs_dir) {
+        Ok(entries) => entries,
+        Err(source) => {
+            return Err(ConfigError::BackupRead {
+                path: logs_dir.display().to_string(),
+                source,
+            });
+        }
+    };
+    let mut files: Vec<(String, SystemTime)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
+            continue;
+        };
+        if !is_rotated_crash_log_name(name) {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .unwrap_or(UNIX_EPOCH);
+        files.push((name.to_owned(), modified));
+    }
+
+    for name in crash_logs_to_prune(files, MAX_CRASH_LOG_FILES) {
+        if let Err(source) = fs::remove_file(logs_dir.join(&name)) {
+            tracing::warn!(error = %source, file = %name, "could not remove an old crash log");
+        }
+    }
+
+    Ok(current)
+}
+
 #[cfg(test)]
 // Test code relaxes the production lint policy for readability (§6.2 allows
 // local `#[allow]` with a justification); tests use `expect` / `unwrap`
@@ -322,6 +525,7 @@ mod tests {
     use crate::types::{AppProfile, BackupConfig, RustMixerPaths};
     use std::fs;
     use std::path::PathBuf;
+    use crate::error::ConfigError;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     /// A fresh, unique scratch directory under the system temp directory.
@@ -561,6 +765,188 @@ mod tests {
             fs::read_to_string(&path).expect("read dump"),
             "{\"panic\":\"boom\"}"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rotated_log_names_are_recognised_and_everything_else_is_not() {
+        assert!(super::is_rotated_crash_log_name("crash-20261223-101500.log"));
+        assert!(super::is_rotated_crash_log_name("crash-a.log"));
+        assert!(!super::is_rotated_crash_log_name("crash.log"));
+        assert!(!super::is_rotated_crash_log_name("runtime.marker"));
+        assert!(!super::is_rotated_crash_log_name("crash-20261223-101500.json"));
+        assert!(!super::is_rotated_crash_log_name("profile.log"));
+        assert!(!super::is_rotated_crash_log_name("crash-.toml.log.txt"));
+    }
+
+    #[test]
+    fn crash_logs_to_prune_removes_the_oldest_beyond_the_limit_only() {
+        let base = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let files: Vec<(String, SystemTime)> = (0..12)
+            .map(|i| (format!("crash-{i:02}.log"), base + Duration::from_secs(i * 10)))
+            .chain([
+                ("crash.log".to_owned(), base),
+                ("runtime.marker".to_owned(), base),
+                ("notes.txt".to_owned(), base),
+            ])
+            .collect();
+        let mut doomed = super::crash_logs_to_prune(files.clone(), 10);
+        doomed.sort();
+        assert_eq!(doomed, vec!["crash-00.log".to_owned(), "crash-01.log".to_owned()]);
+        // Under the limit nothing is removed; keep = 0 removes every rotated log.
+        assert!(super::crash_logs_to_prune(files.clone(), 12).is_empty());
+        assert_eq!(super::crash_logs_to_prune(files.clone(), 0).len(), 12);
+        // Ties on modification time are broken by name, so the choice is stable.
+        let tied = vec![
+            ("crash-b.log".to_owned(), base),
+            ("crash-a.log".to_owned(), base),
+        ];
+        assert_eq!(super::crash_logs_to_prune(tied, 1), vec!["crash-a.log".to_owned()]);
+    }
+
+    #[test]
+    fn rotate_crash_log_starts_a_fresh_file_and_keeps_the_last_ten() {
+        let root = temp_root("log-rotate");
+        let logs = root.join("logs");
+        let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+
+        // First run: the directory is created and crash.log is the target; no
+        // rotated file appears because there was nothing to rotate.
+        let target = super::rotate_crash_log(&logs, now).expect("first rotation");
+        assert_eq!(target, logs.join("crash.log"));
+        assert!(target.parent().expect("parent").is_dir());
+        assert!(!target.exists());
+
+        // An empty crash.log is not worth a rotated file: only crash.log itself
+        // is left in the directory afterwards.
+        fs::write(&target, "").expect("write empty log");
+        let again = super::rotate_crash_log(&logs, now).expect("rotate empty");
+        assert_eq!(again, target);
+        let names: Vec<PathBuf> = super::list_files_oldest_first(&logs)
+            .expect("list")
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(names, vec![target.clone()]);
+
+        // Twelve runs in a row, each with some output.
+        fs::write(logs.join("runtime.marker"), "pid=1 marker").expect("marker");
+        for i in 0..12_u64 {
+            let run = now + Duration::from_secs(i * 60);
+            let path = super::rotate_crash_log(&logs, run).expect("rotate");
+            fs::write(&path, format!("run {i}\n")).expect("write log");
+        }
+        let names: Vec<String> = super::list_files_oldest_first(&logs)
+            .expect("list")
+            .into_iter()
+            .filter_map(|f| f.path.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_owned))
+            .collect();
+        let rotated: Vec<&String> = names
+            .iter()
+            .filter(|n| super::is_rotated_crash_log_name(n))
+            .collect();
+        // §4.7 "mantener los últimos 10": the literal is asserted on purpose, so
+        // a change to the constant cannot silently redefine the requirement.
+        assert_eq!(super::MAX_CRASH_LOG_FILES, 10);
+        assert_eq!(rotated.len(), 10, "{names:?}");
+        assert_eq!(rotated.len(), super::MAX_CRASH_LOG_FILES, "{names:?}");
+        assert!(names.iter().any(|n| n == "runtime.marker"));
+        assert!(logs.join("crash.log").exists(), "the current run's log survives");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rotate_crash_log_fails_when_the_logs_path_is_a_file() {
+        use crate::error::ConfigError;
+        let root = temp_root("log-rotate-bad");
+        let logs = root.join("logs");
+        fs::write(&logs, "not a directory").expect("write file");
+        let result = super::rotate_crash_log(&logs, SystemTime::now());
+        assert!(matches!(result, Err(ConfigError::DirectoryCreate { .. })));
+        let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn crash_recovery_log_entry_is_one_valid_json_object() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_800_000_123);
+        let preserved = PathBuf::from("C:/x/Default.toml.corrupt-20261112-101112");
+        let line = super::crash_recovery_log_entry("previous run died", Some(&preserved), 3, now);
+        let expected = [
+            "{\"ts\":1800000123,",
+            "\"event\":\"crash_recovery\",",
+            "\"reason\":\"previous run died\",",
+            "\"preserved_profile\":\"C:/x/Default.toml.corrupt-20261112-101112\",",
+            "\"channels\":3}",
+        ]
+        .concat();
+        assert_eq!(line, expected);
+
+        // No profile involved: the field is an explicit JSON null.
+        let plain = super::crash_recovery_log_entry("unclean exit", None, 0, now);
+        assert!(plain.contains("\"preserved_profile\":null"));
+        assert!(plain.contains("\"channels\":0"));
+        assert!(!plain.contains('\n'));
+    }
+
+    #[test]
+    fn crash_recovery_log_entry_escapes_quotes_backslashes_and_controls() {
+        let now = UNIX_EPOCH + Duration::from_secs(1);
+        let preserved = PathBuf::from("dir").join("b\"c.toml");
+        let line = super::crash_recovery_log_entry(
+            "bad \"quote\" and back\\slash\nline\tbreak\u{1}",
+            Some(&preserved),
+            1,
+            now,
+        );
+        let expected_reason = [
+            "\"reason\":\"bad ", "\\\"", "quote", "\\\"", " and back", "\\\\", "slash",
+            "\\n", "line", "\\t", "break", "\\u0001", "\"",
+        ]
+        .concat();
+        assert!(line.contains(&expected_reason), "{line}");
+        // The stored path has its quotes and separators escaped for JSON.
+        let stored = preserved.display().to_string();
+        let expected_preserved = format!(
+            "\"preserved_profile\":\"{}\"",
+            super::json_escape(&stored)
+        );
+        assert!(line.contains(&expected_preserved), "{line}");
+        // The stored value itself still carries the platform separator.
+        assert!(stored.contains(std::path::MAIN_SEPARATOR));
+        // The entry stays a single line: the newline was escaped, not emitted.
+        assert_eq!(line.matches('\n').count(), 0);
+        // Characters from 0x20 upwards are kept verbatim.
+        assert_eq!(super::json_escape("\u{7f}é"), "\u{7f}é");
+    }
+
+    #[test]
+    fn append_crash_recovery_log_creates_the_directory_and_appends_lines() {
+        let root = temp_root("crash-recovery-log");
+        let paths = RustMixerPaths::under(&root);
+        assert!(!paths.logs.exists());
+
+        let first =
+            super::append_crash_recovery_log(&paths, "{\"event\":\"crash_recovery\",\"n\":1}")
+                .expect("append first");
+        assert_eq!(first, paths.logs.join(super::CRASH_LOG_NAME));
+        let second =
+            super::append_crash_recovery_log(&paths, "{\"event\":\"crash_recovery\",\"n\":2}")
+                .expect("append second");
+        assert_eq!(first, second);
+
+        let contents = fs::read_to_string(&first).expect("read log");
+        assert_eq!(contents.lines().count(), 2);
+        assert!(contents.lines().next().is_some_and(|l| l.ends_with("\"n\":1}")));
+        assert!(contents.lines().nth(1).is_some_and(|l| l.ends_with("\"n\":2}")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn append_crash_recovery_log_fails_when_the_logs_path_is_a_file() {
+        let root = temp_root("crash-recovery-log-bad");
+        let paths = RustMixerPaths::under(&root);
+        fs::write(&paths.logs, "not a directory").expect("write file");
+        let result = super::append_crash_recovery_log(&paths, "{}");
+        assert!(matches!(result, Err(ConfigError::DirectoryCreate { .. })));
         let _ = fs::remove_dir_all(&root);
     }
 }

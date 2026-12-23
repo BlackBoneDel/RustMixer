@@ -151,8 +151,11 @@ pub enum PluginError {
 /// A live plugin instance processing one channel's stereo blocks in place.
 ///
 /// `process` runs on the audio thread: implementations must not allocate,
-/// block or take locks.
-pub trait PluginInstance: Send + fmt::Debug {
+/// block or take locks. Instances are `Sync` as well: they live inside the
+/// mixer, which the engine shares between render-client restarts (§3.1); the
+/// instance itself is only ever touched through a `&mut` borrow taken under the
+/// slot's own lock.
+pub trait PluginInstance: Send + Sync + fmt::Debug {
     /// Processes `buffer` (interleaved stereo, `frames * 2` samples) in place.
     fn process(&mut self, buffer: &mut [f32], frames: usize);
 
@@ -504,7 +507,11 @@ pub struct PluginSlot {
     /// Mailbox shared with the UI/IPC side.
     mailbox: Arc<PluginMailbox>,
     /// Currently loaded instance (`None` when the slot is empty).
-    instance: Option<Box<dyn PluginInstance>>,
+    ///
+    /// Guarded by its own lock — never contended: only the render thread takes
+    /// it, once per block — so the mixer stays `Sync` for render-client
+    /// restarts (§3.1) while `PluginInstance` keeps a `&mut self` API.
+    instance: parking_lot::Mutex<Option<Box<dyn PluginInstance>>>,
     /// Set to 1 while the slot is being processed (diagnostics/tests).
     active: AtomicU32,
 }
@@ -512,7 +519,7 @@ pub struct PluginSlot {
 impl fmt::Debug for PluginSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PluginSlot")
-            .field("loaded", &self.instance.as_ref().map(|i| i.descriptor().id.clone()))
+            .field("loaded", &self.instance.lock().as_ref().map(|i| i.descriptor().id.clone()))
             .finish()
     }
 }
@@ -523,7 +530,7 @@ impl PluginSlot {
     pub fn new(mailbox: Arc<PluginMailbox>) -> Self {
         Self {
             mailbox,
-            instance: None,
+            instance: parking_lot::Mutex::new(None),
             active: AtomicU32::new(0),
         }
     }
@@ -531,17 +538,18 @@ impl PluginSlot {
     /// Drains pending commands from the mailbox (non-blocking).
     pub fn drain_commands(&mut self) {
         while let Some(command) = self.mailbox.try_pop() {
+            let mut slot = self.instance.lock();
             match command {
                 PluginCommand::Load(instance) => {
-                    self.instance = Some(instance);
+                    *slot = Some(instance);
                 }
                 PluginCommand::SetBypassed(bypassed) => {
-                    if let Some(instance) = self.instance.as_mut() {
+                    if let Some(instance) = slot.as_mut() {
                         instance.set_bypassed(bypassed);
                     }
                 }
                 PluginCommand::Clear => {
-                    self.instance = None;
+                    *slot = None;
                 }
             }
         }
@@ -550,7 +558,8 @@ impl PluginSlot {
     /// Runs one block through the loaded plugin (if any and not bypassed).
     pub fn process(&mut self, buffer: &mut [f32], frames: usize) {
         self.drain_commands();
-        let active = match self.instance.as_mut() {
+        let mut slot = self.instance.lock();
+        let active = match slot.as_mut() {
             Some(instance) if !instance.is_bypassed() => {
                 instance.process(buffer, frames);
                 true
@@ -562,15 +571,15 @@ impl PluginSlot {
 
     /// Resets the loaded plugin (`reset()` on the instance).
     pub fn reset(&mut self) {
-        if let Some(instance) = self.instance.as_mut() {
+        if let Some(instance) = self.instance.lock().as_mut() {
             instance.reset();
         }
     }
 
     /// Returns the id of the loaded plugin, if any.
     #[must_use]
-    pub fn loaded_id(&self) -> Option<&str> {
-        self.instance.as_ref().map(|i| i.descriptor().id.as_str())
+    pub fn loaded_id(&self) -> Option<String> {
+        self.instance.lock().as_ref().map(|i| i.descriptor().id.clone())
     }
 
     /// Returns `true` when a plugin is loaded and not bypassed.
@@ -1015,7 +1024,7 @@ mod tests {
         let mut slot = PluginSlot::new(handle.mailbox());
         let mut block = vec![0.5_f32; 4];
         slot.process(&mut block, 2);
-        assert_eq!(slot.loaded_id(), Some(NATIVE_GAIN_ID));
+        assert_eq!(slot.loaded_id().as_deref(), Some(NATIVE_GAIN_ID));
         assert!(slot.is_active());
         assert!(block.iter().all(|s| (*s - 0.25).abs() < 1e-6), "{block:?}");
 
@@ -1024,7 +1033,7 @@ mod tests {
         let mut block = vec![0.5_f32; 4];
         slot.process(&mut block, 2);
         assert_eq!(block, vec![0.5; 4]);
-        assert_eq!(slot.loaded_id(), Some(NATIVE_GAIN_ID));
+        assert_eq!(slot.loaded_id().as_deref(), Some(NATIVE_GAIN_ID));
         assert!(!slot.is_active(), "a bypassed plugin is not active");
 
         // Clear unloads it.
@@ -1165,7 +1174,7 @@ mod tests {
         let mut block = vec![0.5_f32; 4];
         slot.process(&mut block, 2);
         // MixedHost instantiates the built-in gain instance for `test:effect`.
-        assert_eq!(slot.loaded_id(), Some(NATIVE_GAIN_ID));
+        assert_eq!(slot.loaded_id().as_deref(), Some(NATIVE_GAIN_ID));
         assert!(block.iter().all(|s| (*s - 0.25).abs() < 1e-6));
 
         // Bypass toggles the selection and posts the command.
@@ -1272,6 +1281,6 @@ mod tests {
         let mut slot = PluginSlot::new(handle.mailbox());
         let mut buffer = vec![0.5_f32; 4];
         slot.process(&mut buffer, 2);
-        assert_eq!(slot.loaded_id(), Some(NATIVE_GAIN_ID));
+        assert_eq!(slot.loaded_id().as_deref(), Some(NATIVE_GAIN_ID));
     }
 }

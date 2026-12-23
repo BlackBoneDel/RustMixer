@@ -6,12 +6,19 @@
 [app]
 name = "RustMixer"
 status-ready = "ready"
+# Status line shown after the previous run ended in a crash (§0.9).
+crash-recovered = "recovered from crash"
+# Label of the log path appended to the status line ("recovered from crash (log: …)").
+log = "log"
 
 [bus]
 monitor = "Monitor Bus"
 stream = "Stream Bus"
 monitor-placeholder = "(system default)"
 stream-placeholder = "(not configured)"
+# Status line after an output device was changed in Settings (§3.3).
+monitor-changed = "monitor device changed"
+stream-changed = "stream device changed"
 # Shown instead of the device name when process loopback is unavailable
 # (Windows build < 20348).
 stream-unavailable = "Stream: unavailable on this Windows build"
@@ -22,6 +29,8 @@ mute = "M"
 pending = "pending"
 loop-warning = "! LOOP"
 unknown = "Unknown"
+# Non-intrusive notice for a newly detected app (spec §0.6, "Option C").
+new-session = "New app: {name} — not configured yet"
 
 [settings]
 title = "Settings"
@@ -51,3 +60,12 @@ status-error = "Invalid value"
 diag-enabled = "diagnostic WAV recording enabled (needs the 'diagnostics' feature)"
 diag-disabled = "diagnostic WAV recording disabled"
 profile-saved = "profile saved"
+hidden-channels = "Hidden channels"
+show = "Show"
+monitor-device = "Monitor device"
+stream-device = "Stream device"
+profile-export = "Export profile"
+profile-delete = "Delete"
+profile-deleted = "profile deleted"
+profile-delete-active = "The active profile cannot be deleted"
+profile-exported = "profile exported"

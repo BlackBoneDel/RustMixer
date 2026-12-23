@@ -7,3 +7,5 @@
 pub mod capture;
 pub mod com;
 pub mod render;
+
+pub mod output;

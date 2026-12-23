@@ -207,7 +207,7 @@ pub enum BusKind {
 ///     (can't distinguish multiple instances of the same executable).
 ///   - Stored in `AppProfile::channels` as `HashMap<String, ChannelProfile>`
 ///     where the key is `session_guid.0`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChannelProfile {
     /// Original GUID — primary key for this profile entry.
     pub session_guid: SessionGuid,
@@ -227,11 +227,21 @@ pub struct ChannelProfile {
     /// Position order in the UI (0 = leftmost). User can drag to reorder.
     pub order: u32,
 
-    /// Whether this channel is visible in the UI.
+    /// Whether this channel is shown in the strip row (§3.3). A hidden
+    /// channel keeps mixing; it is listed in the Settings panel instead.
+    ///
+    /// A profile written by v0.2.0 has no `visible` key; it loads as `true`
+    /// so existing channels stay on screen.
+    #[serde(default = "visible_by_default")]
     pub visible: bool,
 
     /// DSP configuration. Default: [`DspConfig::default()`] (all processors off).
     pub dsp: DspConfig,
+}
+
+/// Serde default of [`ChannelProfile::visible`]: channels are visible.
+fn visible_by_default() -> bool {
+    true
 }
 
 impl ChannelProfile {
@@ -248,7 +258,7 @@ impl ChannelProfile {
             muted: false,
             bus: BusKind::Monitor,
             order: 0,
-            visible: true,
+            visible: visible_by_default(),
             dsp: DspConfig::default(),
         }
     }
@@ -325,6 +335,16 @@ pub enum SessionEvent {
 // Immutable after the engine starts. For hot changes (e.g. device change),
 // send SessionEvent::DefaultDeviceChanged and the engine restarts the render client.
 // ==============================================================================
+
+/// Name of the single virtual audio device of the project (§0.10: "el único
+/// virtual device permitido en todo el proyecto").
+///
+/// The Stream Bus renders to it whenever the profile does not name a Stream
+/// endpoint (`AudioEngineConfig::stream_device_id == None`), and OBS captures
+/// from it. Windows names the render endpoint after its friendly name, so the
+/// Monitor Bus compares its own device id with this string to detect that both
+/// buses share that endpoint.
+pub const STREAM_VIRTUAL_DEVICE_NAME: &str = "RustMixer Stream";
 
 /// Initial configuration passed to `AudioEngine::new()`.
 /// All fields are immutable for the lifetime of the engine.

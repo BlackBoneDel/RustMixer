@@ -7,7 +7,7 @@
 // absolute (like `dsp_panel.slint`) so the overlay keeps a fixed size over the
 // main window.
 
-import { ProfileEntryModel, SettingRowModel, SettingsLabels } from "../models.slint";
+import { HiddenChannelModel, ProfileEntryModel, SettingRowModel, SettingsLabels } from "../models.slint";
 
 export component SettingsPanel inherits Rectangle {
     in property <SettingsLabels> labels;
@@ -26,6 +26,13 @@ export component SettingsPanel inherits Rectangle {
     in property <string> profile-name: "";
     in property <[SettingRowModel]> hotkeys: [];
     in property <[ProfileEntryModel]> profiles: [];
+    // Channels hidden from the strip row (`ChannelProfile::visible == false`).
+    in property <[HiddenChannelModel]> hidden-channels: [];
+    // Output device ids of the active profile (empty = default device, §3.3).
+    in property <string> monitor-device: "";
+    in property <string> stream-device: "";
+    // Target path of "export active profile" (.json writes JSON, else TOML).
+    in property <string> export-path: "";
 
     in property <color> surface: #2a2a3c;
     in property <color> surface-raised: #313244;
@@ -48,9 +55,20 @@ export component SettingsPanel inherits Rectangle {
     callback profile-chosen(string);
     callback profile-name-edited(string);
     callback profile-save-requested();
+    callback channel-shown(int);
+    callback monitor-device-changed(string);
+    callback stream-device-changed(string);
+    callback profile-delete-requested(int);
+    callback export-path-changed(string);
+    callback profile-export-requested();
 
+    // Fixed size of the panel. The main window grows to at least this height
+    // while the overlay is open, so nothing is clipped by the window edge. The
+    // bands are laid out top to bottom and the deepest one ends at 492px, so
+    // 500px leaves the status line its own 8px of breathing room.
     width: 620px;
-    height: 400px;
+    height: root.preferred-height;
+    in property <length> preferred-height: 500px;
     background: root.surface;
     border-radius: 6px;
     border-width: 1px;
@@ -642,9 +660,11 @@ export component SettingsPanel inherits Rectangle {
         overflow: elide;
     }
 
+    // Five rows at a 22px pitch (248..356px), so the output-device band below
+    // starts clear of the last binding.
     for row[idx] in root.hotkeys : Rectangle {
         x: 12px;
-        y: 248px + idx * 24px;
+        y: 248px + idx * 22px;
         width: 300px;
         height: 20px;
         background: root.surface-raised;
@@ -691,9 +711,13 @@ export component SettingsPanel inherits Rectangle {
         overflow: elide;
     }
 
+    // At most four rows are drawn (248..334px) at a 22px pitch; Rust never
+    // publishes more than `MAX_VISIBLE_PROFILES` (4), with the active profile
+    // first, so the name row at y = 340px below stays clear.
     for entry[idx] in root.profiles : Rectangle {
         x: 324px;
-        y: 248px + idx * 24px;
+        y: 248px + idx * 22px;
+        visible: idx < 4;
         width: 284px;
         height: 20px;
         background: entry.active ? root.accent : root.border;
@@ -702,7 +726,7 @@ export component SettingsPanel inherits Rectangle {
         Text {
             x: 6px;
             y: 0px;
-            width: parent.width - 12px;
+            width: parent.width - 62px;
             height: parent.height;
             text: entry.name;
             color: root.text;
@@ -714,11 +738,36 @@ export component SettingsPanel inherits Rectangle {
         TouchArea {
             clicked => { root.profile-chosen(entry.name); }
         }
+
+        // Delete this profile file (the active profile is refused by Rust).
+        Rectangle {
+            x: parent.width - 50px;
+            y: 0px;
+            width: 46px;
+            height: parent.height;
+            background: entry.active ? root.border : root.error;
+            border-radius: 3px;
+
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.labels.profile-delete;
+                color: root.text;
+                font-size: 9px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            TouchArea {
+                clicked => { root.profile-delete-requested(idx); }
+            }
+        }
     }
 
     Rectangle {
         x: 324px;
-        y: 360px;
+        y: 340px;
         width: 150px;
         height: 20px;
         background: root.surface-raised;
@@ -740,7 +789,7 @@ export component SettingsPanel inherits Rectangle {
 
     Rectangle {
         x: 552px;
-        y: 360px;
+        y: 340px;
         width: 56px;
         height: 20px;
         background: root.accent;
@@ -761,10 +810,197 @@ export component SettingsPanel inherits Rectangle {
         }
     }
 
-    // --- Footer status ----------------------------------------------------
+    // --- Output devices and profile export (§3.3) --------------------------
+    // One full-width band below the two columns above: the two device rows on
+    // the left, the export button and its path on the right.
+    Rectangle {
+        x: 12px;
+        y: 366px;
+        width: 596px;
+        height: 1px;
+        background: root.border;
+    }
+
     Text {
         x: 12px;
-        y: 376px;
+        y: 372px;
+        width: 100px;
+        height: 20px;
+        text: root.labels.monitor-device;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 116px;
+        y: 372px;
+        width: 296px;
+        height: 20px;
+        background: root.surface-raised;
+        border-radius: 3px;
+
+        property <string> draft: root.monitor-device;
+        TextInput {
+            x: 4px;
+            y: 0px;
+            width: parent.width - 8px;
+            height: parent.height;
+            text <=> draft;
+            color: root.text;
+            font-size: 11px;
+            vertical-alignment: center;
+            edited => { root.monitor-device-changed(draft); }
+        }
+    }
+
+    Text {
+        x: 12px;
+        y: 396px;
+        width: 100px;
+        height: 20px;
+        text: root.labels.stream-device;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: 116px;
+        y: 396px;
+        width: 296px;
+        height: 20px;
+        background: root.surface-raised;
+        border-radius: 3px;
+
+        property <string> draft: root.stream-device;
+        TextInput {
+            x: 4px;
+            y: 0px;
+            width: parent.width - 8px;
+            height: parent.height;
+            text <=> draft;
+            color: root.text;
+            font-size: 11px;
+            vertical-alignment: center;
+            edited => { root.stream-device-changed(draft); }
+        }
+    }
+
+    // --- Export active profile (§0.1) --------------------------------------
+    // Right half of the same band: the button, then the editable target path.
+    Rectangle {
+        x: 428px;
+        y: 372px;
+        width: 180px;
+        height: 20px;
+        background: root.border;
+        border-radius: 3px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.labels.profile-export;
+            color: root.text;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        TouchArea {
+            clicked => { root.profile-export-requested(); }
+        }
+    }
+
+    Rectangle {
+        x: 428px;
+        y: 396px;
+        width: 180px;
+        height: 20px;
+        background: root.surface-raised;
+        border-radius: 3px;
+
+        property <string> draft: root.export-path;
+        TextInput {
+            x: 4px;
+            y: 0px;
+            width: parent.width - 8px;
+            height: parent.height;
+            text <=> draft;
+            color: root.text;
+            font-size: 11px;
+            vertical-alignment: center;
+            edited => { root.export-path-changed(draft); }
+        }
+    }
+
+    // --- Hidden channels (§3.3 `ChannelProfile::visible`) ---------------------
+    // One full-width band starting at y = 424px, below the device/export rows.
+    // Six chips per 22px row, at most two rows: Rust caps the list at
+    // `MAX_VISIBLE_HIDDEN_CHANNELS` (12) and appends the real count to the
+    // label when it had to cut it short.
+    Text {
+        x: 12px;
+        y: 424px;
+        width: 150px;
+        height: 18px;
+        text: root.labels.hidden-channels;
+        color: root.muted-text;
+        font-size: 11px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    for hidden[idx] in root.hidden-channels : Rectangle {
+        // Six chips per row; `idx / 6` is integer division in Slint (it has no
+        // `%` operator, hence `Math.mod` for the column).
+        x: 170px + Math.mod(idx, 6) * 72px;
+        y: 424px + (idx / 6) * 22px;
+        width: 68px;
+        height: 18px;
+        background: root.surface-raised;
+        border-radius: 3px;
+
+        Text {
+            x: 4px;
+            y: 0px;
+            width: 38px;
+            height: parent.height;
+            text: hidden.name;
+            color: root.text;
+            font-size: 10px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Text {
+            x: 44px;
+            y: 0px;
+            width: 22px;
+            height: parent.height;
+            text: root.labels.show;
+            color: root.accent;
+            font-size: 10px;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.channel-shown(hidden.index); }
+        }
+    }
+
+    // --- Footer status -----------------------------------------------------
+    // Below the hidden-channel band: one row when nothing (or up to six
+    // channels) is hidden, two rows otherwise, so the last pixel used is
+    // 424 + 2 * 22 + 6 + 18 = 492px of the 500px panel.
+    Text {
+        x: 12px;
+        // (n + 5) / 6 rounds the chip rows up in integer arithmetic, and the
+        // section always reserves one row for its label.
+        y: 424px + Math.max(1, (root.hidden-channels.length + 5) / 6) * 22px + 6px;
         width: 596px;
         height: 18px;
         text: root.status-text;
