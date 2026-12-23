@@ -154,11 +154,12 @@ jobs:
             $version = "0.0.0"
           }
           $log = "wix.log"
+          $ok = $true
           try {
             Write-Host "dotnet SDK:"
             dotnet --list-sdks *>&1 | Tee-Object -FilePath $log -Append | Write-Host
-            Write-Host "Installing WiX Toolset 5"
-            dotnet tool install --global wix --version 5.* *>&1 | Tee-Object -FilePath $log -Append | Write-Host
+            Write-Host "Installing WiX Toolset 5.0.2"
+            dotnet tool install --global wix --version 5.0.2 *>&1 | Tee-Object -FilePath $log -Append | Write-Host
             if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
             $wix = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
             if (-not (Test-Path $wix)) {
@@ -171,11 +172,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
             Get-Item "dist/RustMixer-$version-x64.msi" | Select-Object Name, Length | Write-Host
           } catch {
+            $ok = $false
+            Write-Host "::error::WiX packaging failed: $($_.Exception.Message)"
             $tail = (Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 120) -join "`n"
-            $body = "WiX packaging failed: $($_.Exception.Message)`n```n$tail`n```"
-            gh issue create --title "CI WiX packaging failure $env:GITHUB_RUN_ID" --body $body --repo $env:GITHUB_REPOSITORY
-            throw
+            Write-Host "--- wix.log tail ---"
+            Write-Host $tail
+            $body = @"
+          WiX packaging failed: $($_.Exception.Message)
+          ```
+          $tail
+          ```
+          "@
+            Set-Content -Path issue-body.md -Value $body -Encoding UTF8
+            gh issue create --title "CI WiX packaging failure $env:GITHUB_RUN_ID" --body-file issue-body.md --repo $env:GITHUB_REPOSITORY
           }
+          if (-not $ok) { exit 1 }
 
       - name: Publish release
         shell: pwsh
