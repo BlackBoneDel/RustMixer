@@ -697,17 +697,28 @@ mutantes muertos y notas actualizadas:
 - `python3 tools/linux-verify/mutate.py` → **395/395 mutantes muertos** (tras
   añadir `cli` portable son 399 mutantes; los 4 nuevos m396–m399 también
   mueren), sin patrones perdidos.
-- **Windows real (GitHub Actions `windows-latest`, run 50901398001 del commit
-  `d5bd4c3`):** `cargo check --workspace --all-features`, `cargo test
+- **Windows real (GitHub Actions `windows-latest`, run 51188394241 del commit
+  `256d2a9`):** `cargo check --workspace --all-features`, `cargo test
   --workspace --all-features`, `cargo build --release --workspace
   --all-features`, `cargo fmt --all --check` y `cargo clippy --workspace
   --all-features -- -D warnings` **todos en verde**, con `windows 0.62.2` y
   `slint 1.19.1` reales; artefacto `rustmixer-windows` (`rustmixer.exe` +
-  `rm-watchdog.exe`) subido, `Cargo.lock` generado y versionado.
+  `rm-watchdog.exe`) subido, `Cargo.lock` generado y versionado. En esa misma
+  ejecución compilan el panel de Ajustes (`settings_panel.slint`), el tema
+  `System` real (`AppsUseLightTheme`) y el lanzamiento de `rm-watchdog`.
+- **Empaquetado §0.7 verificado en Windows real:** el workflow `packaging.yml`
+  (run 51224208240, commit `44e1f9c`) construye `RustMixer-0.0.1-x64.msi`
+  con WiX 5.0.2 y `RustMixer-portable-win-x64.zip` con binarios de relleno;
+  las tres correcciones que hicieron falta (variables `-d Name=Value`, comentario
+  XML sin `--`, un componente por `.exe` para `Guid="*"`) están aplicadas. El
+  job `release` de `windows.yml` produce ambos artefactos con los binarios
+  reales y los adjunta a la release junto con el `.wxs`.
 - `default` del workspace sigue **100 % offline**: `tokio`/`rm-chat`/`chat`,
   `ipc-api`, `soundboard`, `exclusive-mode` y `clap-plugins` son
   feature-gated y ninguno entra en `default`.
-- Pendiente fuera de este entorno (documentado en §4): QA de ejecución en un
-  host Windows real (validación de WASAPI/pipe/Slint reales y las métricas de
-  §9.3), el host `clack-host`/VST3 real sobre la frontera de traits
-  (desviación 26) y la superficie de UI de Ajustes.
+- Pendiente fuera de este entorno (documentado en §4 y en las desviaciones):
+  QA de ejecución en un host Windows real (validación de WASAPI/pipe/Slint
+  reales y las métricas de §9.3), el host `clack-host`/VST3 real sobre la
+  frontera de traits (desviación 26), el dispositivo virtual
+  `RustMixer Stream` (§0.10, driver aparte) y la firma EV del ejecutable y
+  del `.msi` (certificado externo).
