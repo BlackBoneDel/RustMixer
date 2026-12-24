@@ -288,6 +288,10 @@ impl DuckingTarget {
     }
 
     /// Advances the ramp/hold state machine by one frame and returns the gain.
+    ///
+    /// The gain moves one `attack_step` towards the ducked gain while the
+    /// trigger is active and one `release_step` back towards unity once the
+    /// hold expires, never overshooting the target in either direction.
     pub fn advance(&mut self, trigger_active: bool) -> f32 {
         if trigger_active {
             self.ducked = true;
@@ -328,8 +332,19 @@ impl DuckingTarget {
                     self.release_step
                 };
                 self.gain += step;
-                if (self.target < self.gain) || (self.target > self.gain && step > 0.0 && self.gain > self.target) {
-                    // Overshoot guard, never cross the target.
+                // Overshoot guard: the ramp never crosses the target, in either
+                // direction. `step` is negative while the attack ramps down and
+                // positive while the release ramps up, so the crossing test
+                // depends on which way the ramp is running. (The previous
+                // expression tested `target > gain && gain > target`, which can
+                // never hold, and snapped the gain to the target on the first
+                // frame of every attack instead of ramping.)
+                let crossed = if step < 0.0 {
+                    self.gain <= self.target
+                } else {
+                    self.gain >= self.target
+                };
+                if crossed {
                     self.gain = self.target;
                 }
             }
@@ -437,6 +452,39 @@ mod tests {
         target.process_interleaved(&mut tail, false);
         assert!((target.current_gain() - 1.0).abs() < 1e-3, "gain {}", target.current_gain());
         assert!(!target.is_ducked());
+    }
+
+    #[test]
+    fn the_attack_ramp_is_gradual_and_never_overshoots() {
+        let cfg = DspConfig::default();
+        let mut target = DuckingTarget::from_config(&cfg, SR).expect("target");
+        target.set_enabled(true);
+        // Default reduction is -12 dB, i.e. a ducked gain of ~0.251.
+        let ducked = 10.0_f32.powf(-12.0 / 20.0);
+        // Default attack is 100 ms = 4800 frames at 48 kHz. Halfway through it
+        // the gain is on its way down: neither at unity nor already ducked. A
+        // broken overshoot guard used to snap it to the target on frame one.
+        let attack_frames = 4_800_usize;
+        for _ in 0..(attack_frames / 2) {
+            target.advance(true);
+        }
+        let midway = target.current_gain();
+        assert!(midway < 1.0, "the attack never started: {midway}");
+        assert!(midway > ducked, "the attack jumped to the target: {midway}");
+        // The full attack lands exactly on the ducked gain...
+        for _ in 0..attack_frames {
+            target.advance(true);
+        }
+        assert!(
+            (target.current_gain() - ducked).abs() < 1e-6,
+            "gain {} expected {ducked}",
+            target.current_gain()
+        );
+        // ...and never dips below it while the trigger stays active.
+        for _ in 0..1_000 {
+            target.advance(true);
+            assert!(target.current_gain() >= ducked - 1e-6);
+        }
     }
 
     #[test]
