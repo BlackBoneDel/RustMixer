@@ -766,20 +766,26 @@ mod tests {
     fn run_with_accepts_a_block_filler_that_is_not_a_render_source() {
         // `run_with` exists so the Stream Bus loop can poll its drift switch
         // between blocks; the closure shape is part of the public surface.
-        let mut client = RenderClient;
         let mut blocks = 0_usize;
         let mut fill = |_out: &mut [f32], frames: usize| {
             blocks += frames;
         };
-        let result = client.run_with(&mut fill, || true);
         #[cfg(not(windows))]
         {
-            assert!(result.is_ok());
+            // The stand-in client is a unit struct with no device behind it, so
+            // the call returns immediately without running the filler.
+            let mut client = RenderClient;
+            assert!(client.run_with(&mut fill, || true).is_ok());
             assert_eq!(blocks, 0);
         }
         #[cfg(windows)]
         {
-            let _ = result;
+            // On Windows `RenderClient` can only be built from a real endpoint,
+            // which a CI runner may not have. Naming the filler's type against
+            // the signature checks the coercion the same way the stub call does.
+            let filler: &mut super::BlockFiller<'_> = &mut fill;
+            let _ = filler;
+            assert_eq!(blocks, 0);
         }
     }
 }
