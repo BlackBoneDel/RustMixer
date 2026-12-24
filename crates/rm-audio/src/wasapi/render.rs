@@ -366,7 +366,7 @@ mod windows_impl {
         /// Same as [`RenderClient::render_once`].
         pub fn render_once_with(
             &self,
-            fill: &mut super::super::BlockFiller<'_>,
+            fill: &mut super::BlockFiller<'_>,
             frames: u32,
         ) -> Result<u32, AudioError> {
             if frames == 0 {
@@ -442,13 +442,13 @@ mod windows_impl {
             should_stop: impl Fn() -> bool,
         ) -> Result<(), AudioError> {
             let mut source = source;
-            let fill = |out: &mut [f32], frames: usize| match source.get_mut() {
+            let mut fill = |out: &mut [f32], frames: usize| match source.get_mut() {
                 Ok(guard) => guard.render_block(out, frames),
                 // A poisoned lock means a panic inside the mix; the render
                 // loop keeps delivering silence instead of unwinding (§4.6).
                 Err(poisoned) => poisoned.into_inner().render_block(out, frames),
             };
-            self.run_with(&fill, should_stop)
+            self.run_with(&mut fill, should_stop)
         }
 
         /// Runs the render loop until `should_stop` returns `true`, filling
@@ -457,13 +457,15 @@ mod windows_impl {
         /// Identical to [`RenderClient::run`], except that the caller supplies
         /// the block producer instead of a [`RenderSource`]. The Stream Bus
         /// thread uses it so it can apply a drift switch between two blocks.
+        /// The filler is taken by `&mut` because a [`super::BlockFiller`] is an
+        /// `FnMut` and calling it needs exclusive access.
         ///
         /// # Errors
         ///
         /// Same as [`RenderClient::run`].
         pub fn run_with(
             &self,
-            fill: &super::super::BlockFiller<'_>,
+            fill: &mut super::BlockFiller<'_>,
             should_stop: impl Fn() -> bool,
         ) -> Result<(), AudioError> {
             self.start()?;
@@ -490,7 +492,7 @@ mod windows_impl {
                 if frames == 0 {
                     continue;
                 }
-                let rendered = self.render_once_with(&mut fill, frames);
+                let rendered = self.render_once_with(fill, frames);
                 match rendered {
                     Ok(_) => consecutive_failures = 0,
                     Err(error) => {
@@ -647,7 +649,7 @@ mod non_windows {
         /// Never fails.
         pub fn run_with(
             &self,
-            _fill: &super::BlockFiller<'_>,
+            _fill: &mut super::BlockFiller<'_>,
             _should_stop: impl Fn() -> bool,
         ) -> Result<(), AudioError> {
             Ok(())
@@ -739,11 +741,11 @@ mod tests {
             let mut client = RenderClient;
             let mut out = [0.0_f32; 4];
             let mut filled = 0_usize;
-            let fill = |out: &mut [f32], frames: usize| {
+            let mut fill = |out: &mut [f32], frames: usize| {
                 out.fill(0.5);
                 filled += frames;
             };
-            assert!(client.run_with(&fill, || true).is_ok());
+            assert!(client.run_with(&mut fill, || true).is_ok());
             assert_eq!(filled, 0);
             assert!(client.start().is_ok());
             assert!(client.stop().is_ok());
@@ -766,10 +768,10 @@ mod tests {
         // between blocks; the closure shape is part of the public surface.
         let mut client = RenderClient;
         let mut blocks = 0_usize;
-        let fill = |_out: &mut [f32], frames: usize| {
+        let mut fill = |_out: &mut [f32], frames: usize| {
             blocks += frames;
         };
-        let result = client.run_with(&fill, || true);
+        let result = client.run_with(&mut fill, || true);
         #[cfg(not(windows))]
         {
             assert!(result.is_ok());

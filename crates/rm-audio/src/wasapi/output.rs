@@ -32,6 +32,11 @@ pub const OUTPUT_POLL_MS: u64 = 10;
 /// never crash the application.
 pub const REOPEN_RETRY_DELAY_MS: u64 = crate::wasapi::render::RENDER_RETRY_DELAY_MS;
 
+/// Half of the generation counter's range (`u32::MAX / 2`, written out).
+///
+/// Used to decide "at or after" between two wrapped generation counters.
+const HALF_GENERATION_RANGE: u32 = 2_147_483_647;
+
 /// Shared control block between the engine handle (UI / COM threads) and the
 /// Monitor Bus render thread.
 ///
@@ -60,6 +65,7 @@ impl OutputControl {
     ///
     /// Returns the new restart generation. The request is coalesced: several
     /// changes arriving before the loop notices cause one re-open.
+    #[must_use]
     pub fn request_restart(&self) -> u32 {
         let next = self.restart_generation.load(Ordering::Acquire).wrapping_add(1);
         self.restart_generation.store(next, Ordering::Release);
@@ -85,8 +91,9 @@ impl OutputControl {
     pub fn restart_completed(&self, generation: u32) -> bool {
         let opened = self.open_generation.load(Ordering::Acquire);
         // Signed modular distance: `opened` at or after `generation`, allowing
-        // for counter wrap-around.
-        opened.wrapping_sub(generation) <= u32::MAX / 2
+        // for counter wrap-around. `HALF_GENERATION_RANGE` is `u32::MAX / 2`
+        // written out, so the comparison carries no arithmetic of its own.
+        opened.wrapping_sub(generation) <= HALF_GENERATION_RANGE
     }
 
     /// Returns how many endpoints the loop has opened so far.

@@ -34,7 +34,6 @@ use parking_lot::Mutex;
 use rm_dsp::gain::Gain;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 /// How often the render loop checks the stop flag when the device is idle, in
 /// milliseconds.
@@ -1035,6 +1034,7 @@ impl AudioEngine {
     /// endpoint).
     ///
     /// Returns `true` when a restart was requested.
+    #[must_use]
     pub fn on_default_device_changed(&self, new_device_id: &str) -> bool {
         if !self.config.monitor_device_id.is_empty() {
             tracing::debug!(
@@ -1096,6 +1096,7 @@ impl AudioEngine {
     ///
     /// Returns `true` when the stored device changed (whitespace is trimmed,
     /// an empty string is stored as `None`).
+    #[must_use]
     pub fn set_stream_device(&self, device_id: Option<&str>) -> bool {
         let wanted = device_id
             .map(str::trim)
@@ -1251,7 +1252,7 @@ fn render_thread_main(
         // Compile-only host: no WASAPI, so no endpoint is ever opened. The
         // loop still honours stop requests so the thread joins promptly.
         while !should_stop() {
-            std::thread::sleep(Duration::from_millis(u64::from(ENGINE_IDLE_WAIT_MS)));
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(ENGINE_IDLE_WAIT_MS)));
         }
         let _ = &mixer;
     }

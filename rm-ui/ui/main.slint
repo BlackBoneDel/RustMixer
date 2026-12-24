@@ -12,7 +12,8 @@ import { PluginBar } from "components/plugin_bar.slint";
 import { SettingsPanel } from "components/settings_panel.slint";
 import { ThemeDark } from "themes/dark.slint";
 import {
-    ChannelModel, ClipModel, DspModel, HiddenChannelModel, ProfileEntryModel, SettingRowModel, SettingsLabels
+    ChannelModel, ClipModel, DspModel, HiddenChannelModel, ProfileEntryModel,
+    SettingRowModel, SettingsLabels
 } from "models.slint";
 // Imported for its exported `TrayIcon` (instantiated from Rust, not in this
 // window): Slint only generates Rust code for files reachable from main.slint.
@@ -201,7 +202,9 @@ export component MainWindow inherits Window {
     // sibling of the layout, not one of its children.)
     Rectangle {
         width: parent.width;
-        height: root.view-height * 1px;
+        // Tracks the window (which grows for the Settings/DSP overlays) rather
+        // than the view-mode height, so the background never stops short.
+        height: parent.height;
 
         VerticalLayout {
             width: parent.width;

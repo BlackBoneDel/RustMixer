@@ -380,11 +380,11 @@ fn stream_thread_main(
         match client {
             Ok(client) => {
                 let should_stop = || stop.load(Ordering::Acquire) != 0;
-                let fill = |out: &mut [f32], frames: usize| {
+                let mut fill = |out: &mut [f32], frames: usize| {
                     sync_drift(&mut source, &mut applied_drift);
                     source.render_block(out, frames);
                 };
-                if let Err(error) = client.run_with(&fill, should_stop) {
+                if let Err(error) = client.run_with(&mut fill, should_stop) {
                     tracing::warn!(%error, "stream render loop stopped with an error");
                     *last_error.lock() = Some(error.to_string());
                 }

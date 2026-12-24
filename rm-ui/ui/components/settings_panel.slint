@@ -66,9 +66,12 @@ export component SettingsPanel inherits Rectangle {
     // while the overlay is open, so nothing is clipped by the window edge. The
     // bands are laid out top to bottom and the deepest one ends at 492px, so
     // 500px leaves the status line its own 8px of breathing room.
+    //
+    // Plain literals on purpose: `preferred-height` already exists on every
+    // Slint element, so declaring an `in property` with that name would clash
+    // with it and fail to compile.
     width: 620px;
-    height: root.preferred-height;
-    in property <length> preferred-height: 500px;
+    height: 500px;
     background: root.surface;
     border-radius: 6px;
     border-width: 1px;
