@@ -5658,9 +5658,12 @@ mod tests {
         assert_eq!(ui.get_monitor_device().as_str(), "(system default)");
         assert_eq!(ui.get_stream_device().as_str(), "(not configured)");
         // The export path is proposed from the data directory on first open.
-        let proposed = state.default_export_path().display().to_string();
+        let proposed_path = state.default_export_path();
+        let proposed = proposed_path.display().to_string();
         assert_eq!(ui.get_settings_export_path().as_str(), proposed);
-        assert!(proposed.ends_with("exports/Default.toml"), "{proposed}");
+        // `Path::ends_with` compares components, not characters, so the same
+        // expectation holds with the Windows separator (`exports\Default.toml`).
+        assert!(proposed_path.ends_with("exports/Default.toml"), "{proposed}");
 
         state.set_settings_monitor_device("headset");
         state.set_settings_stream_device("capture-card");
