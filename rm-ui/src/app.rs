@@ -10,15 +10,21 @@
 //! feed this state in the next steps (§10 Steps 8-9).
 
 use crate::dsp_editor::{DspEditor, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB};
-use crate::ui::{ChannelModel, DspModel, EqBandModel, MainWindow, SliderModel, StageModel};
+// `as_weak`, `show` and `hide` come from this trait in the real Slint. The
+// Linux verification stub declares them as inherent methods, so the import
+// looks unused there; on Windows it is required.
+#[allow(unused_imports)]
 use slint::ComponentHandle;
+use crate::ui::{
+    ChannelModel, DspModel, EqBandModel, HiddenChannelModel, MainWindow, SliderModel, StageModel,
+};
 use anyhow::Context;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use rm_config::types::{BusKind, ChannelProfile, RustMixerPaths};
 use rm_config::{
-    backup_profile_on_close, load_or_default, prune_on_startup, save_profile, AppProfile,
-    ConfigError,
+    backup_profile_on_close, delete_profile, export_profile, load_or_default, prune_on_startup,
+    save_profile, AppProfile, ConfigError,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,6 +70,10 @@ pub struct ChannelViewModel {
     pub plugin_id: String,
     /// True when the channel's plugin is bypassed.
     pub plugin_bypassed: bool,
+    /// Whether the channel is shown in the strip row (`ChannelProfile::visible`
+    /// / `ChannelState::visible`, §3.1, §3.3). A hidden channel keeps playing
+    /// and mixing; it is only left out of the strip row.
+    pub visible: bool,
 }
 
 impl ChannelViewModel {
@@ -90,6 +100,7 @@ impl ChannelViewModel {
             exclusive: false,
             plugin_id: String::new(),
             plugin_bypassed: false,
+            visible: profile.visible,
         }
     }
 }
@@ -113,6 +124,91 @@ pub struct UiLabels {
     pub loop_warning: String,
     /// Fallback name for a channel with no display name (`channel.unknown`).
     pub unknown: String,
+    /// Label of the hidden-channels row in Settings (`settings.hidden-channels`).
+    pub hidden_channels: String,
+    /// Label of the "show again" action (`settings.show`).
+    pub show_channel: String,
+    /// Template of the notice shown for a newly detected app
+    /// (`channel.new-session`); `{name}` is replaced by the app name (§0.6
+    /// "Option C": pending state + non-intrusive notification).
+    pub new_session: String,
+}
+
+/// Engine-side hooks for Monitor Bus output device changes (§3.1, §3.3).
+///
+/// Wrapped in a newtype so [`AppState`] can keep deriving [`Debug`].
+#[derive(Clone)]
+pub struct DeviceRestartSink {
+    /// `AudioEngine::on_default_device_changed`: default device moved.
+    on_default_changed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// `AudioEngine::set_monitor_device`: explicit device chosen by the user.
+    set_monitor: Arc<dyn Fn(&str) + Send + Sync>,
+    /// `AudioEngine::set_stream_device`: Stream Bus device chosen by the user
+    /// (`None` = the `"RustMixer Stream"` virtual device, §0.10).
+    set_stream: Arc<dyn Fn(Option<&str>) + Send + Sync>,
+}
+
+impl DeviceRestartSink {
+    /// Wraps the default-device handler; the explicit setter is a no-op.
+    #[must_use]
+    pub fn new(handler: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            on_default_changed: Arc::new(handler),
+            set_monitor: Arc::new(|_| {}),
+            set_stream: Arc::new(|_| {}),
+        }
+    }
+
+    /// Adds the explicit Monitor Bus device setter.
+    #[must_use]
+    pub fn with_monitor_setter(mut self, setter: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.set_monitor = Arc::new(setter);
+        self
+    }
+
+    /// Forwards a default-device change; returns `true` when the engine
+    /// restarted its render client.
+    #[must_use]
+    pub fn restart(&self, device_id: &str) -> bool {
+        (self.on_default_changed)(device_id)
+    }
+
+    /// Adds the Stream Bus device setter.
+    #[must_use]
+    pub fn with_stream_setter(
+        mut self,
+        setter: impl Fn(Option<&str>) + Send + Sync + 'static,
+    ) -> Self {
+        self.set_stream = Arc::new(setter);
+        self
+    }
+
+    /// Forwards an explicit Monitor Bus device choice (empty = system default).
+    pub fn set_monitor(&self, device_id: &str) {
+        (self.set_monitor)(device_id);
+    }
+
+    /// Forwards a Stream Bus device choice (`None` = `"RustMixer Stream"`).
+    pub fn set_stream(&self, device_id: Option<&str>) {
+        (self.set_stream)(device_id);
+    }
+}
+
+/// Converts a device id typed by the user into the profile representation:
+/// an empty (or whitespace-only) id means "use the default device" (`None`).
+#[must_use]
+pub fn non_empty_device_id(device_id: &str) -> Option<String> {
+    if device_id.is_empty() {
+        None
+    } else {
+        Some(device_id.to_owned())
+    }
+}
+
+impl std::fmt::Debug for DeviceRestartSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceRestartSink")
+    }
 }
 
 /// Engine-side setter that receives a committed DSP configuration for one
@@ -244,6 +340,10 @@ pub struct AppState {
     pub stream_bus_enabled: bool,
     /// Short user-facing status line.
     pub status_text: String,
+    /// Notice raised by the latest event that deserves attention (a newly
+    /// detected app, a recovered profile). Shown as a dismissible banner
+    /// above the status line; never a modal dialog (§0.6 "Option C", §4.6).
+    pub notice: Option<String>,
     /// Engine's shared master Monitor Bus volume (`Some` once the engine is
     /// attached). Written with `Release` so the audio thread reads it with
     /// `Acquire` (§3.1).
@@ -283,6 +383,9 @@ pub struct AppState {
     /// New default render endpoint reported by `DefaultDeviceChanged`
     /// (`None` until the endpoint changes during the run).
     monitor_device_changed_to: Option<String>,
+    /// Engine hook that restarts the Monitor render client when the default
+    /// output device changes (`None` until [`AppState::attach_device_restart_sink`]).
+    device_restart_sink: Option<DeviceRestartSink>,
     /// Product 3 chat bridge (feature `chat`; `None` in default builds).
     #[cfg(feature = "chat")]
     chat_bridge: Option<Arc<Mutex<crate::chat::ChatBridge>>>,
@@ -296,11 +399,35 @@ pub struct AppState {
     settings_status: String,
     /// Draft profile name typed in the Settings panel.
     settings_profile_name: String,
+    /// Output device ids typed in the Settings panel (empty = default device).
+    settings_monitor_device: String,
+    /// Stream Bus device id typed in the Settings panel (empty = virtual device).
+    settings_stream_device: String,
+    /// Path the Settings panel exports the active profile to (empty until typed).
+    settings_export_path: String,
     /// Diagnostic WAV recording preference edited in the Settings panel.
     diagnostic_wav: bool,
     /// Set when a Settings edit changed `HotkeyMap`: the UI thread reloads the
     /// `global-hotkey` registrations on its next timer tick.
     settings_hotkeys_dirty: bool,
+    /// `Some(reason)` when the active profile on disk was broken and defaults
+    /// were substituted at startup (§4.5).
+    profile_recovery: Option<ProfileRecovery>,
+    /// Where the `logs/crash.log` entry of the last crash recovery was written
+    /// (§0.9), once [`AppState::record_crash_recovery`] ran.
+    crash_recovery_log: Option<PathBuf>,
+}
+
+/// Why the active profile was replaced by defaults at startup (§4.5, §0.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileRecovery {
+    /// Loader error, rendered as a human-readable sentence.
+    pub reason: String,
+    /// Where the broken profile file was moved, when it could be preserved.
+    pub preserved_at: Option<PathBuf>,
+    /// Crash dump written to `backups\crash\` when the broken profile was
+    /// set aside (§0.9), when it could be written.
+    pub crash_dump: Option<PathBuf>,
 }
 
 impl AppState {
@@ -310,17 +437,61 @@ impl AppState {
     /// [`rm_config::BackupConfig`] (age and file-count limits, §0.8). Pruning
     /// failures are logged and never abort startup.
     ///
+    /// A profile that exists but cannot be read or parsed does **not** fail
+    /// (§4.5, §9.2): the broken file is set aside as
+    /// `<name>.toml.corrupt-<timestamp>`, defaults are used, and the reason is
+    /// shown on the status line. Only an invalid `profile_name` is an error. A
+    /// missing profile is not an error either: a default one is created in
+    /// memory.
+    ///
     /// # Errors
     ///
-    /// Returns the [`ConfigError`] raised by the profile loader when the
-    /// profile file exists but cannot be read or parsed. A missing profile is
-    /// not an error: a default one is created in memory.
+    /// Returns [`ConfigError::InvalidProfileName`] when `profile_name` cannot
+    /// be used as a file name.
     pub fn new(
         paths: RustMixerPaths,
         profile_name: &str,
         stream_bus_enabled: bool,
     ) -> Result<Self, ConfigError> {
-        let profile = load_or_default(&paths, profile_name)?;
+        let loaded =
+            rm_config::load_or_recover(&paths, profile_name, std::time::SystemTime::now())?;
+        let profile = loaded.profile;
+        let channel_count = profile.channels.len();
+        // §0.9: when the broken profile was set aside, keep a crash dump next
+        // to it so the failure can be inspected after the fact. The dump is
+        // best-effort: a failure is logged and startup continues.
+        let profile_recovery = loaded.recovered_from.map(|reason| {
+            let crash_dump = loaded.preserved_at.as_ref().and_then(|broken| {
+                let now = std::time::SystemTime::now();
+                let body =
+                    rm_config::crash_recovery_log_entry(&reason, Some(broken), channel_count, now);
+                match rm_config::write_crash_dump(&paths, &body, now) {
+                    Ok(path) => Some(path),
+                    Err(error) => {
+                        tracing::warn!(%error, "crash dump for the broken profile was not written");
+                        None
+                    }
+                }
+            });
+            ProfileRecovery {
+                reason,
+                preserved_at: loaded.preserved_at,
+                crash_dump,
+            }
+        });
+        let recovery_notice = profile_recovery.as_ref().map(|recovery| {
+            let reason = recovery.reason.as_str();
+            match &recovery.preserved_at {
+            Some(path) => format!(
+                "profile could not be loaded ({reason}); defaults restored, broken file kept as {}",
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned()
+                )
+            ),
+            None => format!("profile could not be loaded ({reason}); defaults restored"),
+            }
+        });
         prune_on_startup(&paths, &profile.backup);
 
         let mut ordered: Vec<&ChannelProfile> = profile.channels.values().collect();
@@ -337,11 +508,15 @@ impl AppState {
             .map(|channel| ChannelViewModel::from_profile(channel, "Unknown"))
             .collect();
         let dsp_configs = dsp_map_from_profile(&profile);
-        let status_text = crate::i18n::translate_or(
-            crate::config_bridge::effective_language(&profile),
-            "app.status-ready",
-            "ready",
-        );
+        let settings_monitor_device = profile.monitor_device_id.clone().unwrap_or_default();
+        let settings_stream_device = profile.stream_device_id.clone().unwrap_or_default();
+        let status_text = recovery_notice.clone().unwrap_or_else(|| {
+            crate::i18n::translate_or(
+                crate::config_bridge::effective_language(&profile),
+                "app.status-ready",
+                "ready",
+            )
+        });
 
         Ok(Self {
             paths,
@@ -357,6 +532,7 @@ impl AppState {
             channels,
             stream_bus_enabled,
             status_text,
+            notice: recovery_notice.clone(),
             shared_master_monitor_vol: None,
             shared_master_monitor_muted: None,
             shared_master_stream_vol: None,
@@ -370,6 +546,7 @@ impl AppState {
             live_exclusive: None,
             exclusive_owner: None,
             monitor_device_changed_to: None,
+            device_restart_sink: None,
             #[cfg(feature = "clap-plugins")]
             live_plugins: None,
             #[cfg(feature = "chat")]
@@ -379,8 +556,13 @@ impl AppState {
             settings_open: false,
             settings_status: String::new(),
             settings_profile_name: profile_name.to_owned(),
+            settings_monitor_device,
+            settings_stream_device,
+            settings_export_path: String::new(),
             diagnostic_wav: false,
             settings_hotkeys_dirty: false,
+            profile_recovery,
+            crash_recovery_log: None,
         })
     }
 
@@ -388,6 +570,12 @@ impl AppState {
     /// and mute writes and read the VU meters from the real channel state.
     pub fn attach_registry(&mut self, registry: Arc<rm_audio::session::SessionRegistry>) {
         self.live_registry = Some(registry);
+    }
+
+    /// Attaches the engine hook that restarts the Monitor render client on
+    /// `DefaultDeviceChanged` (§3.1).
+    pub fn attach_device_restart_sink(&mut self, sink: DeviceRestartSink) {
+        self.device_restart_sink = Some(sink);
     }
 
     /// Attaches the engine's shared master meters so the two bus panels show
@@ -462,6 +650,40 @@ impl AppState {
             }
         }
         true
+    }
+
+    /// Shows or hides the channel at `index` in the strip row.
+    ///
+    /// The choice is stored in the profile (`ChannelProfile::visible`) and
+    /// mirrored into the engine's `ChannelState::visible` when the live
+    /// registry is attached. Hiding a channel never mutes it: it only removes
+    /// the strip from the window.
+    ///
+    /// Returns `false` when `index` is out of range.
+    pub fn set_channel_visible(&mut self, index: usize, visible: bool) -> bool {
+        let Some(channel) = self.channels.get_mut(index) else {
+            return false;
+        };
+        channel.visible = visible;
+        let guid = channel.session_guid.clone();
+        let session_id = channel.session_id;
+        if let Some(guid) = guid {
+            if let Some(profile) = self.profile.channels.get_mut(&guid) {
+                profile.visible = visible;
+            }
+        }
+        if let (Some(id), Some(registry)) = (session_id, &self.live_registry) {
+            if let Some(state) = registry.get(id) {
+                crate::audio_bridge::mirror_visible(&state, visible);
+            }
+        }
+        true
+    }
+
+    /// Number of channels that are currently hidden from the strip row.
+    #[must_use]
+    pub fn hidden_channel_count(&self) -> usize {
+        self.channels.iter().filter(|channel| !channel.visible).count()
     }
 
     /// Pulls the live meters from the engine registry into the view models.
@@ -540,6 +762,95 @@ impl AppState {
         }
     }
 
+    /// Sets the Monitor Bus output device of the active profile (§3.3
+    /// `AppProfile::monitor_device_id`) and asks the engine to render to it.
+    ///
+    /// An empty (or whitespace-only) `device_id` selects the system default
+    /// device. The saved device is applied at startup and wins over
+    /// `DefaultDeviceChanged` notifications.
+    pub fn set_monitor_device(&mut self, device_id: &str) {
+        let trimmed = device_id.trim();
+        self.profile.monitor_device_id = non_empty_device_id(trimmed);
+        self.monitor_device_changed_to = None;
+        if let Some(sink) = &self.device_restart_sink {
+            sink.set_monitor(trimmed);
+        }
+        self.persist_device_choice("monitor");
+        // §9.2: the status line reports that the output endpoint was changed
+        // (the new endpoint may still be missing; the engine retries silently).
+        let label = self.monitor_device_label();
+        self.status_text = format!(
+            "{}: {label}",
+            self.translate("bus.monitor-changed", "monitor device changed")
+        );
+    }
+
+    /// Sets the Stream Bus output device of the active profile (§3.3
+    /// `AppProfile::stream_device_id`).
+    ///
+    /// An empty (or whitespace-only) `device_id` selects the `"RustMixer
+    /// Stream"` virtual device (the documented `None`). The running engine is
+    /// told through the device sink, which restarts the Stream Bus thread on
+    /// the new endpoint; without an engine the profile value is applied by the
+    /// next start.
+    pub fn set_stream_device(&mut self, device_id: &str) {
+        let trimmed = device_id.trim();
+        self.profile.stream_device_id = non_empty_device_id(trimmed);
+        if let Some(sink) = &self.device_restart_sink {
+            sink.set_stream(non_empty_device_id(trimmed).as_deref());
+        }
+        tracing::info!(device = %trimmed, "Stream Bus device stored in the profile");
+        self.persist_device_choice("stream");
+        let label = self.stream_device_label();
+        self.status_text = format!(
+            "{}: {label}",
+            self.translate("bus.stream-changed", "stream device changed")
+        );
+    }
+
+    /// Writes the active profile after an output device was chosen (§3.3).
+    ///
+    /// The device is part of the profile, so it has to reach the file right
+    /// away: a crash before the next regular save must not lose the choice. A
+    /// failure is logged and the in-memory choice stays in effect.
+    fn persist_device_choice(&self, bus: &str) {
+        if let Err(error) = save_profile(&self.paths, &self.profile) {
+            tracing::warn!(%error, bus, "output device choice was not saved to the profile");
+        }
+    }
+
+    /// Deletes the named profile file (§3.3, §0.8) and returns the profile
+    /// names that remain.
+    ///
+    /// The active profile is never deleted: the profile the mixer runs with
+    /// must stay on disk for the next start.
+    ///
+    /// # Errors
+    ///
+    /// - [`ConfigError::InvalidProfileName`] when `name` cannot be a file name.
+    /// - [`ConfigError::WriteError`] when the file exists but cannot be
+    ///   removed.
+    pub fn delete_profile_named(&mut self, name: &str) -> Result<Vec<String>, ConfigError> {
+        if name == self.profile.name {
+            return Err(ConfigError::InvalidProfileName {
+                name: format!("{name:?} (the active profile cannot be deleted)"),
+            });
+        }
+        delete_profile(&self.paths, name)?;
+        Ok(self.available_profiles())
+    }
+
+    /// Writes the active profile to `target` as TOML (or JSON for a `.json`
+    /// target) and returns the path written (§0.1 "exportación de perfiles").
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ConfigError`] raised by the exporter.
+    pub fn export_active_profile(&self, target: &std::path::Path) -> Result<PathBuf, ConfigError> {
+        export_profile(&self.profile, target)?;
+        Ok(target.to_path_buf())
+    }
+
     /// Returns the display label of the Monitor Bus device.
     #[must_use]
     pub fn monitor_device_label(&self) -> String {
@@ -562,6 +873,85 @@ impl AppState {
                 "(not configured)",
             )
         })
+    }
+
+    /// Raises a non-intrusive notice (§0.6 "Option C", §4.6).
+    ///
+    /// The notice is mirrored on the status line so it is visible even where
+    /// the banner is not (Mini mode), and is shown as a dismissible banner by
+    /// [`AppState::publish_notice`].
+    pub fn push_notice(&mut self, text: String) {
+        self.status_text = text.clone();
+        self.notice = Some(text);
+    }
+
+    /// Dismisses the current notice (the banner's close button).
+    ///
+    /// Returns `true` when there was a notice to dismiss.
+    pub fn dismiss_notice(&mut self) -> bool {
+        self.notice.take().is_some()
+    }
+
+    /// Returns the current notice text, if any.
+    #[must_use]
+    pub fn notice_text(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Returns the `logs/crash.log` file that holds the crash-recovery entry,
+    /// if one was written (§0.9).
+    #[must_use]
+    pub fn crash_recovery_log(&self) -> Option<&std::path::Path> {
+        self.crash_recovery_log.as_deref()
+    }
+
+    /// Records the recovery from an unclean previous run (§0.9, §4.7).
+    ///
+    /// The spec asks for two things on crash recovery: an entry in
+    /// `logs/crash.log` and `SessionEvent::CrashRecovered` shown in the UI.
+    /// This writes the JSON entry (which mentions the profile recovery of
+    /// §4.5 when the profile was also broken), returns the session event so the
+    /// caller feeds it through [`AppState::apply_session_event`], and remembers
+    /// the log path so the status line can point at it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`ConfigError`] raised when `logs/crash.log` cannot be
+    /// created or appended to. The event is still worth showing, so the caller
+    /// should emit it either way.
+    pub fn record_crash_recovery(
+        &mut self,
+        now: std::time::SystemTime,
+    ) -> Result<PathBuf, ConfigError> {
+        let reason = self.profile_recovery.as_ref().map_or_else(
+            || "previous run did not close cleanly".to_owned(),
+            |recovery| format!("previous run did not close cleanly; {}", recovery.reason),
+        );
+        let preserved = self
+            .profile_recovery
+            .as_ref()
+            .and_then(|recovery| recovery.preserved_at.clone());
+        let entry = rm_config::crash_recovery_log_entry(
+            &reason,
+            preserved.as_deref(),
+            self.channels.len(),
+            now,
+        );
+        let path = rm_config::append_crash_recovery_log(&self.paths, &entry)?;
+        self.crash_recovery_log = Some(path.clone());
+        Ok(path)
+    }
+
+    /// Describes a profile that was replaced by defaults at startup, if any.
+    #[must_use]
+    pub fn profile_recovery(&self) -> Option<&ProfileRecovery> {
+        self.profile_recovery.as_ref()
+    }
+
+    /// Publishes the notice banner state to the window.
+    pub fn publish_notice(&self, ui: &MainWindow) {
+        ui.set_notice_visible(self.notice.is_some());
+        ui.set_notice_text(self.notice.clone().unwrap_or_default().into());
     }
 
     /// Effective BCP-47 language tag of the active profile (`"en"` / `"es"`).
@@ -594,7 +984,23 @@ impl AppState {
             pending: tr("channel.pending", "pending"),
             loop_warning: tr("channel.loop-warning", "! LOOP"),
             unknown: tr("channel.unknown", "Unknown"),
+            new_session: tr(
+                "channel.new-session",
+                "New app: {name} — not configured yet",
+            ),
+            hidden_channels: tr("settings.hidden-channels", "Hidden channels"),
+            show_channel: tr("settings.show", "Show"),
         }
+    }
+
+    /// Builds the non-intrusive notice for a newly detected app (§0.6).
+    ///
+    /// Uses the translated `channel.new-session` template of the active
+    /// language; the app name is inserted verbatim (it is not translatable).
+    #[must_use]
+    pub fn new_session_notice(&self, display_name: &str) -> String {
+        let template = self.ui_labels().new_session;
+        template.replace("{name}", display_name)
     }
 
     /// Converts the channel list into the Slint model.
@@ -603,6 +1009,9 @@ impl AppState {
         let labels = self.ui_labels();
         self.channels
             .iter()
+            // Hidden channels (`visible = false`) keep mixing but are left out
+            // of the strip row.
+            .filter(|channel| channel.visible)
             .map(|channel| ChannelModel {
                 name: channel.name.as_str().into(),
                 volume: channel.volume,
@@ -617,6 +1026,7 @@ impl AppState {
                 exclusive: channel.exclusive,
                 plugin_id: channel.plugin_id.as_str().into(),
                 plugin_bypassed: channel.plugin_bypassed,
+                visible: channel.visible,
             })
             .map(|mut model| {
                 if model.name.as_str() == "Unknown" {
@@ -1409,7 +1819,13 @@ impl AppState {
         channel.volume = profile.fader_volume.clamp(0.0, 1.0);
         channel.muted = profile.muted;
         channel.bus = profile.bus;
+        channel.visible = profile.visible;
         channel.pending = false;
+        if let Some(registry) = &self.live_registry {
+            if let Some(state) = registry.get(id) {
+                crate::audio_bridge::mirror_visible(&state, profile.visible);
+            }
+        }
         if let Some(guid) = &channel.session_guid {
             self.dsp_configs.insert(guid.clone(), profile.dsp);
         }
@@ -1443,6 +1859,7 @@ impl AppState {
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
         ui.set_plugin_enabled(self.plugin_feature_enabled());
         ui.set_plugin_status(self.plugin_status_label().as_str().into());
+        self.publish_notice(ui);
         if self.settings_open {
             self.publish_settings(ui);
         }
@@ -1456,7 +1873,22 @@ impl AppState {
     pub fn open_settings(&mut self) {
         self.settings_open = true;
         self.settings_profile_name = self.profile.name.clone();
+        self.settings_monitor_device = self.profile.monitor_device_id.clone().unwrap_or_default();
+        self.settings_stream_device = self.profile.stream_device_id.clone().unwrap_or_default();
+        if self.settings_export_path.is_empty() {
+            self.settings_export_path = self.default_export_path().display().to_string();
+        }
         self.settings_status = self.translate("settings.status", "Settings applied");
+    }
+
+    /// Returns the path proposed for "export active profile" (§0.1):
+    /// `exports\<profile name>.toml` under the RustMixer data directory.
+    #[must_use]
+    pub fn default_export_path(&self) -> PathBuf {
+        self.paths
+            .base
+            .join("exports")
+            .join(format!("{}.toml", self.profile.name))
     }
 
     /// Closes the Settings overlay.
@@ -1599,6 +2031,113 @@ impl AppState {
         changed
     }
 
+    /// Sets the Monitor Bus output device from the Settings panel (§3.3).
+    ///
+    /// An empty id selects the system default device. The choice is stored in
+    /// the profile and forwarded to the engine, which restarts the render
+    /// client on the new endpoint.
+    pub fn set_settings_monitor_device(&mut self, device_id: &str) {
+        self.set_monitor_device(device_id);
+        self.settings_monitor_device = self.profile.monitor_device_id.clone().unwrap_or_default();
+        self.settings_status = self.translate("settings.status", "Settings applied");
+    }
+
+    /// Sets the Stream Bus output device from the Settings panel (§3.3).
+    ///
+    /// An empty id selects the `"RustMixer Stream"` virtual device.
+    pub fn set_settings_stream_device(&mut self, device_id: &str) {
+        self.set_stream_device(device_id);
+        self.settings_stream_device = self.profile.stream_device_id.clone().unwrap_or_default();
+        self.settings_status = self.translate("settings.status", "Settings applied");
+    }
+
+    /// Stores the path the Settings panel exports the active profile to.
+    pub fn set_settings_export_path(&mut self, path: &str) {
+        self.settings_export_path = path.trim().to_owned();
+    }
+
+    /// Deletes the profile at `index` of the Settings list (§3.3, §0.8).
+    ///
+    /// The active profile is flagged in the list and is never deleted; a
+    /// profile that does not exist anymore is treated as already gone.
+    ///
+    /// Returns `true` when the list changed.
+    pub fn delete_settings_profile(&mut self, index: usize) -> bool {
+        let names = self.available_profiles();
+        let Some(name) = names.get(index).cloned() else {
+            self.settings_status = self.translate("settings.status-error", "Invalid value");
+            return false;
+        };
+        if name == self.profile.name {
+            self.settings_status = self.translate(
+                "settings.profile-delete-active",
+                "The active profile cannot be deleted",
+            );
+            return false;
+        }
+        match self.delete_profile_named(&name) {
+            Ok(_) => {
+                self.settings_status = format!(
+                    "{}: {name}",
+                    self.translate("settings.profile-deleted", "profile deleted")
+                );
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, profile = %name, "profile deletion failed");
+                self.settings_status = self.translate("settings.status-error", "Invalid value");
+                false
+            }
+        }
+    }
+
+    /// Exports the active profile to the path typed in the Settings panel
+    /// (§0.1 "exportación de perfiles"; `.json` writes JSON, anything else
+    /// TOML).
+    ///
+    /// With an empty path the proposed path of [`AppState::default_export_path`]
+    /// is used, so one click always produces a file.
+    ///
+    /// Returns `true` when the file was written.
+    pub fn export_settings_profile(&mut self) -> bool {
+        let typed = self.settings_export_path.trim().to_owned();
+        let target = if typed.is_empty() {
+            let proposed = self.default_export_path();
+            self.settings_export_path = proposed.display().to_string();
+            proposed
+        } else {
+            PathBuf::from(typed)
+        };
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(error) = std::fs::create_dir_all(parent) {
+                    tracing::warn!(
+                        %error,
+                        path = %parent.display(),
+                        "profile export directory was not created"
+                    );
+                    self.settings_status = self.translate("settings.status-error", "Invalid value");
+                    return false;
+                }
+            }
+        }
+        match self.export_active_profile(&target) {
+            Ok(path) => {
+                self.settings_status = format!(
+                    "{}: {}",
+                    self.translate("settings.profile-exported", "profile exported"),
+                    path.display()
+                );
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %target.display(), "profile export failed");
+                self.settings_status = self.translate("settings.status-error", "Invalid value");
+                false
+            }
+        }
+    }
+
     /// Consumes the "hotkey map changed" flag (set by [`AppState::set_hotkey`]).
     ///
     /// The UI thread calls this on its timer: when it returns `true`,
@@ -1675,7 +2214,20 @@ impl AppState {
         ui.set_settings_diagnostic_wav(self.diagnostic_wav);
         ui.set_settings_status(self.settings_status.as_str().into());
         ui.set_settings_profile_name(self.settings_profile_name.as_str().into());
-        ui.set_settings_labels(crate::settings::settings_labels(self.language()));
+        ui.set_settings_monitor_device(self.settings_monitor_device.as_str().into());
+        ui.set_settings_stream_device(self.settings_stream_device.as_str().into());
+        ui.set_settings_export_path(self.settings_export_path.as_str().into());
+        // The two bus headers show the device they render to (§3.3), so a
+        // device edit made in the panel is reflected on the window as well.
+        ui.set_monitor_device(self.monitor_device_label().as_str().into());
+        ui.set_stream_device(self.stream_device_label().as_str().into());
+        let mut labels = crate::settings::settings_labels(self.language());
+        labels.hidden_channels = crate::settings::hidden_channels_label(
+            labels.hidden_channels.as_str(),
+            self.hidden_channel_count(),
+        )
+        .into();
+        ui.set_settings_labels(labels);
         ui.set_settings_hotkeys(slint::ModelRc::new(slint::VecModel::from(
             crate::settings::hotkey_rows(self.language(), &self.profile.hotkeys),
         )));
@@ -1683,6 +2235,20 @@ impl AppState {
         ui.set_settings_profiles(slint::ModelRc::new(slint::VecModel::from(
             crate::settings::profile_entries(&names, &self.profile.name),
         )));
+        ui.set_settings_hidden_channels(slint::ModelRc::new(slint::VecModel::from(
+            self.hidden_channel_model(),
+        )));
+    }
+
+    /// Builds the Slint model of the channels hidden from the strip row.
+    #[must_use]
+    pub fn hidden_channel_model(&self) -> Vec<HiddenChannelModel> {
+        crate::settings::hidden_channel_rows(
+            self.channels
+                .iter()
+                .enumerate()
+                .map(|(index, channel)| (index, channel.name.as_str(), channel.visible)),
+        )
     }
 
     /// Resolves the active profile theme into the palette the window shows
@@ -1762,8 +2328,6 @@ impl AppState {
 
     /// Copies the whole view state into the Slint window properties.
     pub fn sync_to_window(&self, ui: &MainWindow) {
-        ui.set_monitor_device(self.monitor_device_label().as_str().into());
-        ui.set_stream_device(self.stream_device_label().as_str().into());
         ui.set_stream_bus_enabled(self.stream_bus_enabled);
         ui.set_status_text(self.status_text.as_str().into());
         ui.set_master_monitor_volume(self.master_monitor_vol);
@@ -1788,6 +2352,7 @@ impl AppState {
         ui.set_exclusive_owner(self.exclusive_owner_label().as_str().into());
         ui.set_plugin_enabled(self.plugin_feature_enabled());
         ui.set_plugin_status(self.plugin_status_label().as_str().into());
+        self.publish_notice(ui);
         self.publish_settings(ui);
     }
 
@@ -1824,6 +2389,7 @@ impl AppState {
                     channel.session_guid = Some(key.clone());
                     channel.pending = false;
                     channel.loop_warning = loop_warning;
+                    let visible = channel.visible;
                     // §0.10: OBS is never routed to the Stream Bus (anti-loop),
                     // even if an older profile had stored the Stream bus.
                     if loop_warning && channel.bus == BusKind::Stream {
@@ -1831,6 +2397,11 @@ impl AppState {
                     }
                     self.dsp_configs.insert(key.clone(), profile.dsp);
                     self.channels.push(channel);
+                    if let Some(registry) = &self.live_registry {
+                        if let Some(state) = registry.get(*id) {
+                            crate::audio_bridge::mirror_visible(&state, visible);
+                        }
+                    }
                     self.status_text = format!("known session: {display_name}");
                     return true;
                 }
@@ -1851,6 +2422,7 @@ impl AppState {
                     exclusive: false,
                     plugin_id: String::new(),
                     plugin_bypassed: false,
+                    visible: true,
                 });
                 let entry = self.profile.channels.entry(key.clone()).or_insert_with(|| {
                     let mut profile = ChannelProfile::for_session(guid.clone());
@@ -1861,7 +2433,11 @@ impl AppState {
                 self.dsp_configs
                     .entry(key)
                     .or_insert(entry.dsp);
-                self.status_text = format!("new session: {display_name}");
+                // §0.6 "Option C": a brand-new app stays in the "pending" state
+                // and raises a non-intrusive notice (the status line, never a
+                // modal dialog).
+                let notice = self.new_session_notice(display_name);
+                self.push_notice(notice);
                 true
             }
             SessionEvent::Disappeared { id } => {
@@ -1900,15 +2476,34 @@ impl AppState {
                 true
             }
             SessionEvent::CrashRecovered => {
-                self.status_text = "recovered from crash".to_owned();
+                let recovered = self.translate("app.crash-recovered", "recovered from crash");
+                self.status_text = match &self.crash_recovery_log {
+                    Some(path) => format!(
+                        "{recovered} ({}: {})",
+                        self.translate("app.log", "log"),
+                        path.display()
+                    ),
+                    None => recovered,
+                };
                 false
             }
             SessionEvent::DefaultDeviceChanged { new_device_id } => {
-                // The render client re-opened on the new endpoint; show that
-                // the Monitor Bus now follows it and leave the saved device
-                // choice alone (an explicit `monitor_device_id` still wins).
+                // §3.1: "For hot changes (e.g. device change), send
+                // `SessionEvent::DefaultDeviceChanged` and the engine restarts
+                // the render client." The engine drops its old render client
+                // and opens the new default endpoint, keeping the same mix.
+                // An explicit `monitor_device_id` in the profile still wins,
+                // and the saved profile choice is left alone either way.
+                let restarted = self
+                    .device_restart_sink
+                    .as_ref()
+                    .is_some_and(|sink| sink.restart(new_device_id));
                 self.monitor_device_changed_to = Some(new_device_id.clone());
-                self.status_text = format!("default output device changed: {new_device_id}");
+                self.status_text = if restarted {
+                    format!("output device changed, render client restarted: {new_device_id}")
+                } else {
+                    format!("default output device changed: {new_device_id}")
+                };
                 false
             }
             SessionEvent::AutoConfigured { id, profile } => self.apply_channel_profile(*id, profile),
@@ -2214,6 +2809,41 @@ pub fn wire_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
                 ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
                     state.channel_model(),
                 )));
+            }
+        }
+    });
+
+    ui.on_channel_visibility_toggled({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move |index| {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let Ok(idx) = usize::try_from(index) else {
+                return;
+            };
+            let mut state = state.lock();
+            let visible = state.channels.get(idx).is_some_and(|channel| channel.visible);
+            if state.set_channel_visible(idx, !visible) {
+                ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+                    state.channel_model(),
+                )));
+                state.publish_settings(&ui);
+            }
+        }
+    });
+
+    ui.on_notice_dismissed({
+        let ui = weak_ui.clone();
+        let state = Arc::clone(&state);
+        move || {
+            let Some(ui) = ui.upgrade() else {
+                return;
+            };
+            let mut state = state.lock();
+            if state.dismiss_notice() {
+                state.publish_notice(&ui);
             }
         }
     });
@@ -2616,6 +3246,86 @@ pub fn wire_settings_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
         let _ = state.save_settings_profile_as();
         state.publish_settings(&ui);
     });
+
+    let weak_ui = ui.as_weak();
+    let state_for_monitor_device = Arc::clone(&state);
+    ui.on_settings_monitor_device_changed(move |device| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_monitor_device.lock();
+        state.set_settings_monitor_device(device.as_str());
+        state.publish_settings(&ui);
+        ui.set_monitor_device(state.monitor_device_label().as_str().into());
+        ui.set_status_text(state.status_text.as_str().into());
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_stream_device = Arc::clone(&state);
+    ui.on_settings_stream_device_changed(move |device| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_stream_device.lock();
+        state.set_settings_stream_device(device.as_str());
+        state.publish_settings(&ui);
+        ui.set_stream_device(state.stream_device_label().as_str().into());
+        ui.set_status_text(state.status_text.as_str().into());
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_delete = Arc::clone(&state);
+    ui.on_settings_profile_delete_requested(move |index| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let mut state = state_for_delete.lock();
+        let _ = state.delete_settings_profile(idx);
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_export = Arc::clone(&state);
+    ui.on_settings_export_path_changed(move |path| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_export.lock();
+        state.set_settings_export_path(path.as_str());
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_export_run = Arc::clone(&state);
+    ui.on_settings_profile_export_requested(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_export_run.lock();
+        let _ = state.export_settings_profile();
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_show = Arc::clone(&state);
+    ui.on_settings_channel_shown(move |index| {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let mut state = state_for_show.lock();
+        if state.set_channel_visible(idx, true) {
+            ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
+                state.channel_model(),
+            )));
+            state.publish_settings(&ui);
+        }
+    });
 }
 
 /// Wires the Product 3 chat strip to the shared chat bridge (feature `chat`).
@@ -2797,6 +3507,7 @@ mod tests {
                 exclusive: false,
                 plugin_id: String::new(),
                 plugin_bypassed: false,
+                visible: true,
             });
         }
         let mode = Arc::new(rm_audio::exclusive::ExclusiveMode::new());
@@ -3003,6 +3714,7 @@ mod tests {
             exclusive: false,
             plugin_id: String::new(),
             plugin_bypassed: false,
+            visible: true,
         });
         assert!(!fresh.enter_exclusive(0));
         assert!(!fresh.leave_exclusive());
@@ -3129,6 +3841,7 @@ mod tests {
             exclusive: false,
             plugin_id: String::new(),
             plugin_bypassed: false,
+            visible: true,
         });
 
         assert!(state.set_channel_volume(0, 0.25));
@@ -3639,6 +4352,7 @@ mod tests {
             exclusive: false,
             plugin_id: String::new(),
             plugin_bypassed: false,
+            visible: true,
         });
         state.channels.push(ChannelViewModel {
             session_id: None,
@@ -3656,6 +4370,7 @@ mod tests {
             exclusive: false,
             plugin_id: String::new(),
             plugin_bypassed: false,
+            visible: true,
         });
         assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Stream));
         assert_eq!(state.toggle_channel_bus(0), Some(BusKind::Monitor));
@@ -4158,6 +4873,7 @@ mod tests {
             exclusive: false,
             plugin_id: String::new(),
             plugin_bypassed: false,
+            visible: true,
         });
         let manager = Arc::new(rm_audio::plugins::PluginManager::native());
         state.attach_plugin_manager(Arc::clone(&manager));
@@ -4305,7 +5021,7 @@ mod tests {
         let mut block = vec![0.5_f32; 4];
         slot.process(&mut block, 2);
         assert_eq!(
-            slot.loaded_id(),
+            slot.loaded_id().as_deref(),
             Some(rm_audio::plugins::NATIVE_GAIN_ID)
         );
 
@@ -4681,6 +5397,560 @@ mod tests {
         assert_eq!(state.lock().profile.name, DEFAULT_PROFILE_NAME);
         ui.invoke_settings_closed();
         assert!(!state.lock().settings_open);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+
+    // ======================================================================
+    // §0.6 new-app notice, §3.3 visibility / devices / profiles, §0.9 recovery
+    // ======================================================================
+
+    /// Builds a state with `count` profile-backed channels named `App0..`.
+    fn state_with_channels(tag: &str, count: usize) -> (AppState, std::path::PathBuf) {
+        let root = temp_root(tag);
+        let paths = RustMixerPaths::under(&root);
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        for index in 0..count {
+            let guid = format!("g-{index}");
+            let name = format!("App{index}");
+            let mut profile = ChannelProfile::for_session(SessionGuid(guid.clone()));
+            profile.custom_name = Some(name.clone());
+            state.profile.channels.insert(guid.clone(), profile.clone());
+            state.channels.push(ChannelViewModel {
+                session_id: Some(SessionId::from_guid_str(&guid)),
+                session_guid: Some(guid),
+                name,
+                volume: 0.5,
+                peak_l: 0.0,
+                peak_r: 0.0,
+                muted: false,
+                clipped: false,
+                pending: false,
+                loop_warning: false,
+                has_error: false,
+                bus: BusKind::Monitor,
+                exclusive: false,
+                plugin_id: String::new(),
+                plugin_bypassed: false,
+                visible: true,
+            });
+        }
+        (state, root)
+    }
+
+    #[test]
+    fn hiding_a_channel_leaves_the_strip_row_without_muting_it() {
+        let (mut state, root) = state_with_channels("visibility-hide", 3);
+        assert_eq!(state.channel_model().len(), 3);
+        assert_eq!(state.hidden_channel_count(), 0);
+        assert!(state.hidden_channel_model().is_empty());
+
+        assert!(state.set_channel_visible(1, false));
+
+        // The strip row loses the channel, the mixer state is untouched.
+        let shown: Vec<String> = state
+            .channel_model()
+            .iter()
+            .map(|channel| channel.name.to_string())
+            .collect();
+        assert_eq!(shown, vec!["App0".to_owned(), "App2".to_owned()]);
+        assert!(!state.channels[1].visible);
+        assert!(!state.channels[1].muted);
+        assert!((state.channels[1].volume - 0.5).abs() < 1e-6);
+        // The profile remembers the choice.
+        assert!(!state.profile.channels["g-1"].visible);
+
+        // Settings lists the hidden channel by its index in the full list.
+        let hidden = state.hidden_channel_model();
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].index, 1);
+        assert_eq!(hidden[0].name.as_str(), "App1");
+        assert_eq!(state.hidden_channel_count(), 1);
+
+        // Showing it again restores the strip and the profile flag.
+        assert!(state.set_channel_visible(1, true));
+        assert_eq!(state.channel_model().len(), 3);
+        assert!(state.profile.channels["g-1"].visible);
+        assert!(state.hidden_channel_model().is_empty());
+
+        // Out-of-range indices change nothing.
+        assert!(!state.set_channel_visible(9, false));
+        assert!(!state.set_channel_visible(usize::MAX, false));
+        assert_eq!(state.channel_model().len(), 3);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hiding_a_channel_reaches_the_engine_and_survives_a_restart() {
+        use rm_audio::session::{SessionDescriptor, SessionRegistry};
+        use std::sync::atomic::Ordering;
+
+        let (mut state, root) = state_with_channels("visibility-engine", 1);
+        let registry = Arc::new(SessionRegistry::new());
+        let descriptor = SessionDescriptor::from_com("g-0", 77, "App0", "");
+        let live = registry.insert(&descriptor, BusKind::Monitor);
+        assert!(crate::audio_bridge::is_visible(&live));
+        state.attach_registry(Arc::clone(&registry));
+
+        assert!(state.set_channel_visible(0, false));
+        assert!(!crate::audio_bridge::is_visible(&live));
+        // The engine-side mute flag was never touched.
+        assert_eq!(live.muted.load(Ordering::Acquire), 0);
+
+        // Persisted and reloaded: the channel stays hidden (§3.3).
+        state.save_on_close().expect("save");
+        let reloaded =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true)
+                .expect("reload");
+        let channel = reloaded.profile.channels.get("g-0").expect("channel");
+        assert!(!channel.visible);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_app_raises_a_pending_channel_and_a_dismissible_notice() {
+        use rm_audio::types::SessionEvent;
+
+        let (mut state, root) = state_with_channels("new-app-notice", 0);
+        assert!(state.notice_text().is_none());
+
+        let event = SessionEvent::Appeared {
+            id: SessionId::from_guid_str("g-new"),
+            guid: SessionGuid("g-new".to_owned()),
+            pid: 4_242,
+            display_name: "Firefox".to_owned(),
+            exe_path: "firefox.exe".to_owned(),
+        };
+        assert!(state.apply_session_event(&event));
+
+        // §0.6 "Option C": pending state plus a non-intrusive notice naming
+        // the app; the notice is also shown on the status line.
+        assert!(state.channels[0].pending);
+        let notice = state.notice_text().expect("notice").to_owned();
+        assert!(notice.contains("Firefox"), "{notice}");
+        assert_eq!(state.status_text, notice);
+
+        // The banner is published to the window and can be dismissed.
+        let ui = crate::test_platform::new_window();
+        state.publish_notice(&ui);
+        assert!(ui.get_notice_visible());
+        assert_eq!(ui.get_notice_text().as_str(), notice);
+        assert!(state.dismiss_notice());
+        assert!(!state.dismiss_notice());
+        state.publish_notice(&ui);
+        assert!(!ui.get_notice_visible());
+        assert_eq!(ui.get_notice_text().as_str(), "");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_default_device_change_restarts_the_render_client_through_the_sink() {
+        use super::DeviceRestartSink;
+        use rm_audio::types::SessionEvent;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (mut state, root) = state_with_channels("device-change", 0);
+        let restarts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let restarts_for_sink = Arc::clone(&restarts);
+        let seen_for_sink = Arc::clone(&seen);
+        state.attach_device_restart_sink(
+            DeviceRestartSink::new(move |device_id| {
+                restarts_for_sink.fetch_add(1, Ordering::AcqRel);
+                seen_for_sink.lock().push(device_id.to_owned());
+                true
+            }),
+        );
+
+        let event = SessionEvent::DefaultDeviceChanged {
+            new_device_id: "speakers-2".to_owned(),
+        };
+        assert!(!state.apply_session_event(&event));
+        assert_eq!(restarts.load(Ordering::Acquire), 1);
+        assert_eq!(seen.lock().as_slice(), ["speakers-2".to_owned()]);
+        assert!(state.status_text.contains("speakers-2"));
+        assert!(state.status_text.contains("restarted"));
+        // The profile is not rewritten by a system-level device change.
+        assert_eq!(state.profile.monitor_device_id, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn without_an_engine_a_default_device_change_is_only_reported() {
+        use rm_audio::types::SessionEvent;
+
+        let (mut state, root) = state_with_channels("device-change-off", 0);
+        assert!(!state.apply_session_event(&SessionEvent::DefaultDeviceChanged {
+            new_device_id: "hdmi".to_owned(),
+        }));
+        assert!(state.status_text.contains("hdmi"), "{}", state.status_text);
+        assert!(!state.status_text.contains("restarted"), "{}", state.status_text);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn device_choices_reach_the_engine_the_profile_and_the_disk() {
+        use super::DeviceRestartSink;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (mut state, root) = state_with_channels("device-choice", 0);
+        let monitor = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stream = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let defaults = Arc::new(AtomicUsize::new(0));
+        let monitor_for_sink = Arc::clone(&monitor);
+        let stream_for_sink = Arc::clone(&stream);
+        let defaults_for_sink = Arc::clone(&defaults);
+        state.attach_device_restart_sink(
+            DeviceRestartSink::new(move |_| {
+                defaults_for_sink.fetch_add(1, Ordering::AcqRel);
+                false
+            })
+            .with_monitor_setter(move |device| monitor_for_sink.lock().push(device.to_owned()))
+            .with_stream_setter(move |device| {
+                stream_for_sink.lock().push(device.map(str::to_owned));
+            }),
+        );
+
+        state.set_monitor_device("  headset  ");
+        assert_eq!(monitor.lock().as_slice(), ["headset".to_owned()]);
+        assert_eq!(state.profile.monitor_device_id.as_deref(), Some("headset"));
+        assert_eq!(state.monitor_device_label(), "headset");
+        assert!(state.status_text.contains("headset"), "{}", state.status_text);
+
+        state.set_stream_device("usb-dac");
+        assert_eq!(stream.lock().as_slice(), [Some("usb-dac".to_owned())]);
+        assert_eq!(state.profile.stream_device_id.as_deref(), Some("usb-dac"));
+        assert_eq!(state.stream_device_label(), "usb-dac");
+
+        // Both choices were written to the profile file right away (§3.3).
+        let reloaded =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true)
+                .expect("reload");
+        assert_eq!(reloaded.profile.monitor_device_id.as_deref(), Some("headset"));
+        assert_eq!(reloaded.profile.stream_device_id.as_deref(), Some("usb-dac"));
+
+        // An empty id returns to the default device / the virtual device.
+        state.set_monitor_device("   ");
+        state.set_stream_device("");
+        assert_eq!(state.profile.monitor_device_id, None);
+        assert_eq!(state.profile.stream_device_id, None);
+        assert_eq!(monitor.lock().as_slice(), ["headset".to_owned(), String::new()]);
+        assert_eq!(
+            stream.lock().as_slice(),
+            [Some("usb-dac".to_owned()), None]
+        );
+        assert_eq!(state.monitor_device_label(), "(system default)");
+        assert_eq!(state.stream_device_label(), "(not configured)");
+        // The explicit choices never went through the default-device handler.
+        assert_eq!(defaults.load(Ordering::Acquire), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_output_device_edits_update_the_draft_and_the_profile() {
+        let (mut state, root) = state_with_channels("settings-devices", 0);
+        let ui = crate::test_platform::new_window();
+        state.open_settings();
+        state.publish_settings(&ui);
+        assert_eq!(ui.get_settings_monitor_device().as_str(), "");
+        assert_eq!(ui.get_settings_stream_device().as_str(), "");
+        // The bus headers show what the profile says: no device configured.
+        assert_eq!(ui.get_monitor_device().as_str(), "(system default)");
+        assert_eq!(ui.get_stream_device().as_str(), "(not configured)");
+        // The export path is proposed from the data directory on first open.
+        let proposed_path = state.default_export_path();
+        let proposed = proposed_path.display().to_string();
+        assert_eq!(ui.get_settings_export_path().as_str(), proposed);
+        // `Path::ends_with` compares components, not characters, so the same
+        // expectation holds with the Windows separator (`exports\Default.toml`).
+        assert!(proposed_path.ends_with("exports/Default.toml"), "{proposed}");
+
+        state.set_settings_monitor_device("headset");
+        state.set_settings_stream_device("capture-card");
+        state.publish_settings(&ui);
+        assert_eq!(ui.get_settings_monitor_device().as_str(), "headset");
+        assert_eq!(ui.get_settings_stream_device().as_str(), "capture-card");
+        assert_eq!(ui.get_monitor_device().as_str(), "headset");
+        assert_eq!(ui.get_stream_device().as_str(), "capture-card");
+        // The Settings status line reports the applied change.
+        assert!(!ui.get_settings_status().as_str().is_empty());
+        assert_eq!(state.settings_monitor_device, "headset");
+        assert_eq!(state.settings_stream_device, "capture-card");
+
+        // Reopening the panel re-reads the profile, so a stale draft cannot
+        // overwrite the stored choice.
+        state.settings_monitor_device = "stale".to_owned();
+        state.open_settings();
+        assert_eq!(state.settings_monitor_device, "headset");
+        assert_eq!(state.settings_stream_device, "capture-card");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn profiles_can_be_exported_as_toml_or_json_from_settings() {
+        let (mut state, root) = state_with_channels("export", 1);
+        state.profile.monitor_device_id = Some("headset".to_owned());
+
+        let toml_target = root.join("out").join("Copy.toml");
+        state.set_settings_export_path(&toml_target.display().to_string());
+        assert!(state.export_settings_profile());
+        let text = std::fs::read_to_string(&toml_target).expect("exported toml");
+        assert!(text.contains("monitor_device_id = \"headset\""), "{text}");
+        assert!(state.settings_status.contains("Copy.toml"), "{}", state.settings_status);
+
+        let json_target = root.join("out").join("Copy.json");
+        state.set_settings_export_path(&format!("  {}  ", json_target.display()));
+        assert!(state.export_settings_profile());
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_target).expect("exported json"))
+                .expect("json");
+        assert_eq!(value["monitor_device_id"], "headset");
+
+        // An empty path falls back to the proposed default path, so one click
+        // always writes a file.
+        let default_target = state.default_export_path();
+        state.set_settings_export_path("   ");
+        assert!(state.export_settings_profile());
+        assert!(default_target.exists());
+        assert_eq!(state.settings_export_path, default_target.display().to_string());
+
+        // A target that cannot be written is reported, never panics (§4.5).
+        let blocker = root.join("blocker");
+        std::fs::write(&blocker, "file").expect("blocker");
+        state.set_settings_export_path(&blocker.join("Copy.toml").display().to_string());
+        assert!(!state.export_settings_profile());
+        assert!(!state.settings_status.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleting_a_profile_never_removes_the_active_one() {
+        let (mut state, root) = state_with_channels("delete-profile", 0);
+        // The active profile is on disk too (startup writes it on close), plus
+        // a second one.
+        state.save_on_close().expect("save active");
+        state.save_profile_as("Streaming").expect("save as");
+        state.switch_profile(DEFAULT_PROFILE_NAME).expect("switch back");
+        assert!(root.join("profiles").join("Streaming.toml").exists());
+
+        let remaining = state.delete_profile_named("Streaming").expect("delete");
+        assert!(!remaining.iter().any(|name| name == "Streaming"));
+        assert!(!root.join("profiles").join("Streaming.toml").exists());
+
+        // The active profile is refused: the mixer needs it on disk.
+        let refused = state.delete_profile_named(DEFAULT_PROFILE_NAME);
+        assert!(matches!(
+            refused,
+            Err(rm_config::ConfigError::InvalidProfileName { .. })
+        ));
+        assert!(root.join("profiles").join("Default.toml").exists());
+
+        // An invalid name never reaches the file system.
+        assert!(state.delete_profile_named("../evil").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deleting_through_the_settings_list_reports_the_reason() {
+        let (mut state, root) = state_with_channels("settings-delete", 0);
+        state.save_on_close().expect("save active");
+        state.save_profile_as("Gaming").expect("save as");
+        state.switch_profile(DEFAULT_PROFILE_NAME).expect("switch back");
+
+        let names = state.available_profiles();
+        let active_index = names.iter().position(|n| n == DEFAULT_PROFILE_NAME).expect("active");
+        let other_index = names.iter().position(|n| n == "Gaming").expect("other");
+
+        // Deleting the active profile is refused with a translated reason.
+        assert!(!state.delete_settings_profile(active_index));
+        assert!(root.join("profiles").join("Default.toml").exists());
+        assert!(!state.settings_status.is_empty());
+
+        // Deleting the other one removes the file and says so.
+        assert!(state.delete_settings_profile(other_index));
+        assert!(!root.join("profiles").join("Gaming.toml").exists());
+        assert!(state.settings_status.contains("Gaming"), "{}", state.settings_status);
+
+        // An index past the end changes nothing.
+        assert!(!state.delete_settings_profile(99));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn crash_recovery_is_logged_and_reported_on_the_status_line() {
+        use rm_audio::types::SessionEvent;
+
+        let (mut state, root) = state_with_channels("crash-recovery", 2);
+        assert!(state.crash_recovery_log().is_none());
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+
+        let path = state.record_crash_recovery(now).expect("crash log entry");
+        assert_eq!(path, root.join("logs").join("crash.log"));
+        let contents = std::fs::read_to_string(&path).expect("read crash.log");
+        assert!(contents.contains("\"event\":\"crash_recovery\""), "{contents}");
+        assert!(contents.contains("\"channels\":2"), "{contents}");
+        assert_eq!(state.crash_recovery_log(), Some(path.as_path()));
+
+        // §0.9: the event is shown in the UI and names the log file.
+        let _ = state.apply_session_event(&SessionEvent::CrashRecovered);
+        assert!(state.status_text.starts_with("recovered from crash"), "{}", state.status_text);
+        assert!(state.status_text.contains("crash.log"), "{}", state.status_text);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn crash_recovery_without_a_log_file_still_reports_the_recovery() {
+        use rm_audio::types::SessionEvent;
+
+        let (mut state, root) = state_with_channels("crash-recovery-nolog", 0);
+        assert!(state.crash_recovery_log().is_none());
+        let _ = state.apply_session_event(&SessionEvent::CrashRecovered);
+        assert_eq!(state.status_text, "recovered from crash");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_broken_profile_is_set_aside_and_dumped_without_stopping_startup() {
+        let root = temp_root("broken-profile");
+        let paths = RustMixerPaths::under(&root);
+        std::fs::create_dir_all(&paths.profiles).expect("profiles dir");
+        std::fs::write(paths.profiles.join("Default.toml"), "not toml ===").expect("write broken");
+
+        let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
+        let recovery = state.profile_recovery().expect("recovery").clone();
+        assert!(recovery.reason.contains("parse error"), "{}", recovery.reason);
+        let preserved = recovery.preserved_at.clone().expect("preserved file");
+        assert!(preserved.exists());
+        // §0.9: a crash dump keeps the reason next to the broken file.
+        let dump = recovery.crash_dump.clone().expect("crash dump");
+        assert!(dump.starts_with(&root.join("backups").join("crash")), "{dump:?}");
+        let body = std::fs::read_to_string(&dump).expect("read dump");
+        assert!(body.contains("\"event\":\"crash_recovery\""), "{body}");
+        assert!(body.contains("parse error"), "{body}");
+        // The notice and the status line both explain what happened.
+        assert!(state.notice_text().is_some_and(|text| text.contains("Default.toml.corrupt")));
+        assert!(state.status_text.contains("defaults restored"), "{}", state.status_text);
+
+        // The recovery entry mentions the broken profile too.
+        state
+            .record_crash_recovery(std::time::SystemTime::now())
+            .expect("crash log");
+        let log = std::fs::read_to_string(root.join("logs").join("crash.log")).expect("log");
+        assert!(log.contains("previous run did not close cleanly; Profile parse error"), "{log}");
+        assert!(log.contains("Default.toml.corrupt-"), "{log}");
+        assert!(log.contains("\"channels\":0"), "{log}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_callbacks_for_devices_and_profiles_drive_the_state() {
+        let root = temp_root("settings-callbacks");
+        let state = Arc::new(Mutex::new(
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state"),
+        ));
+        let ui = crate::test_platform::new_window();
+        super::wire_settings_callbacks(&ui, Arc::clone(&state));
+
+        ui.invoke_settings_open_requested();
+        assert!(ui.get_settings_open());
+
+        ui.invoke_settings_monitor_device_changed("headset".into());
+        assert_eq!(state.lock().profile.monitor_device_id.as_deref(), Some("headset"));
+        assert_eq!(ui.get_settings_monitor_device().as_str(), "headset");
+        assert_eq!(ui.get_monitor_device().as_str(), "headset");
+        assert!(ui.get_status_text().as_str().contains("headset"));
+
+        ui.invoke_settings_stream_device_changed("usb-dac".into());
+        assert_eq!(state.lock().profile.stream_device_id.as_deref(), Some("usb-dac"));
+        assert_eq!(ui.get_stream_device().as_str(), "usb-dac");
+
+        ui.invoke_settings_export_path_changed(
+            root.join("export.toml").display().to_string().as_str().into(),
+        );
+        ui.invoke_settings_profile_export_requested();
+        assert!(root.join("export.toml").exists());
+
+        // A second profile appears in the list and can be deleted again.
+        {
+            let mut guard = state.lock();
+            guard.save_profile_as("Gaming").expect("save as");
+            guard.switch_profile(DEFAULT_PROFILE_NAME).expect("switch back");
+        }
+        ui.invoke_settings_open_requested();
+        assert!(ui.get_settings_profiles().iter().any(|entry| entry.name.as_str() == "Gaming"));
+        let names = state.lock().available_profiles();
+        let index = names.iter().position(|name| name == "Gaming").expect("index");
+        ui.invoke_settings_profile_delete_requested(i32::try_from(index).expect("index"));
+        assert!(!root.join("profiles").join("Gaming.toml").exists());
+        assert!(!ui.get_settings_profiles().iter().any(|entry| entry.name.as_str() == "Gaming"));
+
+        // Deleting the active profile through the UI is refused.
+        let names = state.lock().available_profiles();
+        let active = names
+            .iter()
+            .position(|name| name == DEFAULT_PROFILE_NAME)
+            .expect("active");
+        ui.invoke_settings_profile_delete_requested(i32::try_from(active).expect("index"));
+        assert!(root.join("profiles").join("Default.toml").exists());
+
+        // An out-of-range index is ignored.
+        ui.invoke_settings_profile_delete_requested(-1);
+        ui.invoke_settings_profile_delete_requested(9_999);
+        assert!(root.join("profiles").join("Default.toml").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hidden_channels_are_listed_and_restored_through_the_settings_callback() {
+        let root = temp_root("hidden-callback");
+        let paths = RustMixerPaths::under(&root);
+        let state = Arc::new(Mutex::new(
+            AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state"),
+        ));
+        {
+            let mut guard = state.lock();
+            for index in 0..2 {
+                let guid = format!("g-{index}");
+                let mut profile = ChannelProfile::for_session(SessionGuid(guid.clone()));
+                profile.custom_name = Some(format!("App{index}"));
+                guard.profile.channels.insert(guid.clone(), profile.clone());
+                guard.channels.push(ChannelViewModel {
+                    session_id: Some(SessionId::from_guid_str(&guid)),
+                    session_guid: Some(guid),
+                    name: format!("App{index}"),
+                    volume: 1.0,
+                    peak_l: 0.0,
+                    peak_r: 0.0,
+                    muted: false,
+                    clipped: false,
+                    pending: false,
+                    loop_warning: false,
+                    has_error: false,
+                    bus: BusKind::Monitor,
+                    exclusive: false,
+                    plugin_id: String::new(),
+                    plugin_bypassed: false,
+                    visible: true,
+                });
+            }
+            assert!(guard.set_channel_visible(0, false));
+        }
+        let ui = crate::test_platform::new_window();
+        super::wire_settings_callbacks(&ui, Arc::clone(&state));
+        state.lock().publish_settings(&ui);
+
+        assert_eq!(ui.get_settings_hidden_channels().row_count(), 1);
+        assert_eq!(ui.get_settings_hidden_channels().row_data(0).expect("row").index, 0);
+
+        ui.invoke_settings_channel_shown(0);
+        assert!(state.lock().channels[0].visible);
+        assert_eq!(ui.get_channels().row_count(), 2);
+        assert_eq!(ui.get_settings_hidden_channels().row_count(), 0);
+
+        // An invalid index is ignored.
+        ui.invoke_settings_channel_shown(-1);
+        ui.invoke_settings_channel_shown(42);
+        assert_eq!(ui.get_channels().row_count(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

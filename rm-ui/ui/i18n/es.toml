@@ -6,12 +6,19 @@
 [app]
 name = "RustMixer"
 status-ready = "listo"
+# Línea de estado mostrada tras un cierre inesperado de la ejecución anterior (§0.9).
+crash-recovered = "recuperado tras un cierre inesperado"
+# Etiqueta de la ruta del registro añadida a la línea de estado.
+log = "registro"
 
 [bus]
 monitor = "Bus Monitor"
 stream = "Bus Stream"
 monitor-placeholder = "(dispositivo predeterminado)"
 stream-placeholder = "(sin configurar)"
+# Línea de estado tras cambiar un dispositivo de salida en Ajustes (§3.3).
+monitor-changed = "dispositivo monitor cambiado"
+stream-changed = "dispositivo stream cambiado"
 # Se muestra en lugar del nombre del dispositivo cuando la captura por proceso
 # no está disponible (build de Windows < 20348).
 stream-unavailable = "Stream: no disponible en esta versión de Windows"
@@ -22,6 +29,8 @@ mute = "S"
 pending = "pendiente"
 loop-warning = "! BUCLE"
 unknown = "Desconocido"
+# Aviso no intrusivo para una app nueva detectada (spec §0.6, "Option C").
+new-session = "App nueva: {name} — aún sin configurar"
 
 [settings]
 title = "Ajustes"
@@ -51,3 +60,12 @@ status-error = "Valor no válido"
 diag-enabled = "grabación WAV de diagnóstico activada (requiere la feature 'diagnostics')"
 diag-disabled = "grabación WAV de diagnóstico desactivada"
 profile-saved = "perfil guardado"
+hidden-channels = "Canales ocultos"
+show = "Mostrar"
+monitor-device = "Dispositivo monitor"
+stream-device = "Dispositivo stream"
+profile-export = "Exportar perfil"
+profile-delete = "Borrar"
+profile-deleted = "perfil borrado"
+profile-delete-active = "El perfil activo no se puede borrar"
+profile-exported = "perfil exportado"

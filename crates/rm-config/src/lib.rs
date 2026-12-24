@@ -39,14 +39,17 @@ pub mod profile;
 pub mod types;
 
 pub use backup::{
-    backup_profile_on_close, prune_crash_dumps, prune_dir, prune_on_startup, prune_sessions,
-    write_crash_dump, PruneReport,
+    append_crash_recovery_log, backup_profile_on_close, crash_logs_to_prune,
+    crash_recovery_log_entry, is_rotated_crash_log_name, prune_crash_dumps,
+    prune_dir, prune_on_startup, prune_sessions, rotate_crash_log, write_crash_dump, PruneReport,
+    CRASH_LOG_NAME, MAX_CRASH_LOG_FILES,
 };
 pub use error::ConfigError;
 pub use profile::{
-    delete_profile, list_profiles, load_or_default, load_profile, parse_profile, profile_path,
-    save_profile, save_profile_as, serialize_profile, validate_profile_name,
-    CURRENT_FORMAT_VERSION,
+    delete_profile, export_profile, list_profiles, load_or_default, load_or_recover, load_profile,
+    parse_profile,
+    preserve_corrupt_profile, profile_path, save_profile, save_profile_as, serialize_profile,
+    validate_profile_name, ProfileLoad, CORRUPT_PROFILE_SUFFIX, CURRENT_FORMAT_VERSION,
 };
 pub use types::{
     AppProfile, BackupConfig, BusKind, ChannelProfile, HotkeyMap, RustMixerPaths, SessionGuid,

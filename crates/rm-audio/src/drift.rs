@@ -20,9 +20,12 @@
 //!
 //! The ratio is clamped to `1.0 ± [`MAX_RELATIVE_RATIO_DELTA`]` (0.5 %), three
 //! orders of magnitude above real crystal drift, so the correction is
-//! inaudible. When the Monitor and Stream endpoints are the *same* device no
-//! resampling is needed and the Stream path stays a plain pass-through
-//! ([`stream_needs_drift_correction`] answers that question for the engine).
+//! inaudible. The correction is on by default: with no Stream device in the
+//! profile the Stream Bus renders to the `"RustMixer Stream"` virtual device,
+//! whose clock is not the Monitor Bus endpoint's. When both buses are pinned to
+//! the *same* endpoint no resampling is needed and the Stream path stays a
+//! plain pass-through ([`stream_needs_drift_correction`] answers that question
+//! for the engine).
 
 // Float arithmetic and usize↔f64 conversions are intrinsic to the resampling
 // ratio controller; the module-level allow matches the DSP stages' policy
@@ -73,22 +76,48 @@ pub const DRIFT_TARGET_FILL_FRAMES: usize =
 /// monitor y stream van al mismo device; activado solo cuando apuntan a
 /// diferentes dispositivos físicos").
 ///
-/// An empty `monitor_device_id` and a `None`/empty `stream_device_id` both
-/// resolve to the system default endpoint, i.e. the same device.
+/// * No Stream device configured (`None` or empty): the Stream Bus thread
+///   renders to the `"RustMixer Stream"` virtual device, an endpoint of its
+///   own next to the Monitor Bus default endpoint, so correction is **on**.
+///   It is off only when the Monitor Bus was explicitly pointed at the same
+///   virtual device.
+/// * Stream device configured: correction is on unless the Monitor Bus renders
+///   to the very same endpoint (both ids set and equal).
+///
+/// Uses `config.monitor_device_id`; see [`stream_needs_drift_correction_for`]
+/// for a Monitor endpoint chosen at runtime.
 #[must_use]
 pub fn stream_needs_drift_correction(config: &AudioEngineConfig) -> bool {
+    stream_needs_drift_correction_for(config, &config.monitor_device_id)
+}
+
+/// Like [`stream_needs_drift_correction`], but for a Monitor Bus endpoint that
+/// was selected at runtime ([`crate::engine::AudioEngine::set_monitor_device`]).
+///
+/// An empty `monitor_device_id` in `config` does not imply the default endpoint
+/// any more once the user picked a device, so the drift decision has to use the
+/// endpoint the render loop actually opens (§3.1 hot changes).
+#[must_use]
+pub fn stream_needs_drift_correction_for(
+    config: &AudioEngineConfig,
+    monitor_device_id: &str,
+) -> bool {
     let stream = config
         .stream_device_id
         .as_deref()
         .filter(|id| !id.is_empty());
     let Some(stream_id) = stream else {
         // No Stream device configured: the Stream thread renders to the
-        // system default endpoint, the same one the Monitor Bus uses.
-        return false;
+        // `"RustMixer Stream"` virtual device (engine config default), which
+        // has its own clock next to the Monitor Bus endpoint. Correction is
+        // needed unless the Monitor Bus was explicitly pointed at the same
+        // virtual device.
+        return monitor_device_id != crate::types::STREAM_VIRTUAL_DEVICE_NAME;
     };
-    // An empty `monitor_device_id` names the default endpoint, which every
-    // non-empty `stream_id` differs from.
-    config.monitor_device_id.as_str() != stream_id
+    // An empty Monitor id names the default endpoint, which never equals a
+    // configured Stream id. Two explicit ids are the same device only when
+    // they are equal.
+    monitor_device_id != stream_id
 }
 
 /// Pure proportional controller that maps a queue fill level to a resampling
@@ -449,7 +478,8 @@ pub const DRIFT_SAMPLE_RATE_HZ: u32 = SAMPLE_RATE_HZ;
 )]
 mod tests {
     use super::{
-        stream_needs_drift_correction, DriftController, DriftResampler,
+        stream_needs_drift_correction, stream_needs_drift_correction_for, DriftController,
+        DriftResampler,
         DRIFT_PROPORTIONAL_GAIN, DRIFT_TARGET_FILL_FRAMES, MAX_RELATIVE_RATIO_DELTA,
     };
     use crate::mixer::STEREO_CHANNELS;
@@ -504,13 +534,17 @@ mod tests {
     }
 
     #[test]
-    fn drift_is_only_needed_when_the_endpoints_differ() {
-        let mut config = AudioEngineConfig::default();
-        // Default configuration: both buses target the default endpoint.
-        assert!(!stream_needs_drift_correction(&config));
+    fn drift_is_on_for_the_default_configuration() {
+        // No Stream device: the Stream thread renders to the "RustMixer
+        // Stream" virtual device, an endpoint of its own, so its clock can
+        // drift against the Monitor Bus endpoint and must be corrected.
+        let config = AudioEngineConfig::default();
+        assert!(stream_needs_drift_correction(&config));
+    }
 
-        // Stream device configured while the Monitor Bus stays on default:
-        // different endpoints → drift correction on.
+    #[test]
+    fn drift_is_off_only_when_both_buses_name_the_same_endpoint() {
+        let mut config = AudioEngineConfig::default();
         config.stream_device_id = Some("stream-device".to_owned());
         assert!(stream_needs_drift_correction(&config));
 
@@ -522,11 +556,32 @@ mod tests {
         config.monitor_device_id = "monitor-device".to_owned();
         assert!(stream_needs_drift_correction(&config));
 
-        // An empty Stream id means the default endpoint, which never differs
-        // from a Monitor Bus that is also on the default.
-        config.monitor_device_id = String::new();
+        // A Monitor Bus pointed at the virtual device the Stream Bus uses by
+        // default is the same endpoint, so an empty Stream id needs no drift.
+        config.monitor_device_id = crate::types::STREAM_VIRTUAL_DEVICE_NAME.to_owned();
+        config.stream_device_id = None;
+        assert!(!stream_needs_drift_correction(&config));
         config.stream_device_id = Some(String::new());
         assert!(!stream_needs_drift_correction(&config));
+    }
+
+    #[test]
+    fn drift_for_uses_the_runtime_monitor_endpoint() {
+        let mut config = AudioEngineConfig::default();
+        config.stream_device_id = Some("shared-endpoint".to_owned());
+        // The profile leaves the Monitor Bus on the default endpoint.
+        assert!(stream_needs_drift_correction(&config));
+        // The user then picks the very endpoint the Stream Bus renders to.
+        assert!(!stream_needs_drift_correction_for(&config, "shared-endpoint"));
+        assert!(stream_needs_drift_correction_for(&config, "other-endpoint"));
+        // The virtual default of the Stream Bus is a separate endpoint from
+        // any Monitor device except itself.
+        let default = AudioEngineConfig::default();
+        assert!(stream_needs_drift_correction_for(&default, "speakers"));
+        assert!(!stream_needs_drift_correction_for(
+            &default,
+            crate::types::STREAM_VIRTUAL_DEVICE_NAME
+        ));
     }
 
     #[test]

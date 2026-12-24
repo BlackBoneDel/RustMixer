@@ -76,37 +76,41 @@ Todas están justificadas y son reversibles en una línea:
    `mutate.py` hace mutation testing. El workspace `tools/linux-verify/`
    referencia las fuentes reales (`[lib] path = "../../../../crates/..."`) y
    compila las dependencias Windows/GUI contra stubs de API exacta en
-   `tools/linux-verify/stubs/` (`windows`, `slint`, `global_hotkey`,
-   `tracing_subscriber`, `ringbuf`, `rubato`, `parking_lot`, `once_cell`,
-   `atomic_float`). Cobertura actual: **1438 tests unitarios en 19 ejecuciones**
-   (rm-dsp 63, rm-audio 117, rm-audio con `clap-plugins` 132, rm-config 33,
-   rm-ipc 24, rm-chat 2 sin feature / 36 con `chat`, rm-watchdog 3, rm-ui 53
-   base, 61 con `ipc-api`, 57 con `soundboard`, 68 con `soundboard,ipc-api`, 53
-   con `exclusive-mode`, 62 con `exclusive-mode,ipc-api`, 68 con `chat`, 76 con
-   `chat,ipc-api`, 56 con `clap-plugins`, 64 con `clap-plugins,ipc-api`) y
-   **358/358 mutantes muertos** en `mutate.py`, en quince oleadas: constantes de spec, clamps, signos,
-   comparaciones de frontera y validación de formato; procesado DSP (techo del
-   limitador, umbral de puerta, pendiente y rodilla del compresor, histéresis
-   de ducking, profundidad del de-esser, orden de la cadena, enrutado/silencio/
-   mute del mezclador, anillo SPSC, retención de clip); motor (umbral de clip,
-   medidores RMS/pico y clamp, mute y clamp de los másteres de ambos buses,
-   clamp de salida, bloques del Stream Bus, captura con pid 0, marcador del
-   watchdog, guardado al cerrar de la UI, poda y guardado de perfiles); y
-   estado de UI/IPC (espejo de fader/mute al motor, persistencia del bus,
-   perfil activo al cambiar, alias `control`, dígitos de hotkey, tope de
-   respuestas IPC, guid vacío en `SetVolume`, idioma por defecto, valores
-   iniciales de `ChannelProfile`/`ChannelState`); y la superficie `ipc-api`
-   (handler `Ping`/`GetState`/`SetMasterVol`/`SetVolume`/`MuteSession`,
-   respuestas de error para bus/sesión desconocidos y volúmenes no finitos),
-   además del puente de audio, `process.rs`, detección de OBS, longitud máxima
-   del nombre de perfil, medidor RMS derecho y entrega única del consumidor de
-   captura; y la última oleada cubre `rm-chat` (`irc.rs`, `config.rs`,
-   `client.rs`, `transport.rs`, `tcp.rs`, `runtime.rs` con transporte TCP en
-   loopback), el puente `rm-ui/src/chat.rs`, la barra `ChatBar` y el comando
-   IPC `set_chat_channel` (feature `chat` on/off). No hay `clippy`, `rustfmt`, ni
-   compilación para target Windows/MSVC, ni `slint`/`windows` reales
-   compilados: las ramas `#[cfg(windows)]` y el código `.slint` se revisaron a
-   mano contra las firmas documentadas de windows-rs 0.62.2 y Slint 1.19.1.
+   `tools/linux-verify/stubs/` (`windows`, `windows_core`, `slint`,
+   `global_hotkey`, `tracing_subscriber`, `ringbuf`, `parking_lot`, `once_cell`,
+   `atomic_float`); `rubato` 0.16.2 es real (ver desviación 27). Cobertura
+   actual: **19 ejecuciones y 2024 tests unitarios** — el desglose
+   por crate y combinación de features está en §5 («Estado final de
+   verificación») y en `tools/linux-verify/README.md` — y **430/430 mutantes muertos** en
+   `mutate.py`, repartidos en dieciséis oleadas: constantes de spec, clamps,
+   signos y comparaciones de frontera; procesado DSP (techo del limitador,
+   umbral de puerta, pendiente y rodilla del compresor, histéresis de ducking,
+   profundidad del de-esser, orden de la cadena, enrutado/silencio/mute del
+   mezclador, anillo SPSC, retención de clip); motor (umbral de clip, medidores
+   RMS/pico y clamp, mute y clamp de los másteres de ambos buses, clamp de
+   salida, bloques del Stream Bus, captura con pid 0, marcador del watchdog,
+   poda y guardado de perfiles); estado de UI/IPC (espejo de fader/mute al
+   motor, persistencia del bus, perfil activo al cambiar, alias `control`,
+   dígitos de hotkey, tope de respuestas IPC, guid vacío en `SetVolume`, idioma
+   por defecto, valores iniciales de `ChannelProfile`/`ChannelState`);
+   superficie `ipc-api` (handlers, errores de bus/sesión desconocidos y
+   volúmenes no finitos); puente de audio, `process.rs`, detección de OBS,
+   longitud máxima del nombre de perfil y entrega única del consumidor de
+   captura; `rm-chat` completo (IRC, configuración, cliente, transporte TCP en
+   loopback, runtime, barra `ChatBar` y comando IPC); ajuste de deriva con
+   `rubato`; auto-configuración de sesiones y aviso OBS; arranque con Windows y
+   línea de comandos; VU meters en dBFS; i18n y temas; grabador WAV de
+   diagnóstico; Ajustes (tema, idioma, vista, umbrales, diagnóstico, atajos y
+   perfiles) y, en la última oleada (m400–m430), el cliente de render con
+   reintento, la conmutación de deriva en vivo, el dispositivo del Stream Bus,
+   `ChannelProfile::visible`, la exportación de perfil, la rotación del
+   `crash.log`, los topes del panel de Ajustes y la validación de los comandos
+   IPC nuevos. No hay `clippy`, `rustfmt`, ni compilación para target
+   Windows/MSVC, ni `slint`/`windows` reales compilados: las ramas
+   `#[cfg(windows)]` y el código `.slint` se revisaron a mano contra las firmas
+   documentadas de windows-rs 0.62.2 y Slint 1.19.1 (y los símbolos que Rust
+   usa de la ventana se contrastaron además con un script contra `main.slint` y
+   `models.slint`, ver §5).
 8. **`rm-ui/src/main.rs`**: el código generado por `slint::include_modules!()`
    se incluye dentro de `mod ui` con lints relajados solo para ese módulo; el
    binario conserva la política `deny` canónica.
@@ -313,11 +317,17 @@ Todas están justificadas y son reversibles en una línea:
     persisten en el perfil (selección efímera de sesión).
 
 27. **Corrección de deriva Monitor↔Stream con `rubato` real (§0.5 hilo #4, §1):**
+    > **Actualizada por la desviación 42:** la decisión de corregir ya **no** es
+    > "con ambos en el endpoint por defecto no se remuestrea". Ahora la
+    > corrección está **activada por defecto** y se reevalúa en caliente cada
+    > vez que cambia un endpoint; el único caso sin remuestreo es que el
+    > Monitor Bus apunte al mismo dispositivo virtual del Stream Bus, o que
+    > ambos buses estén fijados al mismo endpoint.
     `crates/rm-audio/src/drift.rs` implementa el `SlipResampler` que el
     documento canónico exige cuando el Monitor Bus y el Stream Bus apuntan a
     endpoints distintos (`drift::stream_needs_drift_correction`, comparación de
-    `monitor_device_id` con `stream_device_id`; con ambos en el endpoint por
-    defecto no se remuestrea). Es un `rubato::SincFixedOut` de bloques de 480
+    `monitor_device_id` con `stream_device_id`; la regla exacta actual está en
+    la desviación 42). Es un `rubato::SincFixedOut` de bloques de 480
     frames estéreo (sinc de 64 taps, ventana Blackman-Harris², sobremuestreo 16,
     corte 0.95, interpolación cúbica; ~33 µs por bloque, 0.3 % del presupuesto
     de 10 ms) con un **controlador proporcional** `DriftController` que fija el
@@ -535,7 +545,8 @@ Todas están justificadas y son reversibles en una línea:
 
 39. **Ajustes (Settings UI), `UiTheme::System` real y watchdog lanzado (§0.6, §0.8, §0.9, §0.11):**
     - **Settings UI:** nuevo overlay `rm-ui/ui/components/settings_panel.slint`
-      (`SettingsPanel`, 620×400) montado en `main.slint` sobre `settings-open`
+      (`SettingsPanel`, 620×500 desde la desviación 47) montado en
+      `main.slint` sobre `settings-open`
       y abierto con el botón **Settings** de la cabecera. Edita el perfil
       activo: tema (`Dark`/`Light`/`System`/`Custom` + ruta `palette.toml`),
       idioma (`en`/`es`), modo de vista (`FullColumn`/`Compact`/`Mini`),
@@ -553,8 +564,8 @@ Todas están justificadas y son reversibles en una línea:
       `step_backup_files`, `toggle_diagnostic_wav`, `set_hotkey`/
       `take_hotkeys_dirty`, `set_settings_profile_name`/
       `save_settings_profile_as`/`choose_settings_profile` y
-      `publish_settings` (llamado desde `sync_to_window` y, con el panel
-      abierto, desde `refresh_meters`). Un cambio de atajo marca
+      `publish_settings` (llamado siempre desde `sync_to_window` y, con el
+      panel abierto, desde `refresh_meters`). Un cambio de atajo marca
       `settings_hotkeys_dirty` y el timer de UI llama a
       `HotkeyManager::replace` en el siguiente tick (mismo hilo que creó el
       gestor). Textos traducidos en `ui/i18n/{en,es}.toml` (`[settings]`).
@@ -612,6 +623,219 @@ Todas están justificadas y son reversibles en una línea:
     binarios. Por limitación del sandbox (sin cargo ni crates.io) ese workflow
     es el entorno de compilación real.
 
+41. **Cliente de render con reintento y reinicio en caliente (§3.1):** el
+    documento canónico dice que ante un cambio de dispositivo hay que
+    "reiniciar el cliente de render" y nada más. Detalles que hubo que fijar:
+    - **Archivo propio:** la política de apertura/reintento vive en
+      `crates/rm-audio/src/wasapi/output.rs` (nuevo, §6.5) con los traits
+      `OutputEndpoint` (un cliente de render abierto) y `OutputOpener`
+      (abre un endpoint por id, vacío = dispositivo por defecto), y el bucle
+      `run_output_loop`. `wasapi/render.rs` conserva el cliente WASAPI real.
+    - **Política de reintento:** una apertura fallida se registra y se
+      reintenta cada `REOPEN_RETRY_DELAY_MS = 1000 ms` (igual que
+      `render::RENDER_RETRY_DELAY_MS`) sin límite de intentos, hasta que se
+      pida parar: el Monitor Bus queda en silencio pero la aplicación sigue
+      viva (§4.5 y §9.2 prohíben abortar).
+    - **Cuándo se reinicia:** `OutputControl::request_restart()` incrementa una
+      generación que el bucle observa en el siguiente poll
+      (`OUTPUT_POLL_MS = 10 ms`); el endpoint viejo se suelta antes de abrir el
+      nuevo y el id se vuelve a leer en cada reapertura (por eso
+      `device_id` es un `Fn() -> String`). Un fallo de *render* también vuelve
+      al bucle, que reabre.
+    - `AudioEngine::set_monitor_device(id)` solo pide reinicio si el id cambió
+      de verdad; `on_default_device_changed(id)` no reinicia cuando el perfil
+      tiene un `monitor_device_id` explícito (la elección del usuario manda) y
+      deja el id efectivo en vacío (sigue al dispositivo por defecto del
+      sistema). La UI recibe el aviso por `DeviceRestartSink`
+      (`app::DeviceRestartSink::new(..).with_monitor_setter(..).with_stream_setter(..)`).
+
+42. **Stream Bus con dispositivo intercambiable y deriva conmutada en caliente
+    (§1, §0.5 hilo #4, §3.3):** sustituye el criterio de la desviación 27.
+    - **Dispositivo del Stream Bus:** `AudioEngine::set_stream_device(Option<&str>)`
+      guarda el id (espacios recortados; vacío/`None` = dispositivo virtual
+      `"RustMixer Stream"`, `STREAM_VIRTUAL_DEVICE_NAME`) y, si el hilo #4 está
+      corriendo, lo **detiene y lo vuelve a lanzar** sobre el endpoint nuevo: el
+      hilo renderiza a un único endpoint durante toda su vida. La cola de
+      bloques y la mezcla son compartidas, así que solo se pierden los pocos
+      milisegundos del cambio; `stop()` vuelve a crear la cola del Stream Bus.
+      Si el motor no está arrancado, la elección se guarda y se aplica en el
+      siguiente `start()`.
+    - **Corrección de deriva activada por defecto:** `stream_needs_drift_correction_for(config, monitor_device_id)`
+      decide con el endpoint que el Monitor Bus abre *ahora*: sin dispositivo de
+      Stream configurado el hilo renderiza al dispositivo virtual, que tiene su
+      propio reloj, así que **se corrige**; solo se deja de corregir si el
+      Monitor apunta explícitamente a ese mismo dispositivo virtual, o si ambos
+      buses están fijados al mismo id. (Nota: la spec dice "ratio ~1.0 cuando
+      monitor y stream van al mismo device; activado solo cuando apuntan a
+      diferentes dispositivos físicos"; el dispositivo virtual cuenta como
+      dispositivo distinto, y de ahí que el caso por defecto corrija.)
+    - **Conmutación en vivo:** `StreamRenderSource::set_drift_corrected(bool)`
+      enciende/apaga el camino corregido sin perder el resampler (se conserva
+      al apagarlo y se reconstruye si hiciera falta);
+      `StreamBusThread::set_drift_corrected(bool)` deja la petición en un
+      `AtomicU32` que el hilo aplica antes del siguiente bloque, y
+      `RenderClient::run_with` acepta un *filler* que no es un `RenderSource`.
+      `set_monitor_device` y `on_default_device_changed` redeciden con
+      `refresh_stream_drift()`, de modo que cambiar de dispositivo el Monitor no
+      interrumpe el Stream Bus.
+    - **Suposición documentada:** Windows nombra el endpoint virtual con su
+      *friendly name*, `"RustMixer Stream"`, así que la comparación del
+      dispositivo virtual con el id del Monitor es por esa cadena; si el driver
+      del §0.10 publicara otro identificador, habría que comparar el id real
+      del endpoint.
+
+43. **Perfil: dispositivos de salida, canales ocultos, borrar y exportar
+    (§3.3, §0.1):** el documento canónico enumera los campos
+    `AppProfile::{monitor_device_id, stream_device_id}` y
+    `ChannelProfile::visible`, y pide "borrar/exportar perfil" en Ajustes, sin
+    fijar el cableado. Decisiones:
+    - Los dispositivos del perfil activo **siembran el motor al arrancar**
+      (`main.rs::engine_config_for` mete `monitor_device_id` en
+      `AudioEngineConfig` y aplica `stream_device_id` con el setter en caliente).
+    - Cambiar un dispositivo desde la UI o por IPC **guarda el perfil en el
+      acto** (`persist_device_choice`): un cierre sucio no pierde la elección.
+      La línea de estado usa las claves traducidas `bus.monitor-changed` /
+      `bus.stream-changed`.
+    - `ChannelProfile::visible = false` oculta la tira del canal **sin
+      silenciarlo** (sigue mezclando). `AppState::{set_channel_visible,
+      hidden_channel_count}` y `audio_bridge::mirror_visible` mantienen el
+      espejo atómico del motor al día.
+    - Comandos IPC nuevos, validados en `rm-ipc::server::validate_command`:
+      `set_bus_device { bus, device_id }` (bus insensible a mayúsculas,
+      `Monitor`/`Stream`; id vacío = por defecto/virtual), `set_channel_visible
+      { session_guid, visible }`, `delete_profile { name }` y `export_profile
+      { path }`. `GetState` añade `monitor_device`, `stream_device` y el campo
+      `visible` de cada canal.
+    - `rm-ipc::validators::valid_profile_name` repite la regla de nombres de
+      `rm-config` en lugar de importarla: §3.5 mantiene el crate de protocolo
+      libre de la capa de persistencia. Ambas reglas tienen test.
+
+44. **Exportación de perfil (§0.1):** `rm_config::export_profile(profile,
+    target)` escribe **TOML**, salvo que el destino termine en `.json`
+    (comparación sin distinguir mayúsculas), en cuyo caso escribe JSON con
+    `serde_json::to_string_pretty`; la escritura es atómica (`.export.tmp` +
+    renombrado). El documento canónico nombra `serde_json` para la exportación
+    de perfiles sin fijar formato ni ruta: se decide **por la extensión del
+    destino**, y la ruta que propone Ajustes es
+    `<datos>/exports/<perfil>.toml` (`AppState::default_export_path`), editable
+    antes de exportar. Un destino no escribible devuelve `ConfigError::WriteError`
+    y se muestra en la línea de estado.
+
+45. **Compatibilidad con perfiles escritos por v0.2.0:** §3.3 describe el perfil
+    sin mencionar migración y §4.5/§9.2 manda apartar el perfil que no se pueda
+    leer. Sin cuidado, un perfil de v0.2.0 (que no tiene `monitor_device_id`,
+    `stream_device_id` ni `visible`) se trataría como corrupto y el usuario
+    arrancaría con los valores por defecto perdiendo su configuración. Se añade
+    `#[serde(default = "visible_by_default")]` en `ChannelProfile::visible`
+    (`true`: los canales antiguos estaban todos visibles) y `#[serde(default)]`
+    en los dos ids de dispositivo. **Esto es una desviación consciente de
+    "todos los campos obligatorios".** Nota medida: serde ya deserializa una
+    clave `Option<T>` ausente como `None`, así que los dos `#[serde(default)]`
+    de los ids son explícitos pero no necesarios (por eso no tienen mutante en
+    `mutate.py`); el de `visible` sí es imprescindible y está cubierto por dos
+    tests y un mutante.
+
+46. **Registro de recuperación de crash (§0.9, §4.7):** §4.7 pide "un
+    `crash.log` por ejecución" y conservar los últimos 10. Implementación:
+    `rm_config::rotate_crash_log(logs, now)` renombra el `crash.log` con
+    contenido a `crash-<YYYYMMDD-HHMMSS>.log` y borra los que sobran para dejar
+    `MAX_CRASH_LOG_FILES = 10`; el `crash.log` de la ejecución se abre en modo
+    *append* desde `main.rs::open_crash_log` y recibe también el log de tracing.
+    Cuando el arranque detecta un cierre sucio o un perfil ilegible se añade
+    **una línea JSON** (`crash_recovery_log_entry`) a `logs/crash.log` y la UI
+    emite `SessionEvent::CrashRecovered`, cuyo estado se traduce con
+    `app.crash-recovered` + `app.log` ("recovered from crash (log: …)"). El
+    volcado en `backups/crash/crash-<sello>.json` **solo** se escribe cuando hubo
+    un perfil roto que conservar (§9.2): en un cierre sucio sin perfil roto no
+    hay nada que volcar.
+
+47. **Panel de Ajustes: altura, bandas y topes (§0.6, §3.3):** el overlay tiene
+    layout absoluto y ahora contiene cinco filas de atajos, cuatro de perfiles,
+    los dos dispositivos de salida, la exportación y los canales ocultos. Para
+    que nada se solape ni se salga de la ventana:
+    - `SettingsPanel` mide **620×500** (`width: 620px; height: 500px;` como
+      literales) y sus filas
+      inferiores se ordenan en bandas verticales explícitas: atajos 248..356,
+      perfiles 248..334 con la fila de nombre/guardar en 340, separador 366,
+      dispositivos y exportación 372..416, canales ocultos desde 424 y estado
+      al final (como máximo 492 px). El tamaño va con literales y no con una
+      propiedad `preferred-height` porque **ese nombre ya existe en todo
+      elemento de Slint**: declararlo como `in property` choca con él y el
+      compilador de Slint rechaza el archivo (lo detectó el CI de Windows).
+      El `Rectangle` de fondo de `main.slint` pasa a medir `parent.height` en
+      vez de `view-height * 1px`, para cubrir la ventana cuando crece. Las dos
+      únicas expresiones dinámicas del
+      panel usan aritmética entera a propósito, porque no hay Slint real aquí
+      que las compile: la fila de un chip es `idx / 6` (división entera, como
+      en `dsp_panel.slint`) y el número de filas reservadas es
+      `Math.max(1, (hidden-channels.length + 5) / 6)`, sin `Math.ceil` ni
+      conversiones implícitas a `float`.
+    - La ventana crece mientras hay un overlay abierto, **en alto y en ancho**:
+      `settings-open` pide 512 px de alto (500 del panel colocado en y = 6 más el
+      mismo margen inferior) y 740 px de ancho (el panel de 620 se coloca en
+      x = 100); `dsp-active` pide 420 px de alto (el panel mide 372 en y = 24) y
+      690 px de ancho (520 en x = 150), siempre con 20 px de margen derecho. Los
+      modos Mini (400×160) y Compact (640×320) son más pequeños que ambos
+      paneles **en las dos direcciones**, y el `x = 100` del panel de Ajustes
+      hacía que se cortara por la derecha en esos dos modos; de ahí los cuatro
+      mínimos por separado.
+    - Topes en Rust (`rm-ui/src/settings.rs`): `MAX_VISIBLE_PROFILES = 4` (el
+      perfil activo se coloca **primero**, así el tope nunca lo esconde) y
+      `MAX_VISIBLE_HIDDEN_CHANNELS = 12` (seis chips por fila, dos filas). Si
+      hay más canales ocultos de los que caben, `hidden_channels_label` añade
+      el total real a la etiqueta ("Hidden channels (17)") en vez de recortar en
+      silencio. Son límites de presentación, no del perfil: los 12 ocultos
+      primeros se pueden volver a mostrar y el resto aparece a medida que se
+      muestran los anteriores.
+
+48. **§6.5 aplicado también a `rm-ipc` y `rm-chat`:** la revisión de estilo
+    detectó dos `lib.rs` con código propio. El módulo `validators` de `rm-ipc`
+    (constante y regla de nombre de perfil, con sus tests) se movió a
+    `crates/rm-ipc/src/validators.rs`, y `is_enabled()` de `rm-chat` (con sus
+    tests) a `crates/rm-chat/src/feature.rs`. `lib.rs` de ambos crates queda
+    solo con `pub mod` y `pub use`, tal como exige §6.5; la API pública no
+    cambia (`rm_ipc::{valid_profile_name, MAX_PROFILE_NAME_LEN}` y
+    `rm_chat::is_enabled` se siguen re-exportando).
+
+49. **Lo que sólo el CI de Windows podía detectar:** el primer `cargo check
+    --workspace --all-features` real de esta rama (run 51446628175, issue #28)
+    encontró dos errores E0425 en `crates/rm-audio/src/wasapi/render.rs` que el
+    harness de Linux **no puede ver**, porque viven dentro de `mod windows_impl`
+    (`#[cfg(windows)]`):
+    - `fill: &mut super::super::BlockFiller<'_>` no resuelve: `windows_impl` es
+      un módulo hijo de `render`, así que `super` es `crate::wasapi::render`
+      (donde vive `BlockFiller`) y `super::super` es `crate::wasapi` (donde
+      vive `output.rs`). El `impl OutputEndpoint` conserva
+      `super::super::output::OutputEndpoint`; el alias pasa a `super::BlockFiller`.
+    - Además el *filler* se toma ahora por `&mut` en todas partes
+      (`RenderClient::run_with`/`render_once_with`, `run_shared`, el bucle del
+      hilo #4 en `stream.rs` y los tests): un `dyn FnMut` no se puede llamar a
+      través de una referencia compartida y `&mut &dyn FnMut` no coerciona a
+      `&mut dyn FnMut` (E0277, reproducido y verificado con `rustc` suelto).
+    Lección operativa: en este entorno el harness offline cubre todo el código
+    que no está tras `#[cfg(windows)]`, pero cualquier cambio dentro de
+    `windows_impl` hay que escribirlo con el árbol de módulos real delante y
+    validarlo con el CI; el workflow ya publica el error de `cargo check` como
+    issue, así que el diagnóstico llega aunque los logs de Actions no se puedan
+    descargar desde el sandbox.
+
+    El CI de Windows encontró **cuatro** fallos en total, todos de la misma
+    familia —el stub de Linux es un *espejo*, no la biblioteca real— y ninguno
+    visible desde este entorno:
+
+    | # | Dónde | Error en Windows | Causa |
+    |---|-------|------------------|-------|
+    | 1 | `wasapi/render.rs:369,466` | `E0425 cannot find type BlockFiller` | `super::super` en vez de `super` dentro de `mod windows_impl` |
+    | 2 | `app.rs` (13 sitios) | `E0599 no method named as_weak` | faltaba `use slint::ComponentHandle`, que esta rama había quitado porque en Linux «sobraba» |
+    | 3 | `main.rs:66` | `E0432 unresolved import slint::HiddenChannelModel` | `include_modules!()` ya re-exporta los structs generados en `crate::ui`; en el stub el tipo vive en el crate `slint` |
+    | 4 | `render.rs` (test) y `app.rs:5663` | `E0423` y un `assert!` fallido | `let mut client = RenderClient;` sólo existe en no-Windows, y `ends_with("exports/Default.toml")` no vale cuando el separador es `\` |
+
+    Los dos últimos sólo aparecen al compilar y ejecutar los tests, así que
+    `cargo check` en verde no garantiza `cargo test` en verde. Con los cuatro
+    corregidos, el run 51673223929 pasa `cargo check` **y** `cargo test` en
+    Windows (rm-audio 173, rm-chat 36, rm-config 55, rm-dsp 63, rm-ipc 33 y
+    rm-ui 161 tests).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -661,12 +885,27 @@ Todas están justificadas y son reversibles en una línea:
      y bypass en `channel_strip.slint`, y `app::{wire_plugin_callbacks}`.
      Queda como trabajo de host real implementar `PluginHost` sobre
      `clack-host`/VST3 (desviación 26).
+5. **Validación en Windows real de lo añadido en las desviaciones 41–47 y 49:**
+   - Reinicio del cliente de render ante `DefaultDeviceChanged` y al elegir
+     otro dispositivo del Monitor Bus (el reintento de 1 s no se puede observar
+     en Linux porque el opener real es `#[cfg(windows)]`).
+   - Cambio del dispositivo del Stream Bus con audio sonando: el hilo #4 se
+     relanza sobre el endpoint nuevo y la corrección de deriva se decide otra
+     vez (comprobar que no hay chasquido audible).
+   - Dispositivo virtual `"RustMixer Stream"` real (§0.10): confirmar el id con
+     el que Windows registra el endpoint, porque la comparación de la
+     desviación 42 se apoya en ese nombre.
+   - Aspecto del panel de Ajustes (620×500) en las tres resoluciones de modo de
+     vista y con 0, 1, 6 y 12 canales ocultos: el stub de Slint del harness no
+     evalúa `Math.*` ni dibuja, así que el layout solo se verificó leyendo el
+     archivo (desviación 47).
 
 ---
 
-## 5. Cierre del proyecto (hitos M1–M6)
+## 5. Cierre del proyecto (hitos M1–M16)
 
-Los cinco hitos de Product 3 y el cierre se completaron en la rama
+Los hitos de Products 1–3, los ajustes posteriores y el cierre de huecos
+respecto al documento canónico se completaron en la rama
 `arena/37e8c166-rustmixer`, cada uno con harness offline verde, 100 % de
 mutantes muertos y notas actualizadas:
 
@@ -686,26 +925,44 @@ mutantes muertos y notas actualizadas:
 | M12 | `6996c85` | i18n real (§0.6, §6.4, §11.4): `rm-ui::i18n` carga `ui/i18n/{en,es}.toml` embebidos, `AppState::ui_labels`/`publish_labels` traducen títulos de bus, placeholders, mute y badges | 18 ejecuciones / 1206 tests | 331/331 |
 | M13 | `2c8747b` | Temas y modos de vista (§0.6): `rm-ui::theme` (paletas oscuro/claro/system/custom `palette.toml`, geometría y filas por modo, ciclo y toggle Mini), `publish_theme`/`publish_view_mode`, `main.slint` con propiedades de paleta y visibilidad | 18 ejecuciones / 1276 tests | 343/343 |
 | M14 | `c3c5769` | Grabador WAV de diagnóstico (§3.1 `diagnostic_wav`/`diagnostic_path`, feature `diagnostics`): `rm-audio::diagnostics` con hilo escritor y chunks de 1 s, cableado en `MonitorMixer::render_block`/`AudioEngine::build_mixer`, `rm-ui::cli::engine_config` desde `RUSTMIXER_DIAGNOSTIC_WAV`/`_PATH` | 19 ejecuciones / 1425 tests | 352/352 |
-| M15 | este commit | `SessionEvent::DefaultDeviceChanged` real (§3.1): `session::default_device_changed_event` + `IMMNotificationClient` (`DefaultDeviceSink`) registrado en `ComSessionManager`, UI actualiza etiqueta del Monitor y estado | 19 ejecuciones / 1438 tests | 358/358 |
+| M15 | `dc191c6` | `SessionEvent::DefaultDeviceChanged` real (§3.1): `session::default_device_changed_event` + `IMMNotificationClient` (`DefaultDeviceSink`) registrado en `ComSessionManager`, UI actualiza etiqueta del Monitor y estado | 19 ejecuciones / 1438 tests | 358/358 |
+| M16 | este commit | Cierre de huecos respecto al documento canónico: §3.1 cliente de render con reintento y reinicio en caliente (41), Stream Bus intercambiable con deriva conmutada en vivo (42), §3.3 dispositivos del perfil, canales ocultos, borrar/exportar perfil y los comandos IPC asociados (43–44), compatibilidad con perfiles v0.2.0 (45), registro de recuperación en `logs/crash.log` con rotación a 10 (46), panel de Ajustes sin solapes y con topes (47) y §6.5 aplicado a `rm-ipc`/`rm-chat` (48) y lo que sólo el CI de Windows detectó (49) | 19 ejecuciones / 2024 tests | 430/430 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 1653 tests, todas
-  verdes** (rm-dsp 63, rm-audio 133, rm-audio+`clap-plugins` 148,
-  rm-audio+`diagnostics` 133, rm-config 33, rm-ipc 24, rm-chat 2/36,
-  rm-watchdog 3, rm-ui 99/107/103/114/99/108/114/122/102/110).
-- `python3 tools/linux-verify/mutate.py` → **395/395 mutantes muertos** (tras
-  añadir `cli` portable son 399 mutantes; los 4 nuevos m396–m399 también
-  mueren), sin patrones perdidos.
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2024 tests, todas
+  verdes**: rm-dsp 63; rm-audio 158, 173 con `clap-plugins` y 158 con
+  `diagnostics`; rm-config 55; rm-ipc 33; rm-chat 2 sin feature y 36 con
+  `chat`; rm-watchdog 3; rm-ui 123 base, 136 con `ipc-api`, 127 con
+  `soundboard`, 143 con `soundboard,ipc-api`, 123 con `exclusive-mode`, 137 con
+  `exclusive-mode,ipc-api`, 138 con `chat`, 151 con `chat,ipc-api`, 126 con
+  `clap-plugins` y 139 con `clap-plugins,ipc-api`.
+- `python3 tools/linux-verify/mutate.py` → **430/430 mutantes muertos**, sin patrones
+  perdidos (`MISS`) ni supervivientes. Los 30 mutantes de la tanda m400–m430
+  cubren lo añadido en esta ronda: política de reintento del cliente de
+  render, conmutación de deriva en vivo, dispositivo del Stream Bus,
+  `ChannelProfile::visible` por defecto, exportación TOML/JSON, rotación del
+  `crash.log`, ocultar sin silenciar, topes del panel de Ajustes y validación
+  de los comandos IPC nuevos. Dos mutantes se retiraron por ser equivalentes
+  (quitar `#[serde(default)]` de un `Option<String>` no cambia el
+  comportamiento; el motivo está comentado en `mutate.py`).
+- **Símbolos de Slint verificados estáticamente:** un script extrae las 209
+  llamadas `set_/get_/on_/invoke_` que hace Rust sobre la ventana y las contrasta
+  con las 75 propiedades y 44 callbacks declarados en `main.slint` (todas
+  resuelven y no queda ninguna declaración sin usar); otro compara campo a campo
+  los literales de `ChannelModel`, `HiddenChannelModel`, `SettingsLabels`, etc.
+  con `rm-ui/ui/models.slint`. Ninguna de las dos comprobaciones es una
+  compilación real de Slint.
 - **Windows real (GitHub Actions `windows-latest`, run 51188394241 del commit
   `256d2a9`):** `cargo check --workspace --all-features`, `cargo test
   --workspace --all-features`, `cargo build --release --workspace
   --all-features`, `cargo fmt --all --check` y `cargo clippy --workspace
   --all-features -- -D warnings` **todos en verde**, con `windows 0.62.2` y
   `slint 1.19.1` reales; artefacto `rustmixer-windows` (`rustmixer.exe` +
-  `rm-watchdog.exe`) subido, `Cargo.lock` generado y versionado. En esa misma
-  ejecución compilan el panel de Ajustes (`settings_panel.slint`), el tema
-  `System` real (`AppsUseLightTheme`) y el lanzamiento de `rm-watchdog`.
+  `rm-watchdog.exe`) subido, `Cargo.lock` generado y versionado. **Esa
+  ejecución es anterior a las desviaciones 41–49**: hay que repetirla (el
+  workflow lo hace en cada push a la rama) para dar por buena la compilación
+  real del código añadido aquí.
 - **Empaquetado §0.7 verificado en Windows real:** el workflow `packaging.yml`
   (run 51224208240, commit `44e1f9c`) construye `RustMixer-0.0.1-x64.msi`
   con WiX 5.0.2 y `RustMixer-portable-win-x64.zip` con binarios de relleno;
@@ -718,7 +975,7 @@ mutantes muertos y notas actualizadas:
   feature-gated y ninguno entra en `default`.
 - Pendiente fuera de este entorno (documentado en §4 y en las desviaciones):
   QA de ejecución en un host Windows real (validación de WASAPI/pipe/Slint
-  reales y las métricas de §9.3), el host `clack-host`/VST3 real sobre la
-  frontera de traits (desviación 26), el dispositivo virtual
-  `RustMixer Stream` (§0.10, driver aparte) y la firma EV del ejecutable y
-  del `.msi` (certificado externo).
+  reales y las métricas de §9.3), lo específico de las desviaciones 41–47
+  listado en §4.5, el host `clack-host`/VST3 real sobre la frontera de traits
+  (desviación 26), el dispositivo virtual `RustMixer Stream` (§0.10, driver
+  aparte) y la firma EV del ejecutable y del `.msi` (certificado externo).

@@ -351,6 +351,7 @@ mod windows_impl {
 }
 
 #[cfg(all(windows, feature = "process-loopback"))]
+#[allow(unused_imports)] // re-exported for callers and docs on every host
 pub use windows_impl::{activate_process_loopback, drain_capture, ActivationHandler};
 
 #[cfg(test)]

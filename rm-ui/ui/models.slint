@@ -16,6 +16,10 @@ export struct ChannelModel {
     exclusive: bool,
     plugin-id: string,
     plugin-bypassed: bool,
+    // `ChannelProfile::visible == false` channels are filtered out before the
+    // model reaches the strip row; the flag is still carried for the state
+    // snapshot and for tests (§3.3).
+    visible: bool,
 }
 
 // View-model for one DSP stage toggle.
@@ -92,7 +96,20 @@ export struct SettingsLabels {
     hotkeys: string,
     profiles: string,
     profile-name: string,
+    hidden-channels: string,
+    show: string,
+    monitor-device: string,
+    stream-device: string,
+    profile-export: string,
+    profile-delete: string,
     save: string,
     reset: string,
     close: string,
+}
+
+// View-model for one channel hidden from the strip row, listed in the Settings
+// panel so it can be shown again (`ChannelProfile::visible`).
+export struct HiddenChannelModel {
+    index: int,
+    name: string,
 }

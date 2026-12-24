@@ -17,7 +17,7 @@ pub use rm_dsp::types::DspConfig;
 
 /// Complete application profile.
 /// Stored at: `%LOCALAPPDATA%\RustMixer\profiles\<name>.toml`
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AppProfile {
     /// Profile name shown in the UI (e.g. "Streaming", "Gaming", "Default").
     pub name: String,
@@ -37,10 +37,16 @@ pub struct AppProfile {
 
     /// IMMDevice ID for the Monitor Bus output.
     /// None = use the system default device.
+    ///
+    /// A profile written by v0.2.0 has no such key; it loads as `None`.
+    #[serde(default)]
     pub monitor_device_id: Option<String>,
 
     /// IMMDevice ID for the Stream Bus output.
     /// None = "RustMixer Stream" virtual device.
+    ///
+    /// A profile written by v0.2.0 has no such key; it loads as `None`.
+    #[serde(default)]
     pub stream_device_id: Option<String>,
 
     /// Global hotkey assignments.
@@ -85,7 +91,7 @@ impl Default for AppProfile {
 /// Global hotkey assignments.
 /// Each `Option<String>` holds a hotkey string like `"Ctrl+Shift+M"`.
 /// None = no hotkey assigned.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HotkeyMap {
     /// Toggles mute on the Monitor Bus.
     pub mute_monitor: Option<String>,
@@ -139,7 +145,7 @@ pub enum UiViewMode {
 // ==============================================================================
 
 /// Configuration for the automatic backup system.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BackupConfig {
     /// Auto-backup session on clean close. Default: true.
     pub auto_backup_on_close: bool,

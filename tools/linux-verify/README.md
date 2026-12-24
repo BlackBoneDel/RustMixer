@@ -47,14 +47,15 @@ same `#[cfg(test)]` modules that ship in the source tree:
 | Package | Source | Tests |
 | --- | --- | --- |
 | `rm-dsp` | `crates/rm-dsp/src` | 63 |
-| `rm-audio` | `crates/rm-audio/src` | 128 (143 with `clap-plugins`, 128 with `diagnostics`) |
-| `rm-config` | `crates/rm-config/src` | 33 |
-| `rm-ipc` | `crates/rm-ipc/src` | 24 |
+| `rm-audio` | `crates/rm-audio/src` | 158 (173 with `clap-plugins`, 158 with `diagnostics`) |
+| `rm-config` | `crates/rm-config/src` | 55 |
+| `rm-ipc` | `crates/rm-ipc/src` | 33 |
 | `rm-chat` | `crates/rm-chat/src` | 2 (36 with `--features chat`) |
 | `rm-watchdog` | `crates/rm-watchdog/src/main.rs` | 3 |
-| `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `cli`, `config_bridge`, `i18n`, `theme`, `hotkeys`, Product 3 modules) | 79 base, 82-102 per feature combination |
+| `rm-ui` | `rm-ui/src/main.rs` (+ `app`, `audio_bridge`, `cli`, `config_bridge`, `i18n`, `settings`, `theme`, `hotkeys`, Product 3 modules) | 123 base, 123-151 per feature combination |
 
-1438 test cases in total on the last run. 358 mutants, 358 killed.
+2024 test cases in total on the last run (19 `cargo test` runs). 430 mutants,
+430 killed.
 
 ## Limits and caveats
 
@@ -85,8 +86,17 @@ same `#[cfg(test)]` modules that ship in the source tree:
   the DSP stages (constants and processing), the mixer/ring, the monitor and
   stream master passes and meters, the capture controller's pid gating, the
   `rm-config` profile and backup rules, the IPC protocol limits, the watchdog
-  marker and budget, and the UI state helpers; it does not cover the Slint UI,
+  marker and budget, and the UI state helpers; the m400-m430 wave adds the
+  render-client retry policy, the live drift switch, the Stream Bus device,
+  `ChannelProfile::visible`, profile export, `crash.log` rotation, the Settings
+  panel caps and the new IPC validators. It does not cover the Slint UI itself,
   the Windows-only render/capture paths or `rm-chat` beyond its feature flag.
+
+  Two kinds of code deliberately have **no** mutant, and `mutate.py` says so in
+  a comment where they would go: behaviour the stubs cannot express, and
+  redundant annotations such as `#[serde(default)]` on an `Option<String>` field
+  (serde already deserialises an absent key as `None`), where every mutant is
+  equivalent and would always survive.
 - **A `MISS` line means the harness drifted from the source.** `mutate.py`
   requires each `old` snippet to occur exactly once; if a refactor changes the
   code, update the mutant rather than silencing it.

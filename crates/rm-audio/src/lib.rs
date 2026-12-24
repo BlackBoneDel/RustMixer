@@ -46,7 +46,7 @@ pub mod types;
 pub use error::AudioError;
 pub use types::{
     AudioEngineConfig, BusKind, ChannelProfile, ChannelState, SessionEvent, SessionGuid, SessionId,
-    WindowsCapabilities,
+    WindowsCapabilities, STREAM_VIRTUAL_DEVICE_NAME,
 };
 
 pub mod autostart;
@@ -86,7 +86,10 @@ pub use autostart::{
 pub use session::{appeared_events, default_device_changed_event, is_obs_executable};
 pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
 pub use watchdog::WatchdogState;
-pub use drift::{stream_needs_drift_correction, DriftController, DriftResampler};
+pub use drift::{
+    stream_needs_drift_correction, stream_needs_drift_correction_for, DriftController,
+    DriftResampler,
+};
 pub use stream::{StreamBusThread, StreamRenderSource};
 #[cfg(feature = "clap-plugins")]
 pub use plugins::{

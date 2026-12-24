@@ -58,6 +58,11 @@
 mod ui {
     //! Re-export of the Rust API generated from `ui/main.slint`.
 
+    // Expands to the generated window API and re-exports every `export struct`
+    // of `ui/models.slint` (ChannelModel, HiddenChannelModel, SettingsLabels,
+    // ...) into this module, so they are used as `crate::ui::<Type>` on every
+    // host. The Linux verification stub mirrors that with
+    // `pub use $crate::stub_generated::*`.
     slint::include_modules!();
 }
 
@@ -149,12 +154,20 @@ fn main() -> anyhow::Result<()> {
     // for the whole run. Its master fader/mute handles are attached to the UI
     // state so user writes reach the audio thread through `Release`/`Acquire`
     // atomics (§0.5, §3.1).
-    let engine = Arc::new(
-        AudioEngine::new(cli::engine_config(&state.lock().paths, |key| {
-            std::env::var(key).ok()
-        }))
-        .context("creating the audio engine")?,
-    );
+    let engine = Arc::new({
+        // §3.3: the output devices of the active profile seed the engine. The
+        // Monitor Bus goes through the engine config, the Stream Bus through
+        // its hot setter (empty / absent = default device and the "RustMixer
+        // Stream" virtual device respectively).
+        let (paths, profile) = {
+            let guard = state.lock();
+            (guard.paths.clone(), guard.profile.clone())
+        };
+        let config = engine_config_for(&paths, &profile);
+        let engine = AudioEngine::new(config).context("creating the audio engine")?;
+        let _ = engine.set_stream_device(profile.stream_device_id.as_deref());
+        engine
+    });
     tracing::debug!(config = ?engine.config(), "audio engine handle created");
 
     // Session event channel: `bounded(64)` + `try_send` (§3.1, §0.5). The COM
@@ -179,18 +192,7 @@ fn main() -> anyhow::Result<()> {
 
     {
         let mut state_guard = state.lock();
-        state_guard.attach_engine(
-            engine.master_volume(),
-            engine.master_muted(),
-            engine.stream_volume(),
-            engine.stream_muted(),
-        );
-        state_guard.attach_registry(engine.registry());
-        state_guard.attach_meters(engine.master_meters());
-        let dsp_engine = Arc::clone(&engine);
-        state_guard.attach_dsp_sink(app::DspSink::new(move |id, config| {
-            dsp_engine.set_channel_dsp_config(id, config);
-        }));
+        attach_engine_handles(&mut state_guard, &engine);
         // Product 3 exclusive mode: the UI toggles reach the mixer through the
         // engine's shared handle.
         #[cfg(feature = "exclusive-mode")]
@@ -216,7 +218,19 @@ fn main() -> anyhow::Result<()> {
     };
     if recovered_from_crash {
         tracing::warn!("previous run did not close cleanly; reporting crash recovery");
-        state.lock().apply_session_event(&rm_audio::types::SessionEvent::CrashRecovered);
+        // §0.9: "Escribir entrada en logs/crash.log y mostrar
+        // SessionEvent::CrashRecovered en UI". The log entry is best-effort:
+        // the status line shows the recovery either way.
+        let mut state_guard = state.lock();
+        match state_guard.record_crash_recovery(std::time::SystemTime::now()) {
+            Ok(path) => {
+                tracing::info!(path = %path.display(), "crash recovery written to crash.log");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "crash recovery entry was not written to crash.log");
+            }
+        }
+        let _ = state_guard.apply_session_event(&rm_audio::types::SessionEvent::CrashRecovered);
     }
 
     let ui = MainWindow::new().context("creating the Slint main window")?;
@@ -345,8 +359,11 @@ fn main() -> anyhow::Result<()> {
                     if state.apply_session_event(&event) {
                         refresh_channels = true;
                         channels_dirty.lock().mark_dirty();
-                        ui.set_status_text(state.status_text.as_str().into());
                     }
+                    // Status line and notice banner follow every event, even
+                    // when the channel list itself did not change.
+                    ui.set_status_text(state.status_text.as_str().into());
+                    state.publish_notice(&ui);
                 }
                 // Reconcile process-loopback capture workers with the live
                 // sessions (starts/stops threads on session appear/disappear).
@@ -662,6 +679,54 @@ fn handle_plugin_command(
     }
 }
 
+/// Connects the audio engine to the UI state: master fader/mute handles, the
+/// session registry, the meters, and the callbacks that push device and DSP
+/// changes back to the engine.
+///
+/// Extracted from [`main`] so the wiring itself can be unit-tested: a missing
+/// attachment would silently freeze the meters or break the device hot-switch
+/// of §3.1 without any compile error.
+fn attach_engine_handles(state: &mut app::AppState, engine: &Arc<AudioEngine>) {
+    state.attach_engine(
+        engine.master_volume(),
+        engine.master_muted(),
+        engine.stream_volume(),
+        engine.stream_muted(),
+    );
+    state.attach_registry(engine.registry());
+    state.attach_meters(engine.master_meters());
+    // §3.1: `DefaultDeviceChanged` restarts the Monitor render client on the
+    // new endpoint without rebuilding the mix. §3.3: an explicit device
+    // choice restarts the render client (Monitor) or the Stream Bus thread.
+    let device_engine = Arc::clone(engine);
+    let monitor_engine = Arc::clone(engine);
+    let stream_engine = Arc::clone(engine);
+    state.attach_device_restart_sink(
+        app::DeviceRestartSink::new(move |device_id| {
+            device_engine.on_default_device_changed(device_id)
+        })
+        .with_monitor_setter(move |device_id| monitor_engine.set_monitor_device(device_id))
+        .with_stream_setter(move |device_id| {
+            let _ = stream_engine.set_stream_device(device_id);
+        }),
+    );
+    let dsp_engine = Arc::clone(engine);
+    state.attach_dsp_sink(app::DspSink::new(move |id, config| {
+        dsp_engine.set_channel_dsp_config(id, config);
+    }));
+}
+
+/// Builds the engine configuration for this run: the canonical format plus
+/// the output devices stored in the active profile (§3.3).
+fn engine_config_for(
+    paths: &rm_config::types::RustMixerPaths,
+    profile: &rm_config::types::AppProfile,
+) -> rm_audio::types::AudioEngineConfig {
+    let mut config = cli::engine_config(paths, |key| std::env::var(key).ok());
+    config.monitor_device_id = profile.monitor_device_id.clone().unwrap_or_default();
+    config
+}
+
 /// Applies one IPC command to the UI state and builds the response.
 ///
 /// Compiled only with the `ipc-api` feature (Product 3 surface). The handler
@@ -688,11 +753,72 @@ fn handle_ipc_request(
             plugin_id,
             bypassed,
         } => handle_plugin_command(state, session_guid.as_str(), plugin_id.as_str(), bypassed),
+        IpcCommand::SetChannelVisible {
+            session_guid,
+            visible,
+        } => {
+            let Some(index) = state
+                .channels
+                .iter()
+                .position(|c| c.session_guid.as_deref() == Some(session_guid.as_str()))
+            else {
+                return IpcResponse::Error {
+                    message: format!("unknown session '{session_guid}'"),
+                };
+            };
+            if state.set_channel_visible(index, visible) {
+                IpcResponse::Ok
+            } else {
+                IpcResponse::Error {
+                    message: "channel index rejected".to_owned(),
+                }
+            }
+        }
+        IpcCommand::SetBusDevice { bus, device_id } => {
+            // `AppState` stores the id in the profile, saves it and forwards
+            // it to the engine (Monitor render client restart §3.1 / Stream
+            // Bus thread restart §3.3).
+            let lower = bus.to_ascii_lowercase();
+            match lower.as_str() {
+                "monitor" => {
+                    state.set_monitor_device(device_id.as_str());
+                    IpcResponse::Ok
+                }
+                "stream" => {
+                    state.set_stream_device(device_id.as_str());
+                    IpcResponse::Ok
+                }
+                _ => IpcResponse::Error {
+                    message: format!("unknown bus '{bus}'"),
+                },
+            }
+        }
+        IpcCommand::DeleteProfile { name } => match state.delete_profile_named(name.as_str()) {
+            Ok(_) => IpcResponse::Ok,
+            Err(error) => IpcResponse::Error {
+                message: error.to_string(),
+            },
+        },
+        IpcCommand::ExportProfile { path } => {
+            if path.is_empty() {
+                return IpcResponse::Error {
+                    message: "path must not be empty".to_owned(),
+                };
+            }
+            match state.export_active_profile(std::path::Path::new(path.as_str())) {
+                Ok(_) => IpcResponse::Ok,
+                Err(error) => IpcResponse::Error {
+                    message: error.to_string(),
+                },
+            }
+        }
         IpcCommand::Ping => IpcResponse::Pong,
         IpcCommand::GetState => IpcResponse::StateSnapshot {
             json: serde_json::json!({
                 "master_monitor_vol": state.master_monitor_vol,
                 "master_stream_vol": state.master_stream_vol,
+                "monitor_device": state.monitor_device_label(),
+                "stream_device": state.stream_device_label(),
                 "channels": state.channels.iter().map(|c| serde_json::json!({
                     "session": c.session_guid,
                     "name": c.name,
@@ -701,6 +827,7 @@ fn handle_ipc_request(
                     "bus": app::bus_label(c.bus),
                     "plugin": c.plugin_id,
                     "plugin_bypassed": c.plugin_bypassed,
+                    "visible": c.visible,
                 })).collect::<Vec<_>>(),
             })
             .to_string(),
@@ -836,46 +963,57 @@ fn parse_bus(bus: &str) -> Result<rm_audio::types::BusKind, ()> {
 
 /// Initializes the global tracing subscriber.
 ///
-/// When the `diagnostics` feature is enabled the subscriber writes the
-/// structured JSON log described in §4.7 to `%LOCALAPPDATA%\RustMixer\logs\`;
-/// otherwise logs go to stderr with the `RUSTMIXER_LOG` / `RUST_LOG` filter.
+/// Every run writes the structured JSON log described in §4.7 to
+/// `%LOCALAPPDATA%\RustMixer\logs\crash.log`: the previous run's file is
+/// rotated to `crash-<timestamp>.log` and only the last
+/// [`rm_config::MAX_CRASH_LOG_FILES`] are kept
+/// ([`rm_config::rotate_crash_log`]). Without `%LOCALAPPDATA%` (or when the
+/// log directory cannot be prepared) logs go to stderr with the
+/// `RUSTMIXER_LOG` / `RUST_LOG` filter instead — a log problem never stops
+/// the application from starting (§4.5, §9.2).
 ///
 /// # Errors
 ///
-/// Returns an error when the log directory cannot be created (diagnostics
-/// builds only) or the subscriber fails to install.
+/// Reserved for a subscriber that cannot be installed; a broken log directory
+/// degrades to stderr rather than failing.
 fn init_tracing() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_env("RUSTMIXER_LOG")
         .or_else(|_| tracing_subscriber::EnvFilter::try_from_default_env())
         .unwrap_or(tracing_subscriber::EnvFilter::new("info"));
 
-    #[cfg(feature = "diagnostics")]
-    {
-        let paths = rm_config::types::RustMixerPaths::from_env().context("resolving log directory")?;
-        std::fs::create_dir_all(&paths.logs)
-            .with_context(|| format!("creating {}", paths.logs.display()))?;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(paths.logs.join("crash.log"))
-            .context("opening crash.log")?;
-        tracing_subscriber::fmt()
-            .json()
-            .with_env_filter(filter)
-            .with_writer(std::sync::Mutex::new(file))
-            .init();
-        return Ok(());
+    match open_crash_log() {
+        Some(file) => {
+            tracing_subscriber::fmt()
+                .json()
+                .with_env_filter(filter)
+                .with_current_span(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .init();
+        }
+        None => {
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_ansi(false)
+                .init();
+        }
     }
+    Ok(())
+}
 
-    #[cfg(not(feature = "diagnostics"))]
-    {
-        tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_ansi(false)
-            .init();
-        Ok(())
-    }
-
+/// Prepares this run's `crash.log` and opens it for appending (§4.7).
+///
+/// Returns `None` when the log cannot be set up; nothing is logged about the
+/// failure because tracing is not installed yet (the caller falls back to
+/// stderr, which is self-explanatory on a terminal).
+#[must_use]
+fn open_crash_log() -> Option<std::fs::File> {
+    let paths = rm_config::types::RustMixerPaths::from_env().ok()?;
+    let path = rm_config::rotate_crash_log(&paths.logs, std::time::SystemTime::now()).ok()?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()
 }
 
 #[cfg(all(test, feature = "ipc-api"))]
@@ -1108,6 +1246,188 @@ mod ipc_tests {
             IpcResponse::Error { message } => assert!(message.contains("soundboard"), "{message}"),
             other => panic!("expected error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn set_bus_device_stores_the_choice_and_rejects_unknown_buses() {
+        let mut state = state_with_channel("bus-device");
+        assert_eq!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::SetBusDevice {
+                    bus: "Monitor".to_owned(),
+                    device_id: "headset".to_owned(),
+                }
+            ),
+            IpcResponse::Ok
+        );
+        assert_eq!(state.profile.monitor_device_id.as_deref(), Some("headset"));
+        assert_eq!(state.monitor_device_label(), "headset");
+
+        // Case-insensitive bus name, empty id = default / virtual device.
+        assert_eq!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::SetBusDevice {
+                    bus: "stream".to_owned(),
+                    device_id: String::new(),
+                }
+            ),
+            IpcResponse::Ok
+        );
+        assert_eq!(state.profile.stream_device_id, None);
+        assert_eq!(state.stream_device_label(), "(not configured)");
+
+        match handle_ipc_request(
+            &mut state,
+            IpcCommand::SetBusDevice {
+                bus: "Surround".to_owned(),
+                device_id: "x".to_owned(),
+            },
+        ) {
+            IpcResponse::Error { message } => assert!(message.contains("Surround"), "{message}"),
+            other => panic!("expected an error, got {other:?}"),
+        }
+        // The failed command changed nothing.
+        assert_eq!(state.profile.monitor_device_id.as_deref(), Some("headset"));
+    }
+
+    #[test]
+    fn set_channel_visible_hides_and_shows_the_strip_without_muting() {
+        let mut state = state_with_channel("visible");
+        assert!(state.channels[0].visible);
+        assert_eq!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::SetChannelVisible {
+                    session_guid: "g-1".to_owned(),
+                    visible: false,
+                }
+            ),
+            IpcResponse::Ok
+        );
+        assert!(!state.channels[0].visible);
+        assert!(!state.channels[0].muted);
+        assert!(!state.profile.channels["g-1"].visible);
+        assert!(state.channel_model().is_empty());
+
+        assert_eq!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::SetChannelVisible {
+                    session_guid: "g-1".to_owned(),
+                    visible: true,
+                }
+            ),
+            IpcResponse::Ok
+        );
+        assert!(state.channels[0].visible);
+        assert_eq!(state.channel_model().len(), 1);
+
+        // An unknown session is an error, not a silent no-op.
+        assert!(matches!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::SetChannelVisible {
+                    session_guid: "nope".to_owned(),
+                    visible: false,
+                }
+            ),
+            IpcResponse::Error { .. }
+        ));
+    }
+
+    #[test]
+    fn get_state_reports_visibility_and_the_output_devices() {
+        let mut state = state_with_channel("state-snapshot");
+        state.set_monitor_device("headset");
+        assert_eq!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::SetChannelVisible {
+                    session_guid: "g-1".to_owned(),
+                    visible: false,
+                }
+            ),
+            IpcResponse::Ok
+        );
+        match handle_ipc_request(&mut state, IpcCommand::GetState) {
+            IpcResponse::StateSnapshot { json } => {
+                let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+                assert_eq!(value["monitor_device"], "headset");
+                assert_eq!(value["stream_device"], "(not configured)");
+                assert_eq!(value["channels"][0]["visible"], false);
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn delete_profile_removes_the_file_but_never_the_active_one() {
+        let mut state = state_with_channel("delete-ipc");
+        state.save_on_close().expect("save active");
+        state.save_profile_as("Streaming").expect("save as");
+        state.switch_profile("Default").expect("switch back");
+
+        assert_eq!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::DeleteProfile {
+                    name: "Streaming".to_owned(),
+                }
+            ),
+            IpcResponse::Ok
+        );
+        assert!(!state.paths.profiles.join("Streaming.toml").exists());
+
+        match handle_ipc_request(
+            &mut state,
+            IpcCommand::DeleteProfile {
+                name: "Default".to_owned(),
+            },
+        ) {
+            IpcResponse::Error { message } => {
+                assert!(message.contains("active profile cannot be deleted"), "{message}");
+            }
+            other => panic!("expected an error, got {other:?}"),
+        }
+        assert!(state.paths.profiles.join("Default.toml").exists());
+    }
+
+    #[test]
+    fn export_profile_writes_the_requested_file_and_reports_failures() {
+        let mut state = state_with_channel("export-ipc");
+        let target = state.paths.base.join("out").join("profile.json");
+        assert_eq!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::ExportProfile {
+                    path: target.display().to_string(),
+                }
+            ),
+            IpcResponse::Ok
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&target).expect("exported"))
+                .expect("json");
+        assert_eq!(value["name"], "Default");
+
+        // An empty path and an unwritable target are errors (§4.5).
+        assert!(matches!(
+            handle_ipc_request(&mut state, IpcCommand::ExportProfile { path: String::new() }),
+            IpcResponse::Error { .. }
+        ));
+        let blocker = state.paths.base.join("blocker");
+        std::fs::write(&blocker, "file").expect("blocker");
+        assert!(matches!(
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::ExportProfile {
+                    path: blocker.join("x.toml").display().to_string(),
+                }
+            ),
+            IpcResponse::Error { .. }
+        ));
     }
 
     #[test]
@@ -1353,6 +1673,156 @@ mod ui_tests {
         state.channels.push(channel);
         state.profile.channels.insert("g-1".to_owned(), profile);
         state
+    }
+
+    #[test]
+    fn engine_handles_are_attached_and_device_changes_reach_the_engine() {
+        // The wiring of `main()` is exercised here: the UI state must drive the
+        // real engine handle created from the profile.
+        let state = temp_state("engine-handles");
+        let root = state.paths.base.clone();
+        let paths = RustMixerPaths::under(&root);
+
+        let mut state = state;
+        state.profile.monitor_device_id = None;
+        state.profile.stream_device_id = None;
+        let config = super::engine_config_for(&paths, &state.profile);
+        assert_eq!(config.monitor_device_id, "");
+        let engine = std::sync::Arc::new(
+            rm_audio::AudioEngine::new(config).expect("engine"),
+        );
+        super::attach_engine_handles(&mut state, &engine);
+
+        // A default-device change restarts the Monitor render client (§3.1).
+        assert!(!engine.render_restart_pending());
+        let _ = state.apply_session_event(&rm_audio::types::SessionEvent::DefaultDeviceChanged {
+            new_device_id: "speakers-x".to_owned(),
+        });
+        assert!(engine.render_restart_pending());
+        assert!(state.status_text.contains("render client restarted"), "{}", state.status_text);
+        // No explicit Monitor device is configured, so the engine keeps
+        // following the system default instead of pinning the new id.
+        assert_eq!(engine.monitor_device(), "");
+
+        // An explicit choice is forwarded to the engine (§3.3).
+        state.set_monitor_device("headset");
+        assert_eq!(engine.monitor_device(), "headset");
+        state.set_stream_device("usb-dac");
+        assert_eq!(engine.stream_device().as_deref(), Some("usb-dac"));
+        // ...and back to the defaults.
+        state.set_monitor_device("");
+        state.set_stream_device("");
+        assert_eq!(engine.monitor_device(), "");
+        assert_eq!(engine.stream_device(), None);
+
+        // Master fader writes reach the shared atomics the mixer reads (§0.5).
+        state.set_master_volume("Monitor", 0.25);
+        let stored = engine
+            .master_volume()
+            .load(std::sync::atomic::Ordering::Acquire);
+        assert!((stored - 0.25).abs() < 1e-6, "{stored}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_profile_devices_seed_the_engine_configuration() {
+        let state = temp_state("engine-config");
+        let root = state.paths.base.clone();
+        let paths = RustMixerPaths::under(&root);
+        let mut profile = state.profile.clone();
+        profile.monitor_device_id = Some("headset".to_owned());
+        profile.stream_device_id = Some("usb-dac".to_owned());
+        let config = super::engine_config_for(&paths, &profile);
+        assert_eq!(config.monitor_device_id, "headset");
+        // The Stream device is applied through the hot setter instead, so the
+        // configuration keeps the canonical default.
+        assert_eq!(config.stream_device_id, None);
+        let engine = rm_audio::AudioEngine::new(config).expect("engine");
+        assert_eq!(engine.monitor_device(), "headset");
+        assert!(!engine.on_default_device_changed("speakers"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_crash_recovery_is_written_to_crash_log_and_shown_in_the_window() {
+        let mut state = temp_state("crash-log");
+        let root = state.paths.base.clone();
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let path = state.record_crash_recovery(now).expect("crash log");
+        assert!(path.ends_with("logs/crash.log"), "{path:?}");
+
+        let _ = state.apply_session_event(&rm_audio::types::SessionEvent::CrashRecovered);
+        let ui = crate::test_platform::new_window();
+        state.sync_to_window(&ui);
+        assert!(ui.get_status_text().as_str().starts_with("recovered from crash"));
+        assert!(ui.get_status_text().as_str().contains("crash.log"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_notice_banner_is_published_for_a_recovered_profile() {
+        // §4.5/§9.2: a broken profile never stops startup; the reason is shown
+        // as a dismissible notice.
+        let root = std::env::temp_dir().join(format!(
+            "rm-ui-broken-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(root.join("profiles")).expect("profiles dir");
+        std::fs::write(root.join("profiles").join("Default.toml"), "broken ===").expect("write");
+
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
+        let ui = crate::test_platform::new_window();
+        state.sync_to_window(&ui);
+        assert!(ui.get_notice_visible());
+        assert!(ui.get_notice_text().as_str().contains("defaults restored"));
+        assert!(state.dismiss_notice());
+        state.publish_notice(&ui);
+        assert!(!ui.get_notice_visible());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_bus_headers_show_the_default_device_labels_before_any_choice() {
+        let root = std::env::temp_dir().join(format!(
+            "rm-ui-device-labels-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("temp root");
+        let mut state = crate::app::AppState::new(
+            rm_config::types::RustMixerPaths::under(&root),
+            crate::app::DEFAULT_PROFILE_NAME,
+            true,
+        )
+        .expect("state");
+
+        let ui = crate::test_platform::new_window();
+        state.sync_to_window(&ui);
+        // No device stored in the profile: the headers show the translated
+        // placeholders, never the empty id the profile would hold (§3.3).
+        assert_eq!(ui.get_monitor_device().as_str(), "(system default)");
+        assert_eq!(ui.get_stream_device().as_str(), "(not configured)");
+
+        state.set_monitor_device("headset");
+        state.set_stream_device("usb-dac");
+        state.sync_to_window(&ui);
+        assert_eq!(ui.get_monitor_device().as_str(), "headset");
+        assert_eq!(ui.get_stream_device().as_str(), "usb-dac");
+
+        // The Settings panel republishes the same labels when it is opened.
+        state.set_monitor_device("");
+        state.set_stream_device("");
+        state.open_settings();
+        state.publish_settings(&ui);
+        assert_eq!(ui.get_monitor_device().as_str(), "(system default)");
+        assert_eq!(ui.get_stream_device().as_str(), "(not configured)");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

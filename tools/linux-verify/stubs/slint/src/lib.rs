@@ -254,6 +254,7 @@ pub struct ChannelModel {
     pub exclusive: bool,
     pub plugin_id: SharedString,
     pub plugin_bypassed: bool,
+    pub visible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -312,6 +313,13 @@ pub struct ProfileEntryModel {
     pub active: bool,
 }
 
+/// Mirror of `HiddenChannelModel` (hidden channels listed in Settings).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HiddenChannelModel {
+    pub index: i32,
+    pub name: SharedString,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SettingsLabels {
     pub title: SharedString,
@@ -331,6 +339,12 @@ pub struct SettingsLabels {
     pub save: SharedString,
     pub reset: SharedString,
     pub close: SharedString,
+    pub hidden_channels: SharedString,
+    pub show: SharedString,
+    pub monitor_device: SharedString,
+    pub stream_device: SharedString,
+    pub profile_export: SharedString,
+    pub profile_delete: SharedString,
 }
 
 #[derive(Default)]
@@ -405,6 +419,12 @@ struct MainWindowProps {
     settings_labels: SettingsLabels,
     settings_hotkeys: Option<ModelRc<SettingRowModel>>,
     settings_profiles: Option<ModelRc<ProfileEntryModel>>,
+    settings_hidden_channels: Option<ModelRc<HiddenChannelModel>>,
+    settings_monitor_device: SharedString,
+    settings_stream_device: SharedString,
+    settings_export_path: SharedString,
+    notice_visible: bool,
+    notice_text: SharedString,
 }
 
 #[allow(clippy::type_complexity)]
@@ -446,6 +466,14 @@ struct MainWindowCallbacks {
     settings_profile_chosen: Option<Box<dyn FnMut(SharedString)>>,
     settings_profile_name_edited: Option<Box<dyn FnMut(SharedString)>>,
     settings_profile_save_requested: Option<Box<dyn FnMut()>>,
+    settings_channel_shown: Option<Box<dyn FnMut(i32)>>,
+    settings_monitor_device_changed: Option<Box<dyn FnMut(SharedString)>>,
+    settings_stream_device_changed: Option<Box<dyn FnMut(SharedString)>>,
+    settings_profile_delete_requested: Option<Box<dyn FnMut(i32)>>,
+    settings_export_path_changed: Option<Box<dyn FnMut(SharedString)>>,
+    settings_profile_export_requested: Option<Box<dyn FnMut()>>,
+    notice_dismissed: Option<Box<dyn FnMut()>>,
+    channel_visibility_toggled: Option<Box<dyn FnMut(i32)>>,
 }
 
 struct WindowData {
@@ -497,6 +525,9 @@ pub trait ComponentHandle: Sized {
     fn show(&self) -> Result<(), PlatformError>;
     /// Mirrors `ComponentHandle::hide`.
     fn hide(&self) -> Result<(), PlatformError>;
+    /// Mirrors `ComponentHandle::run` (added so `use slint::ComponentHandle;`
+    /// in `main.rs` is exercised instead of reported as unused).
+    fn run(&self) -> Result<(), PlatformError>;
 }
 
 impl MainWindow {
@@ -544,8 +575,18 @@ impl MainWindow {
     pub fn set_monitor_device(&self, value: SharedString) {
         self.data.props.borrow_mut().monitor_device = value;
     }
+    /// Mirrors the generated getter of the `monitor-device` property.
+    #[must_use]
+    pub fn get_monitor_device(&self) -> SharedString {
+        self.data.props.borrow().monitor_device.clone()
+    }
     pub fn set_stream_device(&self, value: SharedString) {
         self.data.props.borrow_mut().stream_device = value;
+    }
+    /// Mirrors the generated getter of the `stream-device` property.
+    #[must_use]
+    pub fn get_stream_device(&self) -> SharedString {
+        self.data.props.borrow().stream_device.clone()
     }
     pub fn set_stream_bus_enabled(&self, value: bool) {
         self.data.props.borrow_mut().stream_bus_enabled = value;
@@ -989,6 +1030,50 @@ impl MainWindow {
             .unwrap_or_default()
     }
 
+
+    // -- notice banner, hidden channels, devices, profiles (§0.6/§3.3) --
+    pub fn set_settings_hidden_channels(&self, value: ModelRc<HiddenChannelModel>) {
+        self.data.props.borrow_mut().settings_hidden_channels = Some(value);
+    }
+    pub fn get_settings_hidden_channels(&self) -> ModelRc<HiddenChannelModel> {
+        self.data
+            .props
+            .borrow()
+            .settings_hidden_channels
+            .clone()
+            .unwrap_or_default()
+    }
+    pub fn set_settings_monitor_device(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_monitor_device = value;
+    }
+    pub fn get_settings_monitor_device(&self) -> SharedString {
+        self.data.props.borrow().settings_monitor_device.clone()
+    }
+    pub fn set_settings_stream_device(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_stream_device = value;
+    }
+    pub fn get_settings_stream_device(&self) -> SharedString {
+        self.data.props.borrow().settings_stream_device.clone()
+    }
+    pub fn set_settings_export_path(&self, value: SharedString) {
+        self.data.props.borrow_mut().settings_export_path = value;
+    }
+    pub fn get_settings_export_path(&self) -> SharedString {
+        self.data.props.borrow().settings_export_path.clone()
+    }
+    pub fn set_notice_visible(&self, value: bool) {
+        self.data.props.borrow_mut().notice_visible = value;
+    }
+    pub fn get_notice_visible(&self) -> bool {
+        self.data.props.borrow().notice_visible
+    }
+    pub fn set_notice_text(&self, value: SharedString) {
+        self.data.props.borrow_mut().notice_text = value;
+    }
+    pub fn get_notice_text(&self) -> SharedString {
+        self.data.props.borrow().notice_text.clone()
+    }
+
     // -- callbacks -------------------------------------------------------
     pub fn on_channel_volume_changed(&self, callback: impl FnMut(i32, f32) + 'static) {
         self.data.callbacks.borrow_mut().channel_volume_changed = Some(Box::new(callback));
@@ -1106,6 +1191,38 @@ impl MainWindow {
         self.data.callbacks.borrow_mut().settings_profile_save_requested = Some(Box::new(callback));
     }
 
+    pub fn on_settings_channel_shown(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().settings_channel_shown = Some(Box::new(callback));
+    }
+
+    pub fn on_settings_monitor_device_changed(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_monitor_device_changed = Some(Box::new(callback));
+    }
+
+    pub fn on_settings_stream_device_changed(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_stream_device_changed = Some(Box::new(callback));
+    }
+
+    pub fn on_settings_profile_delete_requested(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().settings_profile_delete_requested = Some(Box::new(callback));
+    }
+
+    pub fn on_settings_export_path_changed(&self, callback: impl FnMut(SharedString) + 'static) {
+        self.data.callbacks.borrow_mut().settings_export_path_changed = Some(Box::new(callback));
+    }
+
+    pub fn on_settings_profile_export_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().settings_profile_export_requested = Some(Box::new(callback));
+    }
+
+    pub fn on_notice_dismissed(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().notice_dismissed = Some(Box::new(callback));
+    }
+
+    pub fn on_channel_visibility_toggled(&self, callback: impl FnMut(i32) + 'static) {
+        self.data.callbacks.borrow_mut().channel_visibility_toggled = Some(Box::new(callback));
+    }
+
     pub fn invoke_settings_open_requested(&self) {
         if let Some(cb) = self.data.callbacks.borrow_mut().settings_open_requested.as_mut() {
             cb();
@@ -1174,6 +1291,54 @@ impl MainWindow {
     pub fn invoke_settings_profile_save_requested(&self) {
         if let Some(cb) = self.data.callbacks.borrow_mut().settings_profile_save_requested.as_mut() {
             cb();
+        }
+    }
+
+    pub fn invoke_settings_channel_shown(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_channel_shown.as_mut() {
+            cb(index);
+        }
+    }
+
+    pub fn invoke_settings_monitor_device_changed(&self, device: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_monitor_device_changed.as_mut() {
+            cb(device);
+        }
+    }
+
+    pub fn invoke_settings_stream_device_changed(&self, device: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_stream_device_changed.as_mut() {
+            cb(device);
+        }
+    }
+
+    pub fn invoke_settings_profile_delete_requested(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_profile_delete_requested.as_mut() {
+            cb(index);
+        }
+    }
+
+    pub fn invoke_settings_export_path_changed(&self, path: SharedString) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_export_path_changed.as_mut() {
+            cb(path);
+        }
+    }
+
+    pub fn invoke_settings_profile_export_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_profile_export_requested.as_mut() {
+            cb();
+        }
+    }
+
+    pub fn invoke_notice_dismissed(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().notice_dismissed.as_mut() {
+            cb();
+        }
+    }
+
+    pub fn invoke_channel_visibility_toggled(&self, index: i32) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().channel_visibility_toggled.as_mut() {
+            cb(index);
         }
     }
 
@@ -1362,11 +1527,15 @@ impl ComponentHandle for MainWindow {
     fn hide(&self) -> Result<(), PlatformError> {
         MainWindow::hide(self)
     }
+    fn run(&self) -> Result<(), PlatformError> {
+        MainWindow::run(self)
+    }
 }
 
 pub mod stub_generated {
     pub use super::{
-        ChannelModel, ClipModel, DspModel, EqBandModel, MainWindow, ProfileEntryModel,
+        ChannelModel, ClipModel, DspModel, EqBandModel, HiddenChannelModel, MainWindow,
+        ProfileEntryModel,
         SettingRowModel, SettingsLabels, SliderModel, StageModel, TrayIcon,
     };
 }

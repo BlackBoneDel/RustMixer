@@ -35,7 +35,9 @@
 pub mod error;
 pub mod server;
 pub mod types;
+pub mod validators;
 
 pub use error::IpcError;
 pub use server::{MAX_MESSAGE_BYTES, PIPE_NAME, PIPE_PATH};
 pub use types::{IpcCommand, IpcResponse};
+pub use validators::{valid_profile_name, MAX_PROFILE_NAME_LEN};

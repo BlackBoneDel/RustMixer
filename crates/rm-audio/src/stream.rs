@@ -41,9 +41,13 @@ pub struct StreamRenderSource {
     scratch: Vec<f32>,
     /// Number of blocks that were completely empty (for diagnostics/tests).
     empty_polls: u64,
-    /// Drift-correcting resampler; `None` while both buses share an endpoint
-    /// (plain pass-through) or when resampler construction failed at startup.
+    /// Drift-correcting resampler; `None` when resampler construction failed
+    /// at startup. Built even when correction starts out disabled so that
+    /// [`StreamRenderSource::set_drift_corrected`] can switch it on later.
     drift: Option<crate::drift::DriftResampler>,
+    /// `true` while the resampler processes the blocks. `false` is the plain
+    /// pass-through used while both buses share an endpoint (§1).
+    drift_active: bool,
 }
 
 impl StreamRenderSource {
@@ -55,6 +59,7 @@ impl StreamRenderSource {
             scratch: Vec::new(),
             empty_polls: 0,
             drift: None,
+            drift_active: false,
         }
     }
 
@@ -69,6 +74,7 @@ impl StreamRenderSource {
         match crate::drift::DriftResampler::new(crate::mixer::STREAM_BLOCK_FRAMES) {
             Ok(resampler) => {
                 source.drift = Some(resampler);
+                source.drift_active = true;
             }
             Err(error) => {
                 tracing::warn!(%error, "drift resampler unavailable; Stream Bus runs un-resampled");
@@ -80,12 +86,47 @@ impl StreamRenderSource {
     /// Returns `true` while the drift resampler is active.
     #[must_use]
     pub fn is_drift_corrected(&self) -> bool {
-        self.drift.is_some()
+        self.drift_active && self.drift.is_some()
+    }
+
+    /// Switches drift correction on (`true`) or off (`false`) while the stream
+    /// is running (§1: the Monitor and Stream endpoints can be changed one at a
+    /// time).
+    ///
+    /// Switching **off** goes back to the plain pass-through. Switching **on**
+    /// needs a resampler: it is built here when the adapter was created as a
+    /// pass-through, so a device change never requires restarting the stream.
+    /// Returns `true` when the adapter now runs with correction, i.e. `true`
+    /// was requested and the resampler is available (with `false` it always
+    /// returns `false`).
+    pub fn set_drift_corrected(&mut self, enabled: bool) -> bool {
+        if !enabled {
+            self.drift_active = false;
+            return false;
+        }
+        if self.drift.is_none() {
+            match crate::drift::DriftResampler::new(crate::mixer::STREAM_BLOCK_FRAMES) {
+                Ok(resampler) => self.drift = Some(resampler),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "drift resampler unavailable; Stream Bus runs un-resampled"
+                    );
+                    self.drift_active = false;
+                    return false;
+                }
+            }
+        }
+        self.drift_active = true;
+        true
     }
 
     /// Returns the drift ratio currently applied, or `1.0` when inactive.
     #[must_use]
     pub fn drift_ratio(&self) -> f64 {
+        if !self.is_drift_corrected() {
+            return 1.0;
+        }
         self.drift
             .as_ref()
             .map_or(1.0, crate::drift::DriftResampler::current_ratio)
@@ -113,7 +154,7 @@ impl RenderSource for StreamRenderSource {
             return;
         }
 
-        if self.drift.is_some() {
+        if self.is_drift_corrected() {
             // Drift-corrected path: the resampler decides how many queued
             // frames to consume and always emits exactly `frames` frames.
             let wanted_frames = sample_count / STEREO_CHANNELS;
@@ -170,9 +211,13 @@ pub struct StreamBusThread {
     handle: Option<std::thread::JoinHandle<()>>,
     /// Shared record of the last failure (for diagnostics).
     last_error: Arc<parking_lot::Mutex<Option<String>>>,
-    /// Whether the thread was started with the drift-correcting resampler
-    /// (recorded before the loop starts, read by diagnostics/tests).
+    /// `1` while the drift-correcting resampler is active (updated by the
+    /// thread whenever the switch changes; read by diagnostics/tests).
     drift_corrected: Arc<AtomicU32>,
+    /// Requested drift state (`1` = correct). Written by
+    /// [`StreamBusThread::set_drift_corrected`], applied by the thread between
+    /// render blocks. `Release`/`Acquire`.
+    drift_request: Arc<AtomicU32>,
 }
 
 impl std::fmt::Debug for StreamBusThread {
@@ -180,6 +225,7 @@ impl std::fmt::Debug for StreamBusThread {
         f.debug_struct("StreamBusThread")
             .field("running", &self.is_running())
             .field("last_error", &self.last_error.lock())
+            .field("drift_corrected", &self.is_drift_corrected())
             .finish()
     }
 }
@@ -187,11 +233,12 @@ impl std::fmt::Debug for StreamBusThread {
 impl StreamBusThread {
     /// Spawns the Stream Bus render thread.
     ///
-    /// `device_id = None` uses the default render endpoint (Product 2 profile
-    /// default is the `"RustMixer Stream"` virtual device, so callers pass its
-    /// id when known). `drift` enables the `rubato` drift-correcting resampler
-    /// ([`crate::drift::stream_needs_drift_correction`]): it must be `true` only
-    /// when the Monitor Bus and the Stream Bus render to different endpoints.
+    /// `device_id = None` (or empty) opens the `"RustMixer Stream"` virtual
+    /// device (§0.10); `Some(id)` opens that exact endpoint. `drift` starts
+    /// the `rubato` drift-correcting resampler
+    /// ([`crate::drift::stream_needs_drift_correction`]): it must be `true`
+    /// when the Monitor Bus and the Stream Bus render to different endpoints,
+    /// which is the case whenever they do not name the same device.
     ///
     /// # Errors
     ///
@@ -207,6 +254,8 @@ impl StreamBusThread {
         let error_for_thread = Arc::clone(&last_error);
         let drift_corrected = Arc::new(AtomicU32::new(0));
         let drift_flag = Arc::clone(&drift_corrected);
+        let drift_request = Arc::new(AtomicU32::new(u32::from(drift)));
+        let drift_request_for_thread = Arc::clone(&drift_request);
 
         let handle = std::thread::Builder::new()
             .name("rm-stream-render".to_owned())
@@ -218,6 +267,7 @@ impl StreamBusThread {
                     stop_for_thread,
                     error_for_thread,
                     drift_flag,
+                    drift_request_for_thread,
                 )
             })
             .map_err(|source| AudioError::Unexpected(format!("stream thread spawn: {source}")))?;
@@ -227,6 +277,7 @@ impl StreamBusThread {
             handle: Some(handle),
             last_error,
             drift_corrected,
+            drift_request,
         })
     }
 
@@ -242,11 +293,28 @@ impl StreamBusThread {
         self.last_error.lock().clone()
     }
 
-    /// Returns `true` when the thread started with the drift-correcting
-    /// resampler active (Monitor and Stream render to different endpoints).
+    /// Returns `true` while the drift-correcting resampler is active (Monitor
+    /// and Stream render to different endpoints, §1).
     #[must_use]
     pub fn is_drift_corrected(&self) -> bool {
         self.drift_corrected.load(Ordering::Acquire) != 0
+    }
+
+    /// Asks the running thread to switch drift correction on or off.
+    ///
+    /// Returns `true` when the request was issued. The thread applies it
+    /// before its next render block, so [`StreamBusThread::is_drift_corrected`]
+    /// may take one render period to reflect it; the switch is refused
+    /// (`false`) once the thread has stopped, because the request would never
+    /// be applied. Turning correction on can still fail inside the thread when
+    /// the resampler cannot be built; that is logged and the flag stays `0`.
+    #[must_use]
+    pub fn set_drift_corrected(&self, enabled: bool) -> bool {
+        if !self.is_running() {
+            return false;
+        }
+        self.drift_request.store(u32::from(enabled), Ordering::Release);
+        true
     }
 
     /// Signals the thread to stop and waits for it to finish.
@@ -277,15 +345,31 @@ fn stream_thread_main(
     stop: Arc<AtomicU32>,
     last_error: Arc<parking_lot::Mutex<Option<String>>>,
     drift_flag: Arc<AtomicU32>,
+    drift_request: Arc<AtomicU32>,
 ) {
     let mut source = if drift {
         StreamRenderSource::with_drift(consumer)
     } else {
         StreamRenderSource::new(consumer)
     };
-    if source.is_drift_corrected() {
-        drift_flag.store(1, Ordering::Release);
-    }
+    drift_flag.store(u32::from(source.is_drift_corrected()), Ordering::Release);
+    let mut applied_drift = drift;
+    // Applies a drift request that arrived since the last render block and
+    // publishes the resulting state in `drift_flag`.
+    let sync_drift = |source: &mut StreamRenderSource, applied: &mut bool| {
+        let wanted = drift_request.load(Ordering::Acquire) != 0;
+        if wanted != *applied {
+            *applied = wanted;
+            let corrected = source.set_drift_corrected(wanted);
+            if wanted && !corrected {
+                // Not requested again unless the next request changes state;
+                // clear the stale request so the failure is logged once.
+                drift_request.store(0, Ordering::Release);
+                *applied = false;
+            }
+        }
+        drift_flag.store(u32::from(source.is_drift_corrected()), Ordering::Release);
+    };
     #[cfg(windows)]
     {
         let mmcss = crate::wasapi::render::RenderClient::enter_mmcss_audio();
@@ -296,7 +380,11 @@ fn stream_thread_main(
         match client {
             Ok(client) => {
                 let should_stop = || stop.load(Ordering::Acquire) != 0;
-                if let Err(error) = client.run(&mut source, should_stop) {
+                let mut fill = |out: &mut [f32], frames: usize| {
+                    sync_drift(&mut source, &mut applied_drift);
+                    source.render_block(out, frames);
+                };
+                if let Err(error) = client.run_with(&mut fill, should_stop) {
                     tracing::warn!(%error, "stream render loop stopped with an error");
                     *last_error.lock() = Some(error.to_string());
                 }
@@ -307,6 +395,7 @@ fn stream_thread_main(
                 // Drain the queue so the mixer is never blocked by a full ring.
                 let mut out = vec![0.0_f32; 2 * crate::mixer::STEREO_CHANNELS];
                 while stop.load(Ordering::Acquire) == 0 {
+                    sync_drift(&mut source, &mut applied_drift);
                     source.render_block(&mut out, 1);
                     std::thread::sleep(std::time::Duration::from_millis(STREAM_IDLE_WAIT_MS));
                 }
@@ -321,6 +410,7 @@ fn stream_thread_main(
         // test harness sees the same bounding behaviour.
         let mut out = vec![0.0_f32; 2 * crate::types::CHANNELS as usize];
         while stop.load(Ordering::Acquire) == 0 {
+            sync_drift(&mut source, &mut applied_drift);
             source.render_block(&mut out, 1);
             std::thread::sleep(std::time::Duration::from_millis(STREAM_IDLE_WAIT_MS));
         }
@@ -341,6 +431,7 @@ fn stream_thread_main(
 )]
 mod tests {
     use super::{StreamBusThread, StreamRenderSource};
+    use std::sync::atomic::Ordering;
     use crate::mixer::{StreamBlockQueue, STREAM_BLOCK_FRAMES};
     use crate::wasapi::render::RenderSource;
 
@@ -486,5 +577,109 @@ mod tests {
         let thread = StreamBusThread::spawn(Some("device-id".to_owned()), consumer, true)
             .expect("stream thread");
         drop(thread);
+    }
+
+    /// Pushes one full block of audio and renders it, so a drain never counts
+    /// as an empty poll (which is what an empty queue does, by design).
+    fn push_and_drain(producer: &crate::mixer::CaptureProducer, source: &mut StreamRenderSource) {
+        let block = vec![0.25_f32; STREAM_BLOCK_FRAMES * 2];
+        assert!(producer.push_interleaved(&block) > 0);
+        let mut out = vec![0.0_f32; STREAM_BLOCK_FRAMES * 2];
+        source.render_block(&mut out, STREAM_BLOCK_FRAMES);
+    }
+
+    #[test]
+    fn stream_source_can_switch_drift_correction_on_and_off_while_running() {
+        let queue = StreamBlockQueue::new();
+        let (producer, consumer) = queue.split();
+        let mut source = StreamRenderSource::new(consumer);
+        assert!(!source.is_drift_corrected());
+        assert!((source.drift_ratio() - 1.0).abs() < 1e-12);
+
+        // Switching on builds the resampler on demand.
+        assert!(source.set_drift_corrected(true));
+        assert!(source.is_drift_corrected());
+        push_and_drain(&producer, &mut source);
+        assert_eq!(source.empty_polls(), 0);
+
+        // Switching off returns to the plain pass-through.
+        assert!(!source.set_drift_corrected(false));
+        assert!(!source.is_drift_corrected());
+        assert!((source.drift_ratio() - 1.0).abs() < 1e-12);
+
+        // ...and back on again: the resampler is kept, only the switch moves.
+        assert!(source.set_drift_corrected(true));
+        assert!(source.is_drift_corrected());
+        push_and_drain(&producer, &mut source);
+        assert_eq!(source.empty_polls(), 0);
+    }
+
+    #[test]
+    fn a_drift_corrected_source_can_be_bypassed_without_losing_the_resampler() {
+        let queue = StreamBlockQueue::new();
+        let (_producer, consumer) = queue.split();
+        let mut source = StreamRenderSource::with_drift(consumer);
+        assert!(source.is_drift_corrected());
+        assert!(!source.set_drift_corrected(false));
+        assert!(!source.is_drift_corrected());
+        assert!(source.set_drift_corrected(true));
+        assert!(source.is_drift_corrected());
+    }
+
+    #[test]
+    fn a_running_stream_thread_follows_drift_requests() {
+        let queue = StreamBlockQueue::new();
+        let (_producer, consumer) = queue.split();
+        let thread = StreamBusThread::spawn(None, consumer, true).expect("stream thread");
+        assert!(wait_for_drift_flag(&thread, true), "starts corrected");
+
+        // Switch off and on again while the thread renders.
+        assert!(thread.set_drift_corrected(false));
+        assert!(wait_for_drift_flag(&thread, false), "switched off");
+        assert!(thread.set_drift_corrected(true));
+        assert!(wait_for_drift_flag(&thread, true), "switched on again");
+        thread.stop();
+    }
+
+    #[test]
+    fn a_pass_through_stream_thread_can_start_correcting_later() {
+        let queue = StreamBlockQueue::new();
+        let (_producer, consumer) = queue.split();
+        let thread =
+            StreamBusThread::spawn(Some(String::new()), consumer, false).expect("stream thread");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        assert!(!thread.is_drift_corrected());
+
+        assert!(thread.set_drift_corrected(true));
+        assert!(wait_for_drift_flag(&thread, true));
+        thread.stop();
+    }
+
+    #[test]
+    fn a_stopped_stream_thread_refuses_drift_requests() {
+        let queue = StreamBlockQueue::new();
+        let (_producer, consumer) = queue.split();
+        let thread = StreamBusThread::spawn(None, consumer, false).expect("stream thread");
+        assert!(thread.is_running());
+        assert!(thread.set_drift_corrected(true));
+
+        // Raise the stop flag the way `stop()` does, but keep the handle alive
+        // so the refusal is observable. The thread is joined by `Drop`.
+        thread.stop.store(1, Ordering::Release);
+        assert!(!thread.is_running());
+        assert!(!thread.set_drift_corrected(false));
+        assert!(!thread.set_drift_corrected(true));
+    }
+
+    /// Polls `is_drift_corrected` for up to 2 s (the thread applies a request
+    /// between two render blocks).
+    fn wait_for_drift_flag(thread: &StreamBusThread, expected: bool) -> bool {
+        for _ in 0..1_000 {
+            if thread.is_drift_corrected() == expected {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        thread.is_drift_corrected() == expected
     }
 }
