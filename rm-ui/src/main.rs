@@ -58,12 +58,12 @@
 mod ui {
     //! Re-export of the Rust API generated from `ui/main.slint`.
 
+    // Expands to the generated window API and re-exports every `export struct`
+    // of `ui/models.slint` (ChannelModel, HiddenChannelModel, SettingsLabels,
+    // ...) into this module, so they are used as `crate::ui::<Type>` on every
+    // host. The Linux verification stub mirrors that with
+    // `pub use $crate::stub_generated::*`.
     slint::include_modules!();
-
-    // The generated module re-exports every `export struct` of
-    // `ui/models.slint`; the explicit path keeps the Linux verification
-    // stub (which cannot expand `.slint` files) in sync with the real crate.
-    pub use slint::HiddenChannelModel;
 }
 
 mod app;

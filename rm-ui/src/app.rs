@@ -10,6 +10,11 @@
 //! feed this state in the next steps (§10 Steps 8-9).
 
 use crate::dsp_editor::{DspEditor, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB};
+// `as_weak`, `show` and `hide` come from this trait in the real Slint. The
+// Linux verification stub declares them as inherent methods, so the import
+// looks unused there; on Windows it is required.
+#[allow(unused_imports)]
+use slint::ComponentHandle;
 use crate::ui::{
     ChannelModel, DspModel, EqBandModel, HiddenChannelModel, MainWindow, SliderModel, StageModel,
 };

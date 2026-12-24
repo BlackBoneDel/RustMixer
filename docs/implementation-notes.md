@@ -753,11 +753,18 @@ Todas están justificadas y son reversibles en una línea:
     layout absoluto y ahora contiene cinco filas de atajos, cuatro de perfiles,
     los dos dispositivos de salida, la exportación y los canales ocultos. Para
     que nada se solape ni se salga de la ventana:
-    - `SettingsPanel` mide **620×500** (`preferred-height: 500px`) y sus filas
+    - `SettingsPanel` mide **620×500** (`width: 620px; height: 500px;` como
+      literales) y sus filas
       inferiores se ordenan en bandas verticales explícitas: atajos 248..356,
       perfiles 248..334 con la fila de nombre/guardar en 340, separador 366,
       dispositivos y exportación 372..416, canales ocultos desde 424 y estado
-      al final (como máximo 492 px). Las dos únicas expresiones dinámicas del
+      al final (como máximo 492 px). El tamaño va con literales y no con una
+      propiedad `preferred-height` porque **ese nombre ya existe en todo
+      elemento de Slint**: declararlo como `in property` choca con él y el
+      compilador de Slint rechaza el archivo (lo detectó el CI de Windows).
+      El `Rectangle` de fondo de `main.slint` pasa a medir `parent.height` en
+      vez de `view-height * 1px`, para cubrir la ventana cuando crece. Las dos
+      únicas expresiones dinámicas del
       panel usan aritmética entera a propósito, porque no hay Slint real aquí
       que las compile: la fila de un chip es `idx / 6` (división entera, como
       en `dsp_panel.slint`) y el número de filas reservadas es
@@ -789,6 +796,28 @@ Todas están justificadas y son reversibles en una línea:
     solo con `pub mod` y `pub use`, tal como exige §6.5; la API pública no
     cambia (`rm_ipc::{valid_profile_name, MAX_PROFILE_NAME_LEN}` y
     `rm_chat::is_enabled` se siguen re-exportando).
+
+49. **Lo que sólo el CI de Windows podía detectar:** el primer `cargo check
+    --workspace --all-features` real de esta rama (run 51446628175, issue #28)
+    encontró dos errores E0425 en `crates/rm-audio/src/wasapi/render.rs` que el
+    harness de Linux **no puede ver**, porque viven dentro de `mod windows_impl`
+    (`#[cfg(windows)]`):
+    - `fill: &mut super::super::BlockFiller<'_>` no resuelve: `windows_impl` es
+      un módulo hijo de `render`, así que `super` es `crate::wasapi::render`
+      (donde vive `BlockFiller`) y `super::super` es `crate::wasapi` (donde
+      vive `output.rs`). El `impl OutputEndpoint` conserva
+      `super::super::output::OutputEndpoint`; el alias pasa a `super::BlockFiller`.
+    - Además el *filler* se toma ahora por `&mut` en todas partes
+      (`RenderClient::run_with`/`render_once_with`, `run_shared`, el bucle del
+      hilo #4 en `stream.rs` y los tests): un `dyn FnMut` no se puede llamar a
+      través de una referencia compartida y `&mut &dyn FnMut` no coerciona a
+      `&mut dyn FnMut` (E0277, reproducido y verificado con `rustc` suelto).
+    Lección operativa: en este entorno el harness offline cubre todo el código
+    que no está tras `#[cfg(windows)]`, pero cualquier cambio dentro de
+    `windows_impl` hay que escribirlo con el árbol de módulos real delante y
+    validarlo con el CI; el workflow ya publica el error de `cargo check` como
+    issue, así que el diagnóstico llega aunque los logs de Actions no se puedan
+    descargar desde el sandbox.
 
 ---
 
@@ -839,7 +868,7 @@ Todas están justificadas y son reversibles en una línea:
      y bypass en `channel_strip.slint`, y `app::{wire_plugin_callbacks}`.
      Queda como trabajo de host real implementar `PluginHost` sobre
      `clack-host`/VST3 (desviación 26).
-5. **Validación en Windows real de lo añadido en las desviaciones 41–47:**
+5. **Validación en Windows real de lo añadido en las desviaciones 41–47 y 49:**
    - Reinicio del cliente de render ante `DefaultDeviceChanged` y al elegir
      otro dispositivo del Monitor Bus (el reintento de 1 s no se puede observar
      en Linux porque el opener real es `#[cfg(windows)]`).
@@ -880,7 +909,7 @@ mutantes muertos y notas actualizadas:
 | M13 | `2c8747b` | Temas y modos de vista (§0.6): `rm-ui::theme` (paletas oscuro/claro/system/custom `palette.toml`, geometría y filas por modo, ciclo y toggle Mini), `publish_theme`/`publish_view_mode`, `main.slint` con propiedades de paleta y visibilidad | 18 ejecuciones / 1276 tests | 343/343 |
 | M14 | `c3c5769` | Grabador WAV de diagnóstico (§3.1 `diagnostic_wav`/`diagnostic_path`, feature `diagnostics`): `rm-audio::diagnostics` con hilo escritor y chunks de 1 s, cableado en `MonitorMixer::render_block`/`AudioEngine::build_mixer`, `rm-ui::cli::engine_config` desde `RUSTMIXER_DIAGNOSTIC_WAV`/`_PATH` | 19 ejecuciones / 1425 tests | 352/352 |
 | M15 | `dc191c6` | `SessionEvent::DefaultDeviceChanged` real (§3.1): `session::default_device_changed_event` + `IMMNotificationClient` (`DefaultDeviceSink`) registrado en `ComSessionManager`, UI actualiza etiqueta del Monitor y estado | 19 ejecuciones / 1438 tests | 358/358 |
-| M16 | este commit | Cierre de huecos respecto al documento canónico: §3.1 cliente de render con reintento y reinicio en caliente (41), Stream Bus intercambiable con deriva conmutada en vivo (42), §3.3 dispositivos del perfil, canales ocultos, borrar/exportar perfil y los comandos IPC asociados (43–44), compatibilidad con perfiles v0.2.0 (45), registro de recuperación en `logs/crash.log` con rotación a 10 (46), panel de Ajustes sin solapes y con topes (47) y §6.5 aplicado a `rm-ipc`/`rm-chat` (48) | 19 ejecuciones / 2024 tests | 430/430 |
+| M16 | este commit | Cierre de huecos respecto al documento canónico: §3.1 cliente de render con reintento y reinicio en caliente (41), Stream Bus intercambiable con deriva conmutada en vivo (42), §3.3 dispositivos del perfil, canales ocultos, borrar/exportar perfil y los comandos IPC asociados (43–44), compatibilidad con perfiles v0.2.0 (45), registro de recuperación en `logs/crash.log` con rotación a 10 (46), panel de Ajustes sin solapes y con topes (47) y §6.5 aplicado a `rm-ipc`/`rm-chat` (48) y lo que sólo el CI de Windows detectó (49) | 19 ejecuciones / 2024 tests | 430/430 |
 
 ### Estado final de verificación
 
@@ -914,7 +943,7 @@ mutantes muertos y notas actualizadas:
   --all-features -- -D warnings` **todos en verde**, con `windows 0.62.2` y
   `slint 1.19.1` reales; artefacto `rustmixer-windows` (`rustmixer.exe` +
   `rm-watchdog.exe`) subido, `Cargo.lock` generado y versionado. **Esa
-  ejecución es anterior a las desviaciones 41–48**: hay que repetirla (el
+  ejecución es anterior a las desviaciones 41–49**: hay que repetirla (el
   workflow lo hace en cada push a la rama) para dar por buena la compilación
   real del código añadido aquí.
 - **Empaquetado §0.7 verificado en Windows real:** el workflow `packaging.yml`
