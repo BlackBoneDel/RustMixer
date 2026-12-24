@@ -819,6 +819,23 @@ Todas están justificadas y son reversibles en una línea:
     issue, así que el diagnóstico llega aunque los logs de Actions no se puedan
     descargar desde el sandbox.
 
+    El CI de Windows encontró **cuatro** fallos en total, todos de la misma
+    familia —el stub de Linux es un *espejo*, no la biblioteca real— y ninguno
+    visible desde este entorno:
+
+    | # | Dónde | Error en Windows | Causa |
+    |---|-------|------------------|-------|
+    | 1 | `wasapi/render.rs:369,466` | `E0425 cannot find type BlockFiller` | `super::super` en vez de `super` dentro de `mod windows_impl` |
+    | 2 | `app.rs` (13 sitios) | `E0599 no method named as_weak` | faltaba `use slint::ComponentHandle`, que esta rama había quitado porque en Linux «sobraba» |
+    | 3 | `main.rs:66` | `E0432 unresolved import slint::HiddenChannelModel` | `include_modules!()` ya re-exporta los structs generados en `crate::ui`; en el stub el tipo vive en el crate `slint` |
+    | 4 | `render.rs` (test) y `app.rs:5663` | `E0423` y un `assert!` fallido | `let mut client = RenderClient;` sólo existe en no-Windows, y `ends_with("exports/Default.toml")` no vale cuando el separador es `\` |
+
+    Los dos últimos sólo aparecen al compilar y ejecutar los tests, así que
+    `cargo check` en verde no garantiza `cargo test` en verde. Con los cuatro
+    corregidos, el run 51673223929 pasa `cargo check` **y** `cargo test` en
+    Windows (rm-audio 173, rm-chat 36, rm-config 55, rm-dsp 63, rm-ipc 33 y
+    rm-ui 161 tests).
+
 ---
 
 ## 4. Próximos pasos recomendados
