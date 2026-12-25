@@ -161,12 +161,12 @@ pub fn apply_autostart_action(
             rm_audio::enable_autostart(exe_path)?;
             tracing::info!(%exe_path, "registered the Windows startup entry");
             Ok(true)
-        }
+        },
         Some(false) => {
             rm_audio::disable_autostart()?;
             tracing::info!("removed the Windows startup entry");
             Ok(true)
-        }
+        },
     }
 }
 
@@ -206,9 +206,7 @@ mod tests {
 
     #[test]
     fn engine_config_enables_diagnostic_recording_only_when_asked() {
-        use super::{
-            engine_config, DIAGNOSTIC_PATH_ENV, DIAGNOSTIC_WAV_ENV,
-        };
+        use super::{engine_config, DIAGNOSTIC_PATH_ENV, DIAGNOSTIC_WAV_ENV};
         use rm_config::types::RustMixerPaths;
         use std::collections::HashMap;
 
@@ -233,7 +231,10 @@ mod tests {
         for value in ["1", "true", "TRUE", " yes "] {
             let env = HashMap::from([(DIAGNOSTIC_WAV_ENV, value)]);
             let config = engine_config(&paths, |key| env.get(key).map(|v| (*v).to_owned()));
-            assert!(config.diagnostic_wav, "value {value:?} should enable recording");
+            assert!(
+                config.diagnostic_wav,
+                "value {value:?} should enable recording"
+            );
             assert_eq!(config.diagnostic_path, Some(paths.logs.join("diagnostics")));
         }
 
@@ -241,15 +242,15 @@ mod tests {
         for value in ["0", "false", "", "no"] {
             let env = HashMap::from([(DIAGNOSTIC_WAV_ENV, value)]);
             let config = engine_config(&paths, |key| env.get(key).map(|v| (*v).to_owned()));
-            assert!(!config.diagnostic_wav, "value {value:?} must not enable recording");
+            assert!(
+                !config.diagnostic_wav,
+                "value {value:?} must not enable recording"
+            );
             assert!(config.diagnostic_path.is_none());
         }
 
         // An explicit path overrides the default directory.
-        let env = HashMap::from([
-            (DIAGNOSTIC_WAV_ENV, "1"),
-            (DIAGNOSTIC_PATH_ENV, r"C:\diag"),
-        ]);
+        let env = HashMap::from([(DIAGNOSTIC_WAV_ENV, "1"), (DIAGNOSTIC_PATH_ENV, r"C:\diag")]);
         let config = engine_config(&paths, |key| env.get(key).map(|v| (*v).to_owned()));
         assert_eq!(
             config.diagnostic_path,
@@ -265,9 +266,7 @@ mod tests {
     #[test]
     fn autostart_action_runs_only_when_requested_and_registers_the_exe_path() {
         assert!(!apply_autostart_action(None, r"C:\RustMixer\rustmixer.exe").expect("none"));
-        assert!(
-            apply_autostart_action(Some(true), r"C:\RustMixer\rustmixer.exe").expect("enable")
-        );
+        assert!(apply_autostart_action(Some(true), r"C:\RustMixer\rustmixer.exe").expect("enable"));
         if cfg!(windows) {
             assert_eq!(
                 rm_audio::read_autostart_command().expect("read").as_deref(),
@@ -313,13 +312,9 @@ mod tests {
             assert!(!env_enables_portable(falsy), "{falsy:?}");
         }
         // The environment merge mirrors the flag.
-        let portable_env = |key: &str| {
-            (key == PORTABLE_ENV).then(|| "1".to_owned())
-        };
+        let portable_env = |key: &str| (key == PORTABLE_ENV).then(|| "1".to_owned());
         assert!(parse_args_with_env(std::iter::empty::<String>(), portable_env).portable);
-        assert!(
-            !parse_args_with_env(std::iter::empty::<String>(), |_| None).portable
-        );
+        assert!(!parse_args_with_env(std::iter::empty::<String>(), |_| None).portable);
         assert!(
             !parse_args_with_env(std::iter::empty::<String>(), |key| {
                 (key == PORTABLE_ENV).then(|| "0".to_owned())

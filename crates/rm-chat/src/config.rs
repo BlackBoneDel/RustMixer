@@ -103,12 +103,14 @@ impl ChatConfig {
                             config.port = port;
                         }
                     }
-                }
+                },
                 "send" => {
-                    config.send_enabled =
-                        matches!(value.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
-                }
-                _ => {}
+                    config.send_enabled = matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "on"
+                    );
+                },
+                _ => {},
             }
         }
         config.channels = normalize_channels(&config.channels);
@@ -147,7 +149,9 @@ impl ChatConfig {
     /// anonymous token (`justinfan*` cannot post).
     pub fn validate(&self) -> Result<(), ChatError> {
         if self.host.trim().is_empty() {
-            return Err(ChatError::InvalidConfig("host must not be empty".to_owned()));
+            return Err(ChatError::InvalidConfig(
+                "host must not be empty".to_owned(),
+            ));
         }
         if self.port == 0 {
             return Err(ChatError::InvalidConfig("port must not be zero".to_owned()));
@@ -159,7 +163,9 @@ impl ChatConfig {
             )));
         }
         if nick.chars().any(char::is_whitespace) {
-            return Err(ChatError::InvalidConfig("nick must not contain spaces".to_owned()));
+            return Err(ChatError::InvalidConfig(
+                "nick must not contain spaces".to_owned(),
+            ));
         }
         if self.token.len() > MAX_TOKEN_LEN {
             return Err(ChatError::InvalidConfig(format!(
@@ -168,7 +174,9 @@ impl ChatConfig {
             )));
         }
         if self.token.chars().any(char::is_whitespace) {
-            return Err(ChatError::InvalidConfig("token must not contain whitespace".to_owned()));
+            return Err(ChatError::InvalidConfig(
+                "token must not contain whitespace".to_owned(),
+            ));
         }
         let channels = self.irc_channels();
         if channels.is_empty() {
@@ -295,7 +303,11 @@ mod tests {
         // Duplicates collapse and every channel gets a leading '#'.
         assert_eq!(
             config.channels,
-            vec!["#mychannel".to_owned(), "#other".to_owned(), "#third".to_owned()]
+            vec![
+                "#mychannel".to_owned(),
+                "#other".to_owned(),
+                "#third".to_owned()
+            ]
         );
         assert!(config.send_enabled);
         assert!(!config.is_anonymous());
@@ -322,40 +334,76 @@ mod tests {
 
         let mut config = base();
         config.host = "  ".to_owned();
-        assert!(config.validate().expect_err("host").to_string().contains("host"));
+        assert!(config
+            .validate()
+            .expect_err("host")
+            .to_string()
+            .contains("host"));
 
         let mut config = base();
         config.port = 0;
-        assert!(config.validate().expect_err("port").to_string().contains("port"));
+        assert!(config
+            .validate()
+            .expect_err("port")
+            .to_string()
+            .contains("port"));
 
         let mut config = base();
         config.nick = String::new();
-        assert!(config.validate().expect_err("nick").to_string().contains("nick"));
+        assert!(config
+            .validate()
+            .expect_err("nick")
+            .to_string()
+            .contains("nick"));
 
         let mut config = base();
         config.nick = "bad nick".to_owned();
-        assert!(config.validate().expect_err("nick space").to_string().contains("nick"));
+        assert!(config
+            .validate()
+            .expect_err("nick space")
+            .to_string()
+            .contains("nick"));
 
         let mut config = base();
         config.token = "x".repeat(MAX_TOKEN_LEN + 1);
-        assert!(config.validate().expect_err("token").to_string().contains("token"));
+        assert!(config
+            .validate()
+            .expect_err("token")
+            .to_string()
+            .contains("token"));
 
         let mut config = base();
         config.token = "bad token".to_owned();
-        assert!(config.validate().expect_err("token space").to_string().contains("token"));
+        assert!(config
+            .validate()
+            .expect_err("token space")
+            .to_string()
+            .contains("token"));
 
         let mut config = base();
         config.channels = vec!["#bad channel".to_owned()];
-        assert!(config.validate().expect_err("channel chars").to_string().contains("channel"));
+        assert!(config
+            .validate()
+            .expect_err("channel chars")
+            .to_string()
+            .contains("channel"));
 
         let mut config = base();
         config.channels = vec!["#".to_owned()];
         // Normalization drops the bare '#', leaving no channels.
-        assert!(config.validate().expect_err("empty channel").to_string().contains("channel"));
+        assert!(config
+            .validate()
+            .expect_err("empty channel")
+            .to_string()
+            .contains("channel"));
 
         let mut config = base();
         config.send_enabled = true;
-        assert!(config.validate().expect_err("anonymous send").to_string().contains("OAuth"));
+        assert!(config
+            .validate()
+            .expect_err("anonymous send")
+            .to_string()
+            .contains("OAuth"));
         config.token = "tok".to_owned();
         config.validate().expect("send with token is valid");
     }

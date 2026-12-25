@@ -75,10 +75,10 @@ impl StreamRenderSource {
             Ok(resampler) => {
                 source.drift = Some(resampler);
                 source.drift_active = true;
-            }
+            },
             Err(error) => {
                 tracing::warn!(%error, "drift resampler unavailable; Stream Bus runs un-resampled");
-            }
+            },
         }
         source
     }
@@ -114,7 +114,7 @@ impl StreamRenderSource {
                     );
                     self.drift_active = false;
                     return false;
-                }
+                },
             }
         }
         self.drift_active = true;
@@ -313,7 +313,8 @@ impl StreamBusThread {
         if !self.is_running() {
             return false;
         }
-        self.drift_request.store(u32::from(enabled), Ordering::Release);
+        self.drift_request
+            .store(u32::from(enabled), Ordering::Release);
         true
     }
 
@@ -388,7 +389,7 @@ fn stream_thread_main(
                     tracing::warn!(%error, "stream render loop stopped with an error");
                     *last_error.lock() = Some(error.to_string());
                 }
-            }
+            },
             Err(error) => {
                 tracing::warn!(%error, "cannot open the Stream Bus endpoint; Stream Bus is silent");
                 *last_error.lock() = Some(error.to_string());
@@ -399,7 +400,7 @@ fn stream_thread_main(
                     source.render_block(&mut out, 1);
                     std::thread::sleep(std::time::Duration::from_millis(STREAM_IDLE_WAIT_MS));
                 }
-            }
+            },
         }
         crate::wasapi::render::RenderClient::leave_mmcss_audio(mmcss);
     }
@@ -431,9 +432,9 @@ fn stream_thread_main(
 )]
 mod tests {
     use super::{StreamBusThread, StreamRenderSource};
-    use std::sync::atomic::Ordering;
     use crate::mixer::{StreamBlockQueue, STREAM_BLOCK_FRAMES};
     use crate::wasapi::render::RenderSource;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn idle_wait_stays_short_for_low_stream_latency() {

@@ -323,11 +323,7 @@ impl DriftResampler {
     /// `resampler.input_frames_next()` planar frames; it is called with the
     /// exact frame count required and must overwrite every frame (zero-filling
     /// when the queue is dry).
-    fn resample_block(
-        &mut self,
-        fill_frames: usize,
-        pull: impl FnOnce(&mut [f32], &mut [f32]),
-    ) {
+    fn resample_block(&mut self, fill_frames: usize, pull: impl FnOnce(&mut [f32], &mut [f32])) {
         let ratio = self.controller.ratio_for_fill(fill_frames);
         if (ratio - self.last_ratio).abs() > 1.0e-12 {
             if self.resampler.set_resample_ratio(ratio, true).is_ok() {
@@ -382,7 +378,7 @@ impl DriftResampler {
                     }
                 }
                 self.processed_blocks = self.processed_blocks.saturating_add(1);
-            }
+            },
             Err(error) => {
                 // Fault policy (§4.5): a resampling failure must never stall or
                 // crash the audio thread — fill the block with silence instead.
@@ -390,7 +386,7 @@ impl DriftResampler {
                 for _ in 0..self.block_frames * STEREO_CHANNELS {
                     self.pending.push(0.0);
                 }
-            }
+            },
         }
     }
 
@@ -433,7 +429,7 @@ impl DriftResampler {
                     dest.copy_from_slice(source);
                 }
                 self.pending_read = end;
-            }
+            },
             None => {
                 // Fewer frames than requested: emit what exists, zero the rest.
                 let available_samples = self.pending.len().saturating_sub(start);
@@ -446,7 +442,7 @@ impl DriftResampler {
                     }
                 }
                 self.pending_read = self.pending.len();
-            }
+            },
         }
         // Compact the FIFO once everything queued has been drained, or when
         // enough fully-consumed frames piled up to be worth shifting.
@@ -479,8 +475,8 @@ pub const DRIFT_SAMPLE_RATE_HZ: u32 = SAMPLE_RATE_HZ;
 mod tests {
     use super::{
         stream_needs_drift_correction, stream_needs_drift_correction_for, DriftController,
-        DriftResampler,
-        DRIFT_PROPORTIONAL_GAIN, DRIFT_TARGET_FILL_FRAMES, MAX_RELATIVE_RATIO_DELTA,
+        DriftResampler, DRIFT_PROPORTIONAL_GAIN, DRIFT_TARGET_FILL_FRAMES,
+        MAX_RELATIVE_RATIO_DELTA,
     };
     use crate::mixer::STEREO_CHANNELS;
     use crate::types::{AudioEngineConfig, BUFFER_FRAMES};
@@ -506,7 +502,10 @@ mod tests {
         let full = DRIFT_TARGET_FILL_FRAMES * 2;
         let ratio = controller.ratio_for_fill(full);
         assert!(ratio < 1.0, "ratio {ratio}");
-        assert!((ratio - (1.0 - DRIFT_PROPORTIONAL_GAIN)).abs() < 1e-12, "ratio {ratio}");
+        assert!(
+            (ratio - (1.0 - DRIFT_PROPORTIONAL_GAIN)).abs() < 1e-12,
+            "ratio {ratio}"
+        );
     }
 
     #[test]
@@ -514,7 +513,10 @@ mod tests {
         let controller = DriftController::default();
         let ratio = controller.ratio_for_fill(0);
         assert!(ratio > 1.0, "ratio {ratio}");
-        assert!((ratio - (1.0 + DRIFT_PROPORTIONAL_GAIN)).abs() < 1e-12, "ratio {ratio}");
+        assert!(
+            (ratio - (1.0 + DRIFT_PROPORTIONAL_GAIN)).abs() < 1e-12,
+            "ratio {ratio}"
+        );
     }
 
     #[test]
@@ -522,8 +524,14 @@ mod tests {
         let controller = DriftController::new(100, 1.0, MAX_RELATIVE_RATIO_DELTA);
         let high = controller.ratio_for_fill(0);
         let low = controller.ratio_for_fill(1_000_000);
-        assert!((high - (1.0 + MAX_RELATIVE_RATIO_DELTA)).abs() < 1e-12, "high {high}");
-        assert!((low - (1.0 - MAX_RELATIVE_RATIO_DELTA)).abs() < 1e-12, "low {low}");
+        assert!(
+            (high - (1.0 + MAX_RELATIVE_RATIO_DELTA)).abs() < 1e-12,
+            "high {high}"
+        );
+        assert!(
+            (low - (1.0 - MAX_RELATIVE_RATIO_DELTA)).abs() < 1e-12,
+            "low {low}"
+        );
     }
 
     #[test]
@@ -572,7 +580,10 @@ mod tests {
         // The profile leaves the Monitor Bus on the default endpoint.
         assert!(stream_needs_drift_correction(&config));
         // The user then picks the very endpoint the Stream Bus renders to.
-        assert!(!stream_needs_drift_correction_for(&config, "shared-endpoint"));
+        assert!(!stream_needs_drift_correction_for(
+            &config,
+            "shared-endpoint"
+        ));
         assert!(stream_needs_drift_correction_for(&config, "other-endpoint"));
         // The virtual default of the Stream Bus is a separate endpoint from
         // any Monitor device except itself.
@@ -591,7 +602,7 @@ mod tests {
             rm_dsp::DspError::ResamplerInit { ratio, reason } => {
                 assert!((ratio - 1.0).abs() < 1e-12);
                 assert!(reason.contains("block_frames"), "reason {reason}");
-            }
+            },
             other => panic!("unexpected error: {other:?}"),
         }
     }
@@ -649,35 +660,51 @@ mod tests {
         // Empty queue for several blocks: the controller raises the ratio.
         for _ in 0..5 {
             let mut out = vec![0.0f32; block * STEREO_CHANNELS];
-            resampler.render_into(&mut out, block, || 0, |left, right| {
-                for sample in left.iter_mut() {
-                    *sample = 0.25;
-                }
-                for sample in right.iter_mut() {
-                    *sample = 0.25;
-                }
-            });
+            resampler.render_into(
+                &mut out,
+                block,
+                || 0,
+                |left, right| {
+                    for sample in left.iter_mut() {
+                        *sample = 0.25;
+                    }
+                    for sample in right.iter_mut() {
+                        *sample = 0.25;
+                    }
+                },
+            );
         }
         let raised = resampler.current_ratio();
         assert!(raised > 1.0, "raised {raised}");
-        assert!(raised <= 1.0 + MAX_RELATIVE_RATIO_DELTA + 1e-12, "raised {raised}");
+        assert!(
+            raised <= 1.0 + MAX_RELATIVE_RATIO_DELTA + 1e-12,
+            "raised {raised}"
+        );
         assert!(resampler.ratio_updates() >= 1);
 
         // Full queue: the ratio swings below unity.
         for _ in 0..5 {
             let mut out = vec![0.0f32; block * STEREO_CHANNELS];
-            resampler.render_into(&mut out, block, || DRIFT_TARGET_FILL_FRAMES * 2, |left, right| {
-                for sample in left.iter_mut() {
-                    *sample = 0.25;
-                }
-                for sample in right.iter_mut() {
-                    *sample = 0.25;
-                }
-            });
+            resampler.render_into(
+                &mut out,
+                block,
+                || DRIFT_TARGET_FILL_FRAMES * 2,
+                |left, right| {
+                    for sample in left.iter_mut() {
+                        *sample = 0.25;
+                    }
+                    for sample in right.iter_mut() {
+                        *sample = 0.25;
+                    }
+                },
+            );
         }
         let lowered = resampler.current_ratio();
         assert!(lowered < 1.0, "lowered {lowered}");
-        assert!(lowered >= 1.0 - DRIFT_PROPORTIONAL_GAIN - 1e-12, "lowered {lowered}");
+        assert!(
+            lowered >= 1.0 - DRIFT_PROPORTIONAL_GAIN - 1e-12,
+            "lowered {lowered}"
+        );
     }
 
     #[test]
@@ -698,7 +725,11 @@ mod tests {
                 }
             },
         );
-        assert!(resampler.processed_blocks() >= 3, "{}", resampler.processed_blocks());
+        assert!(
+            resampler.processed_blocks() >= 3,
+            "{}",
+            resampler.processed_blocks()
+        );
         // The later samples carry the resampled signal (non-zero once the
         // filter delay has passed).
         assert!(out[out.len() - 1].is_finite());

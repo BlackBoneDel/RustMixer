@@ -17,13 +17,13 @@
     clippy::panic,
     clippy::missing_docs_in_private_items,
     clippy::missing_errors_doc,
-    clippy::missing_panics_doc,
+    clippy::missing_panics_doc
 )]
 #![warn(
     clippy::todo,
     clippy::dbg_macro,
     clippy::print_stdout,
-    clippy::print_stderr,
+    clippy::print_stderr
 )]
 // §6.2 policy note (deviation 50 in docs/implementation-notes.md): the canonical
 // document asks for `cargo clippy --workspace --all-features -- -D warnings`,
@@ -89,45 +89,45 @@ pub mod drift;
 mod engine;
 pub mod exclusive;
 pub mod mixer;
+#[cfg(feature = "clap-plugins")]
+pub mod plugins;
 mod process;
 pub mod session;
 pub mod soundboard;
 pub mod stream;
-#[cfg(feature = "clap-plugins")]
-pub mod plugins;
 mod system;
 /// Windows app-theme preference reader (`UiTheme::System`, §0.6).
 ///
 /// Public so `rm-ui` can follow the OS light/dark setting without touching
 /// the registry itself (§6.3: `unsafe` lives only in `rm-audio`).
 pub mod system_theme;
-pub mod watchdog;
 mod wasapi;
+pub mod watchdog;
 
-pub use capture::{CaptureController, CaptureWorker};
-pub use engine::{AudioEngine, MasterMeters};
-pub use exclusive::{ExclusiveMode, ExclusiveOwner};
-pub use mixer::{capture_ring, CaptureConsumer, CaptureHub, CaptureProducer, ChannelProcessor, StreamBlockQueue};
-pub use process::{
-    display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of,
-};
 pub use autostart::{
     autostart_command, disable_autostart, enable_autostart, is_autostart_command,
     is_autostart_enabled, read_autostart_command, AUTOSTART_VALUE_NAME, MINIMIZED_FLAG,
     RUN_KEY_PATH,
 };
-pub use session::{appeared_events, default_device_changed_event, is_obs_executable};
-pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
-pub use watchdog::WatchdogState;
+pub use capture::{CaptureController, CaptureWorker};
 pub use drift::{
     stream_needs_drift_correction, stream_needs_drift_correction_for, DriftController,
     DriftResampler,
 };
-pub use stream::{StreamBusThread, StreamRenderSource};
+pub use engine::{AudioEngine, MasterMeters};
+pub use exclusive::{ExclusiveMode, ExclusiveOwner};
+pub use mixer::{
+    capture_ring, CaptureConsumer, CaptureHub, CaptureProducer, ChannelProcessor, StreamBlockQueue,
+};
 #[cfg(feature = "clap-plugins")]
 pub use plugins::{
     NativeGainInstance, NativePluginHost, PluginCommand, PluginDescriptor, PluginError,
     PluginFormat, PluginHost, PluginInstance, PluginMailbox, PluginSlot, PluginSlotHandle,
 };
+pub use process::{display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of};
+pub use session::{appeared_events, default_device_changed_event, is_obs_executable};
+pub use soundboard::{decode_wav, encode_wav_pcm16, Soundboard, SoundboardClip, SoundboardPlayer};
+pub use stream::{StreamBusThread, StreamRenderSource};
 pub use system::detect_windows_capabilities;
 pub use system_theme::{apps_use_light_theme, system_theme_preference, SystemTheme};
+pub use watchdog::WatchdogState;

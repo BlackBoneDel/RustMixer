@@ -31,13 +31,13 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use crate::error::AudioError;
+#[cfg(feature = "clap-plugins")]
+use crate::plugins::PluginSlot;
 use crate::types::{BusKind, ChannelState, SessionId, BUFFER_FRAMES, SAMPLE_RATE_HZ};
 use parking_lot::Mutex;
 use rm_dsp::chain::DspChain;
 use rm_dsp::gain::Gain;
 use rm_dsp::types::DspConfig;
-#[cfg(feature = "clap-plugins")]
-use crate::plugins::PluginSlot;
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -509,7 +509,7 @@ impl ChannelProcessor {
         match &self.capture {
             Some(consumer) => {
                 consumer.pop_interleaved(block);
-            }
+            },
             None => block.fill(0.0),
         }
         self.chain.process_trigger(block)
@@ -576,7 +576,7 @@ impl ChannelProcessor {
                     *dst += *src;
                 }
                 true
-            }
+            },
             BusKind::Stream => {
                 if self.contributes_to_stream(state) {
                     for (dst, src) in stream.iter_mut().zip(block.iter()) {
@@ -586,7 +586,7 @@ impl ChannelProcessor {
                 } else {
                     false
                 }
-            }
+            },
         }
     }
 
@@ -621,7 +621,9 @@ impl ChannelProcessor {
     /// Returns the scratch buffer (the channel's current contribution).
     #[must_use]
     pub fn contribution(&self, frames: usize) -> &[f32] {
-        let sample_count = frames.saturating_mul(STEREO_CHANNELS).min(self.scratch.len());
+        let sample_count = frames
+            .saturating_mul(STEREO_CHANNELS)
+            .min(self.scratch.len());
         &self.scratch[..sample_count]
     }
 
@@ -631,7 +633,9 @@ impl ChannelProcessor {
     /// reached -0.1 dBFS (§3.1), so a single hot sample is visible to the 20 Hz
     /// UI polling instead of disappearing between ticks.
     pub fn update_meters(&mut self, state: &ChannelState, frames: usize) {
-        let sample_count = frames.saturating_mul(STEREO_CHANNELS).min(self.scratch.len());
+        let sample_count = frames
+            .saturating_mul(STEREO_CHANNELS)
+            .min(self.scratch.len());
         let contribution_len = sample_count;
         crate::engine::update_meters(state, &self.scratch[..contribution_len]);
 
@@ -972,7 +976,10 @@ mod tests {
         let _ = proc.pull_input(480);
         proc.process(&state, 480, false);
         let tail = proc.contribution(480)[2 * 479];
-        assert!((tail - 0.0625).abs() < 1e-3, "fader plus plugin tail {tail}");
+        assert!(
+            (tail - 0.0625).abs() < 1e-3,
+            "fader plus plugin tail {tail}"
+        );
         assert!(proc.plugin_slot_mut().is_some());
 
         // Attaching a second slot replaces the first.
@@ -1056,8 +1063,10 @@ mod tests {
 
         let (voice_tx, voice_rx) = capture_ring(4_096);
         let (music_tx, music_rx) = capture_ring(4_096);
-        let mut voice_proc = ChannelProcessor::new(&voice_state, Some(voice_rx), 480).expect("proc");
-        let mut music_proc = ChannelProcessor::new(&music_state, Some(music_rx), 480).expect("proc");
+        let mut voice_proc =
+            ChannelProcessor::new(&voice_state, Some(voice_rx), 480).expect("proc");
+        let mut music_proc =
+            ChannelProcessor::new(&music_state, Some(music_rx), 480).expect("proc");
         voice_proc.rebuild_chain(&voice_cfg).expect("voice chain");
         music_proc.rebuild_chain(&music_cfg).expect("music chain");
 
@@ -1148,7 +1157,10 @@ mod tests {
         let block = vec![0.25_f32; super::STREAM_BLOCK_FRAMES * STEREO_CHANNELS];
         assert!(producer.push_interleaved(&block) == super::STREAM_BLOCK_FRAMES);
         let mut out = vec![0.0_f32; block.len()];
-        assert_eq!(consumer.pop_interleaved(&mut out), super::STREAM_BLOCK_FRAMES);
+        assert_eq!(
+            consumer.pop_interleaved(&mut out),
+            super::STREAM_BLOCK_FRAMES
+        );
         assert_eq!(out, block);
 
         // Overflow beyond the queue depth drops blocks rather than blocking.

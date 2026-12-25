@@ -159,8 +159,10 @@ impl MasterMeters {
         let (left, right) = peak_pair(block);
         self.monitor_peak_l.store(left.min(1.0), Ordering::Release);
         self.monitor_peak_r.store(right.min(1.0), Ordering::Release);
-        self.monitor_clip
-            .store(u32::from(is_clipped(left) || is_clipped(right)), Ordering::Release);
+        self.monitor_clip.store(
+            u32::from(is_clipped(left) || is_clipped(right)),
+            Ordering::Release,
+        );
     }
 
     /// Updates the Stream Bus peaks and clip flag from a final block.
@@ -168,8 +170,10 @@ impl MasterMeters {
         let (left, right) = peak_pair(block);
         self.stream_peak_l.store(left.min(1.0), Ordering::Release);
         self.stream_peak_r.store(right.min(1.0), Ordering::Release);
-        self.stream_clip
-            .store(u32::from(is_clipped(left) || is_clipped(right)), Ordering::Release);
+        self.stream_clip.store(
+            u32::from(is_clipped(left) || is_clipped(right)),
+            Ordering::Release,
+        );
     }
 
     /// Returns the Monitor Bus peaks `(left, right)`.
@@ -248,7 +252,8 @@ pub struct MonitorMixer {
     meters: Arc<MasterMeters>,
     /// Per-channel DSP configurations written by the UI/config layer. The
     /// mixer rebuilds a channel's chain when its configuration changes.
-    dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
+    dsp_configs:
+        Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
     /// Product 3 soundboard player (render thread only; `None` until attached
     /// through [`MonitorMixer::with_soundboard`]).
     soundboard: Option<crate::soundboard::SoundboardPlayer>,
@@ -312,7 +317,9 @@ impl MonitorMixer {
         stream_muted: Arc<AtomicU32>,
         captures: Arc<CaptureHub>,
         stream_producer: Option<crate::mixer::CaptureProducer>,
-        dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
+        dsp_configs: Arc<
+            Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>,
+        >,
         meters: Arc<MasterMeters>,
     ) -> Result<Self, AudioError> {
         let master_gain = Gain::new(crate::types::SAMPLE_RATE_HZ)
@@ -346,10 +353,7 @@ impl MonitorMixer {
     /// Attaches (or replaces) the diagnostic WAV recorder (`diagnostics`
     /// feature). The engine keeps running without recording when the feature
     /// is off or the recorder could not be created.
-    pub fn with_diagnostics(
-        mut self,
-        recorder: crate::diagnostics::DiagnosticRecorder,
-    ) -> Self {
+    pub fn with_diagnostics(mut self, recorder: crate::diagnostics::DiagnosticRecorder) -> Self {
         self.diagnostics = Some(recorder);
         self
     }
@@ -445,7 +449,7 @@ impl MonitorMixer {
                             tracing::warn!(%error, session = ?state.session_id, "DSP config rejected");
                         }
                     }
-                }
+                },
                 None => {
                     let consumer = self.captures.take_consumer(state.session_id);
                     match ChannelProcessor::new(state, consumer, BLOCK_SAMPLES / CHANNEL_COUNT) {
@@ -458,19 +462,21 @@ impl MonitorMixer {
                             #[cfg(feature = "clap-plugins")]
                             if let Some(plugins) = &self.plugins {
                                 let handle = plugins.slot_handle(state.session_id);
-                                processor.set_plugin_slot(crate::plugins::PluginSlot::new(handle.mailbox()));
+                                processor.set_plugin_slot(crate::plugins::PluginSlot::new(
+                                    handle.mailbox(),
+                                ));
                             }
                             self.processors.push(processor);
-                        }
+                        },
                         Err(error) => {
                             tracing::warn!(
                                 %error,
                                 session = ?state.session_id,
                                 "cannot create the channel DSP processor"
                             );
-                        }
+                        },
                     }
-                }
+                },
             }
         }
     }
@@ -509,7 +515,8 @@ impl RenderSource for MonitorMixer {
                 continue;
             };
             let triggers = processor.pull_input(frames);
-            if triggers && (exclusive_owner.is_none() || exclusive_owner == Some(state.session_id)) {
+            if triggers && (exclusive_owner.is_none() || exclusive_owner == Some(state.session_id))
+            {
                 ducking_active = true;
             }
         }
@@ -608,7 +615,8 @@ pub struct AudioEngine {
     captures: Arc<CaptureHub>,
     /// Pending per-channel DSP configurations (session id -> config). The mixer
     /// consumes an entry on its next block and rebuilds that channel's chain.
-    dsp_configs: Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
+    dsp_configs:
+        Arc<Mutex<std::collections::HashMap<crate::types::SessionId, rm_dsp::types::DspConfig>>>,
     /// Shared master meters written by the mixer and read by the UI.
     meters: Arc<MasterMeters>,
     /// Product 3 soundboard handle shared with the UI/IPC threads.
@@ -855,13 +863,18 @@ impl AudioEngine {
 
     /// Installs the sender of the `bounded(64)` `SessionEvent` channel that the
     /// COM/MTA thread uses to notify the UI (§0.5).
-    pub fn set_session_event_sender(&self, sender: crossbeam_channel::Sender<crate::types::SessionEvent>) {
+    pub fn set_session_event_sender(
+        &self,
+        sender: crossbeam_channel::Sender<crate::types::SessionEvent>,
+    ) {
         *self.session_events.lock() = Some(sender);
     }
 
     /// Returns a clone of the installed `SessionEvent` sender, if any.
     #[must_use]
-    pub fn session_event_sender(&self) -> Option<crossbeam_channel::Sender<crate::types::SessionEvent>> {
+    pub fn session_event_sender(
+        &self,
+    ) -> Option<crossbeam_channel::Sender<crate::types::SessionEvent>> {
         self.session_events.lock().clone()
     }
 
@@ -937,7 +950,7 @@ impl AudioEngine {
             Ok(thread) => *self.stream_thread.lock() = Some(thread),
             Err(error) => {
                 tracing::warn!(%error, "Stream Bus thread unavailable; Stream Bus is silent");
-            }
+            },
         }
     }
 
@@ -1013,11 +1026,11 @@ impl AudioEngine {
                 Ok(recorder) => {
                     tracing::info!(dir = %directory.display(), "diagnostic WAV recording enabled");
                     mixer.with_diagnostics(recorder)
-                }
+                },
                 Err(error) => {
                     tracing::warn!(%error, dir = %directory.display(), "diagnostic recorder unavailable; continuing without recording");
                     mixer
-                }
+                },
             }
         }
         #[cfg(not(feature = "diagnostics"))]
@@ -1212,7 +1225,11 @@ impl Drop for AudioEngine {
                 let _ = handle.join();
             }
         }
-        if let Some(thread) = self.stream_thread.try_lock().and_then(|mut slot| slot.take()) {
+        if let Some(thread) = self
+            .stream_thread
+            .try_lock()
+            .and_then(|mut slot| slot.take())
+        {
             thread.stop();
         }
     }
@@ -1260,7 +1277,9 @@ fn render_thread_main(
         // Compile-only host: no WASAPI, so no endpoint is ever opened. The
         // loop still honours stop requests so the thread joins promptly.
         while !should_stop() {
-            std::thread::sleep(std::time::Duration::from_millis(u64::from(ENGINE_IDLE_WAIT_MS)));
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(
+                ENGINE_IDLE_WAIT_MS,
+            )));
         }
         let _ = &mixer;
     }
@@ -1283,9 +1302,7 @@ mod tests {
     };
     use crate::error::AudioError;
     use crate::session::SessionRegistry;
-    use crate::types::{
-        AudioEngineConfig, BusKind, ChannelState, SessionGuid, SessionId,
-    };
+    use crate::types::{AudioEngineConfig, BusKind, ChannelState, SessionGuid, SessionId};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
@@ -1302,7 +1319,8 @@ mod tests {
 
     #[test]
     fn default_config_is_accepted() {
-        let engine = AudioEngine::new(AudioEngineConfig::default()).expect("default config is valid");
+        let engine =
+            AudioEngine::new(AudioEngineConfig::default()).expect("default config is valid");
         assert_eq!(engine.config().sample_rate, 48_000);
         assert_eq!(engine.config().channels, 2);
         assert_eq!(engine.config().buffer_frames, 480);
@@ -1362,7 +1380,10 @@ mod tests {
         rms_block[0] = 0.6;
         update_meters(&channel, &rms_block);
         let rms_l = channel.vu_rms_l.load(Ordering::Acquire);
-        assert!((rms_l - (0.36_f32 / 8.0).sqrt()).abs() < 1e-5, "rms {rms_l}");
+        assert!(
+            (rms_l - (0.36_f32 / 8.0).sqrt()).abs() < 1e-5,
+            "rms {rms_l}"
+        );
         assert_eq!(channel.vu_rms_r.load(Ordering::Acquire), 0.0);
 
         // The same check on the right channel, with a different level so a
@@ -1371,7 +1392,10 @@ mod tests {
         rms_right[1] = 0.8;
         update_meters(&channel, &rms_right);
         let rms_r = channel.vu_rms_r.load(Ordering::Acquire);
-        assert!((rms_r - (0.64_f32 / 8.0).sqrt()).abs() < 1e-5, "right rms {rms_r}");
+        assert!(
+            (rms_r - (0.64_f32 / 8.0).sqrt()).abs() < 1e-5,
+            "right rms {rms_r}"
+        );
         assert_eq!(channel.vu_rms_l.load(Ordering::Acquire), 0.0);
         assert!((channel.vu_peak_r.load(Ordering::Acquire) - 0.8).abs() < 1e-6);
 
@@ -1423,7 +1447,9 @@ mod tests {
         // A Stream Bus clip does not leak into the Monitor Bus (fresh player
         // so the mixer's player does not consume the trigger first).
         let stream_board = Arc::new(Soundboard::new());
-        stream_board.register("beep", &bytes).expect("register clip");
+        stream_board
+            .register("beep", &bytes)
+            .expect("register clip");
         let mut solo = SoundboardPlayer::new(Arc::clone(&stream_board));
         assert!(stream_board.trigger("beep", BusKind::Stream, 1.0));
         let mut monitor = vec![0.0_f32; BLOCK_SAMPLES];
@@ -1473,8 +1499,14 @@ mod tests {
     fn session_event_channel_is_bounded_and_non_blocking() {
         use super::try_send_session_event;
         let (tx, rx) = crossbeam_channel::bounded(1);
-        assert!(try_send_session_event(&tx, crate::types::SessionEvent::CrashRecovered));
-        assert!(!try_send_session_event(&tx, crate::types::SessionEvent::CrashRecovered));
+        assert!(try_send_session_event(
+            &tx,
+            crate::types::SessionEvent::CrashRecovered
+        ));
+        assert!(!try_send_session_event(
+            &tx,
+            crate::types::SessionEvent::CrashRecovered
+        ));
         assert!(rx.try_recv().is_ok());
     }
 
@@ -1517,8 +1549,7 @@ mod tests {
         use rm_dsp::types::DspConfig;
 
         let registry = Arc::new(SessionRegistry::new());
-        let descriptor =
-            crate::session::SessionDescriptor::from_com("guid-dsp", 77, "Boosted", "");
+        let descriptor = crate::session::SessionDescriptor::from_com("guid-dsp", 77, "Boosted", "");
         let state = registry.insert(&descriptor, BusKind::Monitor);
 
         let dsp_configs = Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new()));
@@ -1581,7 +1612,10 @@ mod tests {
         // The mixer pushes one Stream block per render block, even when silent.
         assert_eq!(consumer.available_frames(), STREAM_BLOCK_FRAMES);
         let mut stream_out = vec![0.5_f32; BLOCK_SAMPLES];
-        assert_eq!(consumer.pop_interleaved(&mut stream_out), STREAM_BLOCK_FRAMES);
+        assert_eq!(
+            consumer.pop_interleaved(&mut stream_out),
+            STREAM_BLOCK_FRAMES
+        );
         assert!(stream_out.iter().all(|sample| *sample == 0.0));
     }
 
@@ -1696,7 +1730,11 @@ mod tests {
         drop(mixer);
 
         let monitor = dir.join("monitor-000001.wav");
-        assert!(monitor.exists(), "monitor wav written at {}", monitor.display());
+        assert!(
+            monitor.exists(),
+            "monitor wav written at {}",
+            monitor.display()
+        );
         let bytes = std::fs::read(&monitor).expect("read wav");
         assert!(bytes.starts_with(b"RIFF"));
         // 480 stereo frames -> 960 samples -> 1920 data bytes.
@@ -1787,7 +1825,10 @@ mod tests {
         stream_volume.store(3.0, Ordering::Release);
         let _ = render_and_pop(&mut mixer);
         let clamped = render_and_pop(&mut mixer);
-        assert!((clamped - 0.5).abs() < 1e-3, "stream clamped tail {clamped}");
+        assert!(
+            (clamped - 0.5).abs() < 1e-3,
+            "stream clamped tail {clamped}"
+        );
 
         stream_muted.store(1, Ordering::Release);
         let _ = render_and_pop(&mut mixer);
@@ -1831,7 +1872,10 @@ mod tests {
             mixer.render_block(&mut out, 480);
         }
         let tail = out[BLOCK_SAMPLES - 1].abs();
-        assert!((tail - 1.0).abs() < 1e-4, "hot block was not clamped: {tail}");
+        assert!(
+            (tail - 1.0).abs() < 1e-4,
+            "hot block was not clamped: {tail}"
+        );
         assert!(out.iter().all(|s| s.abs() <= 1.0 + 1e-6));
     }
 
@@ -1870,8 +1914,10 @@ mod tests {
 
         // Two healthy channels: one on each bus.
         let registry = Arc::new(SessionRegistry::new());
-        let monitor_descriptor = crate::session::SessionDescriptor::from_com("guid-ex-m", 21, "Music", "");
-        let stream_descriptor = crate::session::SessionDescriptor::from_com("guid-ex-s", 22, "Voice", "");
+        let monitor_descriptor =
+            crate::session::SessionDescriptor::from_com("guid-ex-m", 21, "Music", "");
+        let stream_descriptor =
+            crate::session::SessionDescriptor::from_com("guid-ex-s", 22, "Voice", "");
         let monitor_state = registry.insert(&monitor_descriptor, BusKind::Monitor);
         let stream_state = registry.insert(&stream_descriptor, BusKind::Stream);
         let hub = Arc::new(CaptureHub::new());
@@ -1901,7 +1947,10 @@ mod tests {
             let mut block = vec![0.0_f32; STREAM_BLOCK_FRAMES * 2];
             let mut tail = 0.0_f32;
             while queue_consumer.available_frames() >= STREAM_BLOCK_FRAMES {
-                assert_eq!(queue_consumer.pop_interleaved(&mut block), STREAM_BLOCK_FRAMES);
+                assert_eq!(
+                    queue_consumer.pop_interleaved(&mut block),
+                    STREAM_BLOCK_FRAMES
+                );
                 tail = block[STREAM_BLOCK_FRAMES * 2 - 1].abs();
             }
             tail
@@ -1916,10 +1965,15 @@ mod tests {
         // Baseline: both channels sound on their buses.
         let mut out = vec![0.0_f32; BLOCK_SAMPLES];
         let baseline_monitor = pump(&mut mixer, &mut out, 2);
-        assert!((baseline_monitor - 0.5).abs() < 1e-3, "monitor baseline {baseline_monitor}");
+        assert!(
+            (baseline_monitor - 0.5).abs() < 1e-3,
+            "monitor baseline {baseline_monitor}"
+        );
         let baseline_stream = last_stream_tail(&queue_consumer);
-        assert!((baseline_stream - 0.25).abs() < 1e-3, "stream baseline {baseline_stream}");
-
+        assert!(
+            (baseline_stream - 0.25).abs() < 1e-3,
+            "stream baseline {baseline_stream}"
+        );
 
         // Enter exclusive mode on the Stream-routed channel: it must play on
         // the Monitor Bus, the Monitor-routed channel must be silenced and the
@@ -1942,9 +1996,15 @@ mod tests {
         // Leaving exclusive mode restores both buses on the next block.
         assert!(exclusive.leave());
         let restored_monitor = pump(&mut mixer, &mut out, 3);
-        assert!((restored_monitor - 0.5).abs() < 1e-3, "restored monitor {restored_monitor}");
+        assert!(
+            (restored_monitor - 0.5).abs() < 1e-3,
+            "restored monitor {restored_monitor}"
+        );
         let restored_stream = last_stream_tail(&queue_consumer);
-        assert!((restored_stream - 0.25).abs() < 1e-3, "restored stream {restored_stream}");
+        assert!(
+            (restored_stream - 0.25).abs() < 1e-3,
+            "restored stream {restored_stream}"
+        );
     }
 
     #[test]
@@ -1989,8 +2049,15 @@ mod tests {
         }
         let tail = out[BLOCK_SAMPLES - 1].abs();
         // Only the owner's 0.5 channel is mixed; the 0.5 clip is paused.
-        assert!((tail - 0.5).abs() < 1e-3, "soundboard leaked through: {tail}");
-        assert_eq!(soundboard.active_voices(), 0, "queued trigger consumed while paused?");
+        assert!(
+            (tail - 0.5).abs() < 1e-3,
+            "soundboard leaked through: {tail}"
+        );
+        assert_eq!(
+            soundboard.active_voices(),
+            0,
+            "queued trigger consumed while paused?"
+        );
 
         // Once exclusive mode ends, the queued clip is consumed and mixes on
         // top of the channel (0.5 + 0.5 = 1.0, clamped to full scale).
@@ -2000,7 +2067,10 @@ mod tests {
             mixer.render_block(&mut out, 480);
         }
         let mixed = out[BLOCK_SAMPLES - 1].abs();
-        assert!((mixed - 1.0).abs() < 1e-3, "restored soundboard mix {mixed}");
+        assert!(
+            (mixed - 1.0).abs() < 1e-3,
+            "restored soundboard mix {mixed}"
+        );
     }
 
     #[test]
@@ -2047,13 +2117,21 @@ mod tests {
         // The hot block latched the flag; the follow-up quiet block keeps it
         // via the hold window rather than the live peak.
         mixer.render_block(&mut out, 480);
-        assert_eq!(hot.clip_flag.load(Ordering::Acquire), 1, "clip flag should be held");
+        assert_eq!(
+            hot.clip_flag.load(Ordering::Acquire),
+            1,
+            "clip flag should be held"
+        );
 
         // Suspension zeroes the meters and drops the hold, so resuming with
         // quiet audio leaves the flag clear on the very first block.
         assert!(exclusive.enter(owner.session_id, "Game"));
         mixer.render_block(&mut out, 480);
-        assert_eq!(hot.clip_flag.load(Ordering::Acquire), 0, "suspension must clear the clip flag");
+        assert_eq!(
+            hot.clip_flag.load(Ordering::Acquire),
+            0,
+            "suspension must clear the clip flag"
+        );
         assert_eq!(hot.vu_peak_l.load(Ordering::Acquire), 0.0);
 
         assert!(exclusive.leave());
@@ -2125,14 +2203,20 @@ mod tests {
         // ducks the quiet one down to about 0.016 (-30 dB), so the tail sits
         // near 0.816 instead of clipping at 1.0.
         let ducked = pump(&mut mixer, 8);
-        assert!(ducked > 0.7 && ducked < 0.9, "ducking did not engage: {ducked}");
+        assert!(
+            ducked > 0.7 && ducked < 0.9,
+            "ducking did not engage: {ducked}"
+        );
 
         // Exclusive mode on the quiet channel: the suspended loud channel must
         // not trigger ducking. The 200 ms hold from the baseline keeps the
         // target ducked for 20 blocks, so pump past it before asserting.
         assert!(exclusive.enter(quiet.session_id, "Music"));
         let isolated = pump(&mut mixer, 26);
-        assert!((isolated - 0.5).abs() < 1e-2, "suspended trigger still ducked the owner: {isolated}");
+        assert!(
+            (isolated - 0.5).abs() < 1e-2,
+            "suspended trigger still ducked the owner: {isolated}"
+        );
         let _ = loud;
     }
 
@@ -2144,7 +2228,8 @@ mod tests {
         let engine = AudioEngine::new(AudioEngineConfig::default()).expect("engine");
         let mode = engine.exclusive_mode();
         // A single channel fed by a capture ring registered on the engine.
-        let descriptor = crate::session::SessionDescriptor::from_com("guid-ex-handle", 51, "Spotify", "");
+        let descriptor =
+            crate::session::SessionDescriptor::from_com("guid-ex-handle", 51, "Spotify", "");
         let state = engine.registry().insert(&descriptor, BusKind::Monitor);
         let producer = engine.capture_hub().register(state.session_id, 51, 16_384);
         producer.push_interleaved(&vec![0.5_f32; 64 * BLOCK_SAMPLES]);
@@ -2329,7 +2414,10 @@ mod tests {
         let mixer = engine.build_mixer(None).expect("mixer");
         assert_eq!(mixer.monitor_device_id(), "headset");
         // The mixer and the engine talk about the same restart control.
-        assert!(Arc::ptr_eq(&mixer.output_control(), &engine.output_control()));
+        assert!(Arc::ptr_eq(
+            &mixer.output_control(),
+            &engine.output_control()
+        ));
         // A device change made through the engine handle is visible to the mix
         // that is already built: the selection is shared, not copied.
         engine.set_monitor_device("speakers");
@@ -2444,7 +2532,11 @@ mod tests {
         // endpoint and the session is untouched by the switch.
         assert!(wait_until_drift_state(&engine, true));
         assert!(registry.get(state.session_id).is_some());
-        assert!(engine.stream_thread.lock().as_ref().is_some_and(|thread| thread.is_running()));
+        assert!(engine
+            .stream_thread
+            .lock()
+            .as_ref()
+            .is_some_and(|thread| thread.is_running()));
 
         // The Monitor Bus stays up through all of it: the render loop was
         // never asked to restart by a Stream device change.

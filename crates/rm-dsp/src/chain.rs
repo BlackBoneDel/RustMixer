@@ -123,8 +123,8 @@ impl DspChain {
             // Only a bypass resets the gain to unity; enabling keeps the target.
             "gain" if !enabled => {
                 let _ = self.gain.set_target_linear(1.0);
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 
@@ -245,7 +245,11 @@ mod tests {
         let original = buffer.clone();
         chain.process_interleaved(&mut buffer, false);
         for (before, after) in original.iter().zip(buffer.iter()) {
-            assert!((after - before * 2.0).abs() < 1e-3, "{after} vs {}", before * 2.0);
+            assert!(
+                (after - before * 2.0).abs() < 1e-3,
+                "{after} vs {}",
+                before * 2.0
+            );
         }
     }
 
@@ -288,7 +292,10 @@ mod tests {
         chain.process_interleaved(&mut buffer, false);
         let ceiling = 10.0_f32.powf(-12.0 / 20.0);
         let peak = buffer.iter().fold(0.0_f32, |acc, s| acc.max(s.abs()));
-        assert!(peak <= ceiling + 1e-3, "peak {peak} above ceiling {ceiling}");
+        assert!(
+            peak <= ceiling + 1e-3,
+            "peak {peak} above ceiling {ceiling}"
+        );
         assert!(
             peak > ceiling * 0.9,
             "peak {peak} far below ceiling {ceiling}; the compressor ran after the limiter"
@@ -343,7 +350,10 @@ mod tests {
         target.process_interleaved(&mut music, active);
         assert!(target.is_ducked());
         let last = music[music.len() - 1].abs();
-        assert!(last < 0.5 * 10.0_f32.powf(-10.0 / 20.0), "tail still loud: {last}");
+        assert!(
+            last < 0.5 * 10.0_f32.powf(-10.0 / 20.0),
+            "tail still loud: {last}"
+        );
     }
 
     #[test]

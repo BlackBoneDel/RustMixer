@@ -79,10 +79,11 @@ pub fn profile_path(paths: &RustMixerPaths, name: &str) -> Result<PathBuf, Confi
 /// - [`ConfigError::UnsupportedVersion`] when the file declares a
 ///   `format_version` newer than [`CURRENT_FORMAT_VERSION`].
 pub fn parse_profile(path: &Path, contents: &str) -> Result<AppProfile, ConfigError> {
-    let profile: AppProfile = toml::from_str(contents).map_err(|source| ConfigError::ParseError {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let profile: AppProfile =
+        toml::from_str(contents).map_err(|source| ConfigError::ParseError {
+            path: path.display().to_string(),
+            source,
+        })?;
 
     if profile.format_version > CURRENT_FORMAT_VERSION {
         return Err(ConfigError::UnsupportedVersion {
@@ -131,13 +132,13 @@ pub fn load_profile(path: &Path) -> Result<AppProfile, ConfigError> {
         Ok(contents) => contents,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
             return Err(ConfigError::ProfileNotFound { path: path_str });
-        }
+        },
         Err(source) => {
             return Err(ConfigError::WriteError {
                 path: path_str,
                 source,
             });
-        }
+        },
     };
     parse_profile(path, &contents)
 }
@@ -221,10 +222,10 @@ pub fn load_or_recover(
         Err(error) => {
             let reason = error.to_string();
             tracing::error!(
-            %error,
-            path = %path.display(),
-            "profile could not be loaded; using defaults"
-        );
+                %error,
+                path = %path.display(),
+                "profile could not be loaded; using defaults"
+            );
             let preserved_at = preserve_corrupt_profile(&path, now);
             Ok(ProfileLoad {
                 profile: AppProfile {
@@ -234,7 +235,7 @@ pub fn load_or_recover(
                 recovered_from: Some(reason),
                 preserved_at,
             })
-        }
+        },
     }
 }
 
@@ -259,7 +260,7 @@ pub fn preserve_corrupt_profile(path: &Path, now: std::time::SystemTime) -> Opti
                 "could not set the broken profile file aside"
             );
             None
-        }
+        },
     }
 }
 
@@ -360,7 +361,9 @@ pub fn export_profile(profile: &AppProfile, target: &Path) -> Result<(), ConfigE
         serialize_profile(profile)?
     };
 
-    let directory = target.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let directory = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
     if let Some(directory) = directory {
         fs::create_dir_all(directory).map_err(|source| ConfigError::DirectoryCreate {
             path: directory.display().to_string(),
@@ -433,7 +436,7 @@ pub fn list_profiles(paths: &RustMixerPaths) -> Result<Vec<String>, ConfigError>
                 path: paths.profiles.display().to_string(),
                 source,
             });
-        }
+        },
     };
 
     let mut names = Vec::new();
@@ -443,7 +446,7 @@ pub fn list_profiles(paths: &RustMixerPaths) -> Result<Vec<String>, ConfigError>
             Err(source) => {
                 tracing::warn!(error = %source, "skipping unreadable profiles directory entry");
                 continue;
-            }
+            },
         };
         let path = entry.path();
         if path.extension().and_then(std::ffi::OsStr::to_str) != Some("toml") {
@@ -472,9 +475,9 @@ pub fn list_profiles(paths: &RustMixerPaths) -> Result<Vec<String>, ConfigError>
 )]
 mod tests {
     use super::{
-        delete_profile, list_profiles, load_or_default, load_profile, parse_profile, profile_path,
-        save_profile, save_profile_as, serialize_profile, validate_profile_name,
-        load_or_recover, CURRENT_FORMAT_VERSION,
+        delete_profile, list_profiles, load_or_default, load_or_recover, load_profile,
+        parse_profile, profile_path, save_profile, save_profile_as, serialize_profile,
+        validate_profile_name, CURRENT_FORMAT_VERSION,
     };
     use crate::error::ConfigError;
     use crate::types::{
@@ -573,7 +576,10 @@ mod tests {
         assert_eq!(parsed.monitor_device_id, original.monitor_device_id);
         assert_eq!(parsed.stream_device_id, original.stream_device_id);
         assert_eq!(parsed.hotkeys.mute_monitor.as_deref(), Some("Ctrl+Shift+M"));
-        assert_eq!(parsed.hotkeys.toggle_mini_mode.as_deref(), Some("Ctrl+Shift+Space"));
+        assert_eq!(
+            parsed.hotkeys.toggle_mini_mode.as_deref(),
+            Some("Ctrl+Shift+Space")
+        );
         assert_eq!(parsed.ui_theme, original.ui_theme);
         assert_eq!(parsed.ui_language, "en");
         assert_eq!(parsed.ui_view_mode, UiViewMode::Compact);
@@ -604,8 +610,11 @@ mod tests {
         let original = sample_profile();
         let json = serde_json::to_string(&original).expect("serialize json");
         let from_json: AppProfile = serde_json::from_str(&json).expect("parse json");
-        let from_toml = parse_profile(&PathBuf::from("memory.toml"), &serialize_profile(&original).expect("serialize"))
-            .expect("parse toml");
+        let from_toml = parse_profile(
+            &PathBuf::from("memory.toml"),
+            &serialize_profile(&original).expect("serialize"),
+        )
+        .expect("parse toml");
         assert_eq!(
             serde_json::to_string(&from_json).expect("serialize json"),
             serde_json::to_string(&from_toml).expect("serialize json")
@@ -642,7 +651,10 @@ mod tests {
     #[test]
     fn profile_name_validation_accepts_reasonable_names() {
         for name in ["Default", "Streaming", "Gaming 2", "My-Profile_1", "Música"] {
-            assert!(validate_profile_name(name).is_ok(), "{name} should be valid");
+            assert!(
+                validate_profile_name(name).is_ok(),
+                "{name} should be valid"
+            );
         }
     }
 
@@ -682,7 +694,10 @@ mod tests {
             too_long.as_str(),
         ] {
             assert!(
-                matches!(validate_profile_name(name), Err(ConfigError::InvalidProfileName { .. })),
+                matches!(
+                    validate_profile_name(name),
+                    Err(ConfigError::InvalidProfileName { .. })
+                ),
                 "{name:?} should be rejected"
             );
         }
@@ -694,7 +709,10 @@ mod tests {
         let paths = RustMixerPaths::under(&root);
         for name in ["", "..", "a/b", "a\\b", "C:name"] {
             assert!(
-                matches!(profile_path(&paths, name), Err(ConfigError::InvalidProfileName { .. })),
+                matches!(
+                    profile_path(&paths, name),
+                    Err(ConfigError::InvalidProfileName { .. })
+                ),
                 "{name:?} must not produce a path"
             );
         }
@@ -722,7 +740,10 @@ mod tests {
                 &format!("format_version = {CURRENT_FORMAT_VERSION}"),
                 &format!("format_version = {version}"),
             );
-            assert_ne!(text, base, "the default profile must state its format version");
+            assert_ne!(
+                text, base,
+                "the default profile must state its format version"
+            );
             assert!(
                 matches!(
                     parse_profile(&path, &text),
@@ -911,8 +932,14 @@ mod tests {
         // the next save.
         let preserved = loaded.preserved_at.expect("preserved path");
         assert!(preserved.exists());
-        let preserved_name = preserved.file_name().and_then(|n| n.to_str()).expect("name");
-        assert!(preserved_name.starts_with("Streaming.toml.corrupt-"), "{preserved_name}");
+        let preserved_name = preserved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("name");
+        assert!(
+            preserved_name.starts_with("Streaming.toml.corrupt-"),
+            "{preserved_name}"
+        );
         assert!(!broken.exists());
         save_profile(&paths, &loaded.profile).expect("save default");
         let again = load_or_recover(&paths, "Streaming", now).expect("reload");
@@ -951,7 +978,10 @@ mod tests {
         let root = temp_root("recover-name");
         let paths = RustMixerPaths::under(&root);
         let result = load_or_recover(&paths, "../evil", std::time::SystemTime::now());
-        assert!(matches!(result, Err(ConfigError::InvalidProfileName { .. })));
+        assert!(matches!(
+            result,
+            Err(ConfigError::InvalidProfileName { .. })
+        ));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -986,7 +1016,7 @@ mod tests {
         super::export_profile(&profile, &json_target).expect("export json");
         let value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&json_target).expect("read json"))
-            .expect("json");
+                .expect("json");
         assert_eq!(value["name"], "Streaming");
         assert_eq!(value["channels"]["spotify.exe|1234|{guid}"]["muted"], true);
         // The parent directory was created for both exports.
@@ -1013,7 +1043,10 @@ mod tests {
         for key in app_keys {
             table.remove(*key);
         }
-        if let Some(channels) = table.get_mut("channels").and_then(toml::Value::as_table_mut) {
+        if let Some(channels) = table
+            .get_mut("channels")
+            .and_then(toml::Value::as_table_mut)
+        {
             for (_, channel) in channels.iter_mut() {
                 if let Some(channel) = channel.as_table_mut() {
                     for key in channel_keys {
@@ -1086,10 +1119,18 @@ mod tests {
         fs::write(paths.profiles.join("Old.toml"), &text).expect("write old profile");
 
         let loaded = load_or_recover(&paths, "Old", std::time::SystemTime::now()).expect("load");
-        assert!(loaded.recovered_from.is_none(), "{:?}", loaded.recovered_from);
+        assert!(
+            loaded.recovered_from.is_none(),
+            "{:?}",
+            loaded.recovered_from
+        );
         assert!(loaded.preserved_at.is_none());
         assert_eq!(loaded.profile.channels.len(), 2);
-        assert!(loaded.profile.channels.values().all(|channel| channel.visible));
+        assert!(loaded
+            .profile
+            .channels
+            .values()
+            .all(|channel| channel.visible));
         // Saving it again writes the current schema (channels carry `visible`;
         // the `None` device ids are left out of the TOML) and round-trips.
         save_profile(&paths, &loaded.profile).expect("save");
@@ -1144,13 +1185,16 @@ mod tests {
         let bare_target = root.join("PROFILE-COPY");
         super::export_profile(&profile, &bare_target).expect("export bare");
         let bare = fs::read_to_string(&bare_target).expect("read bare");
-        assert_eq!(parse_profile(&bare_target, &bare).expect("parse bare"), profile);
+        assert_eq!(
+            parse_profile(&bare_target, &bare).expect("parse bare"),
+            profile
+        );
 
         let json_target = root.join("copy.json");
         super::export_profile(&profile, &json_target).expect("export json");
         let parsed: AppProfile =
             serde_json::from_str(&fs::read_to_string(&json_target).expect("read json"))
-            .expect("json");
+                .expect("json");
         assert_eq!(parsed, profile);
         assert_eq!(parsed.monitor_device_id.as_deref(), Some("headset"));
         assert!(parsed.channels.get("hidden|2").is_some_and(|c| !c.visible));
@@ -1171,7 +1215,10 @@ mod tests {
         profile.format_version = CURRENT_FORMAT_VERSION + 1;
         let target = root.join("future.toml");
         let result = super::export_profile(&profile, &target);
-        assert!(matches!(result, Err(ConfigError::UnsupportedVersion { .. })));
+        assert!(matches!(
+            result,
+            Err(ConfigError::UnsupportedVersion { .. })
+        ));
         assert!(!target.exists());
         assert!(!target.with_file_name("future.toml.export.tmp").exists());
         let _ = fs::remove_dir_all(&root);

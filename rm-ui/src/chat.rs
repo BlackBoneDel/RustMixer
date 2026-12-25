@@ -173,21 +173,17 @@ impl ChatBridge {
                 self.channel = Some(channel.clone());
                 self.status = format!("chat connecting: {channel}");
                 true
-            }
+            },
             Err(error) => {
                 self.status = format!("chat error: {error}");
                 false
-            }
+            },
         }
     }
 
     /// Connects `channel_input` using the `RUSTMIXER_TWITCH_*` environment
     /// overrides (`token`, `nick`, `host`, `port`) plus the default endpoint.
-    pub fn connect(
-        &mut self,
-        channel_input: &str,
-        factory: Box<dyn TransportFactory>,
-    ) -> bool {
+    pub fn connect(&mut self, channel_input: &str, factory: Box<dyn TransportFactory>) -> bool {
         let env_pairs = Self::env_pairs(|name| std::env::var(name).ok());
         let pairs: Vec<(&str, &str)> = env_pairs
             .iter()
@@ -263,22 +259,22 @@ impl ChatBridge {
                     self.connected = true;
                     let label = self.channel.clone().unwrap_or_default();
                     self.status = format!("chat connected as {nick}: {label}");
-                }
-                ChatEvent::Joined { .. } => {}
+                },
+                ChatEvent::Joined { .. } => {},
                 ChatEvent::Message(message) => {
                     self.push_line(ChatLine {
                         sender: message.sender,
                         text: message.text,
                     });
-                }
+                },
                 ChatEvent::Disconnected { reason } => {
                     self.connected = false;
                     self.status = format!("chat disconnected: {reason}");
                     saw_disconnect = true;
-                }
+                },
                 ChatEvent::Error { message } => {
                     self.status = format!("chat error: {message}");
-                }
+                },
             }
         }
         if saw_disconnect {
@@ -446,10 +442,7 @@ mod tests {
     }
 
     impl TransportFactory for ScriptedFactory {
-        fn create(
-            &mut self,
-            _config: &ChatConfig,
-        ) -> Result<Box<dyn ChatTransport>, ChatError> {
+        fn create(&mut self, _config: &ChatConfig) -> Result<Box<dyn ChatTransport>, ChatError> {
             if self.fail {
                 return Err(ChatError::Io("connection refused".to_owned()));
             }
@@ -493,9 +486,18 @@ mod tests {
 
     #[test]
     fn channel_names_are_normalized_and_validated() {
-        assert_eq!(ChatBridge::normalize_channel("MyChannel"), Some("#mychannel".to_owned()));
-        assert_eq!(ChatBridge::normalize_channel("  #Already  "), Some("#already".to_owned()));
-        assert_eq!(ChatBridge::normalize_channel("user_name-1"), Some("#user_name-1".to_owned()));
+        assert_eq!(
+            ChatBridge::normalize_channel("MyChannel"),
+            Some("#mychannel".to_owned())
+        );
+        assert_eq!(
+            ChatBridge::normalize_channel("  #Already  "),
+            Some("#already".to_owned())
+        );
+        assert_eq!(
+            ChatBridge::normalize_channel("user_name-1"),
+            Some("#user_name-1".to_owned())
+        );
         assert_eq!(ChatBridge::normalize_channel(""), None);
         assert_eq!(ChatBridge::normalize_channel("#"), None);
         assert_eq!(ChatBridge::normalize_channel("bad name"), None);
@@ -508,7 +510,11 @@ mod tests {
     fn connecting_with_a_bad_channel_reports_an_error_and_stays_off() {
         let mut bridge = ChatBridge::new();
         assert!(!bridge.connect_with("bad name", &[], Box::new(ScriptedFactory::with_lines(&[]))));
-        assert!(bridge.status().contains("invalid channel"), "{}", bridge.status());
+        assert!(
+            bridge.status().contains("invalid channel"),
+            "{}",
+            bridge.status()
+        );
         assert!(!bridge.is_running());
         assert_eq!(bridge.channel(), None);
     }
@@ -522,7 +528,11 @@ mod tests {
             &[("send", "1")],
             Box::new(ScriptedFactory::with_lines(&[])),
         ));
-        assert!(bridge.status().contains("chat error"), "{}", bridge.status());
+        assert!(
+            bridge.status().contains("chat error"),
+            "{}",
+            bridge.status()
+        );
         assert!(bridge.status().contains("OAuth"), "{}", bridge.status());
         assert!(!bridge.is_running());
     }
@@ -535,9 +545,14 @@ mod tests {
             sender: "Old".to_owned(),
             text: "stale".to_owned(),
         });
-        let factory = Box::new(ScriptedFactory::with_lines(&[":tmi.twitch.tv 001 justinfan0000 :hi"]));
+        let factory = Box::new(ScriptedFactory::with_lines(&[
+            ":tmi.twitch.tv 001 justinfan0000 :hi",
+        ]));
         assert!(bridge.connect_with("mychannel", &[], factory));
-        assert!(bridge.transcript().is_empty(), "a new session clears the transcript");
+        assert!(
+            bridge.transcript().is_empty(),
+            "a new session clears the transcript"
+        );
         assert_eq!(bridge.status(), "chat connecting: #mychannel");
         assert_eq!(bridge.channel(), Some("#mychannel"));
         assert!(!bridge.is_connected());
@@ -584,14 +599,25 @@ mod tests {
             bridge.status().starts_with("chat disconnected")
         });
         assert!(!bridge.is_connected());
-        assert!(bridge.status().contains("chat disconnected: connection closed"), "{}", bridge.status());
+        assert!(
+            bridge
+                .status()
+                .contains("chat disconnected: connection closed"),
+            "{}",
+            bridge.status()
+        );
         assert!(!bridge.is_running(), "a closed session drops its runtime");
         // The handshake JOIN was written to the transport by the runtime.
         let written = sent.lock().expect("lock").clone();
-        assert!(written.contains(&"JOIN #mychannel".to_owned()), "{written:?}");
+        assert!(
+            written.contains(&"JOIN #mychannel".to_owned()),
+            "{written:?}"
+        );
         // Reconnecting starts a fresh session and clears the transcript.
         drop(written);
-        let factory = Box::new(ScriptedFactory::with_lines(&[":tmi.twitch.tv 001 justinfan0000 :Welcome"]));
+        let factory = Box::new(ScriptedFactory::with_lines(&[
+            ":tmi.twitch.tv 001 justinfan0000 :Welcome",
+        ]));
         assert!(bridge.connect_with("mychannel", &[], factory));
         assert!(bridge.transcript().is_empty());
         assert!(bridge.disconnect());
@@ -617,7 +643,9 @@ mod tests {
         fn read_line(&mut self) -> Result<LineRead, ChatError> {
             if !self.sent_welcome {
                 self.sent_welcome = true;
-                return Ok(LineRead::Line(":tmi.twitch.tv 001 mixerbot :Welcome".to_owned()));
+                return Ok(LineRead::Line(
+                    ":tmi.twitch.tv 001 mixerbot :Welcome".to_owned(),
+                ));
             }
             // Stay "connected" for the lifetime of the test; the runtime thread
             // spins on WouldBlock once per poll interval.
@@ -656,7 +684,10 @@ mod tests {
         assert!(bridge.connect_with("mychannel", &[], Box::new(HoldOpenFactory)));
         wait_until(&mut bridge, |bridge| bridge.is_connected());
         // Anonymous reads connect as `justinfanNNNN` (rm-chat default nick).
-        assert_eq!(bridge.status(), "chat connected as justinfan0000: #mychannel");
+        assert_eq!(
+            bridge.status(),
+            "chat connected as justinfan0000: #mychannel"
+        );
         assert!(bridge.disconnect());
     }
 
@@ -667,7 +698,11 @@ mod tests {
         wait_until(&mut bridge, |bridge| {
             bridge.status().starts_with("chat disconnected")
         });
-        assert!(bridge.status().contains("connection refused"), "{}", bridge.status());
+        assert!(
+            bridge.status().contains("connection refused"),
+            "{}",
+            bridge.status()
+        );
         assert!(!bridge.is_connected());
         assert!(!bridge.is_running(), "the failed runtime was dropped");
     }
@@ -696,7 +731,9 @@ mod tests {
     fn connect_reads_the_process_environment_without_panicking() {
         // The test does not mutate the process environment (other tests run
         // in parallel); it only proves `connect` builds a config and spawns.
-        let factory = Box::new(ScriptedFactory::with_lines(&[":tmi.twitch.tv 001 justinfan0000 :hi"]));
+        let factory = Box::new(ScriptedFactory::with_lines(&[
+            ":tmi.twitch.tv 001 justinfan0000 :hi",
+        ]));
         let mut bridge = ChatBridge::new();
         assert!(bridge.connect("mychannel", factory));
         assert_eq!(bridge.channel(), Some("#mychannel"));

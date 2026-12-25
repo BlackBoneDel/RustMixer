@@ -42,7 +42,9 @@ pub fn autostart_command(exe_path: &str) -> String {
 #[must_use]
 pub fn is_autostart_command(command: &str) -> bool {
     let trimmed = command.trim();
-    trimmed.starts_with('"') && trimmed.ends_with(MINIMIZED_FLAG) && trimmed.len() > MINIMIZED_FLAG.len()
+    trimmed.starts_with('"')
+        && trimmed.ends_with(MINIMIZED_FLAG)
+        && trimmed.len() > MINIMIZED_FLAG.len()
 }
 
 /// Registers (or refreshes) the `RustMixer` startup entry for `exe_path`.
@@ -122,8 +124,8 @@ mod windows_impl {
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-        REG_SZ, REG_VALUE_TYPE,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE,
+        REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
     };
 
     /// Owns an open registry key and closes it on drop (§6.3 RAII rule).
@@ -265,9 +267,7 @@ mod windows_impl {
         // NUL-terminated UTF-16 buffer. (2) The compiler cannot check the
         // NUL terminator; `wide` appends it. (3) Neither buffer nor guard is
         // dropped before the call.
-        let status = unsafe {
-            RegDeleteValueW(guard.0, windows::core::PCWSTR(name.as_ptr()))
-        };
+        let status = unsafe { RegDeleteValueW(guard.0, windows::core::PCWSTR(name.as_ptr())) };
         if status == ERROR_FILE_NOT_FOUND || status == ERROR_SUCCESS {
             return Ok(());
         }
@@ -357,7 +357,10 @@ mod tests {
 
     #[test]
     fn registry_path_and_value_name_match_the_spec() {
-        assert_eq!(RUN_KEY_PATH, r"Software\Microsoft\Windows\CurrentVersion\Run");
+        assert_eq!(
+            RUN_KEY_PATH,
+            r"Software\Microsoft\Windows\CurrentVersion\Run"
+        );
         assert_eq!(AUTOSTART_VALUE_NAME, "RustMixer");
         assert_eq!(MINIMIZED_FLAG, "--minimized");
     }

@@ -180,7 +180,10 @@ pub fn resolve_bindings(map: &HotkeyMap) -> Vec<(HotKey, HotkeyAction)> {
             map.volume_down_monitor.as_deref(),
             HotkeyAction::VolumeDownMonitor,
         ),
-        (map.toggle_mini_mode.as_deref(), HotkeyAction::ToggleMiniMode),
+        (
+            map.toggle_mini_mode.as_deref(),
+            HotkeyAction::ToggleMiniMode,
+        ),
     ];
 
     let mut resolved: Vec<(HotKey, HotkeyAction)> = Vec::new();
@@ -225,10 +228,10 @@ impl HotkeyManager {
             match manager.register(hotkey) {
                 Ok(()) => {
                     actions.insert(hotkey.id(), action);
-                }
+                },
                 Err(error) => {
                     tracing::warn!(%error, ?action, "failed to register global hotkey");
-                }
+                },
             }
         }
         Ok(Self {
@@ -250,8 +253,8 @@ impl HotkeyManager {
                     if let Some(action) = self.actions.get(&event.id()) {
                         return Some(*action);
                     }
-                }
-                Ok(_) => {}
+                },
+                Ok(_) => {},
                 Err(_) => return None,
             }
         }
@@ -267,10 +270,10 @@ impl HotkeyManager {
             match self._manager.register(hotkey) {
                 Ok(()) => {
                     actions.insert(hotkey.id(), action);
-                }
+                },
                 Err(error) => {
                     tracing::warn!(%error, ?action, "failed to register global hotkey");
-                }
+                },
             }
         }
         self.actions = actions;
@@ -324,7 +327,11 @@ mod tests {
         assert_binding("A", Modifiers::empty(), Code::KeyA);
         // "control" is accepted as an alias for "ctrl".
         assert_binding("Control+K", Modifiers::CONTROL, Code::KeyK);
-        assert_binding("CONTROL+SHIFT+K", Modifiers::CONTROL | Modifiers::SHIFT, Code::KeyK);
+        assert_binding(
+            "CONTROL+SHIFT+K",
+            Modifiers::CONTROL | Modifiers::SHIFT,
+            Code::KeyK,
+        );
     }
 
     #[test]
@@ -344,7 +351,11 @@ mod tests {
         for (token, code) in digits {
             let parsed = parse_hotkey(token).expect("digit binding");
             assert_eq!(parsed.key, code, "digit {token}");
-            assert_eq!(parsed.mods, Modifiers::empty(), "digit {token} must not carry modifiers");
+            assert_eq!(
+                parsed.mods,
+                Modifiers::empty(),
+                "digit {token} must not carry modifiers"
+            );
         }
     }
 

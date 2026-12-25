@@ -126,10 +126,9 @@ pub fn launch_watchdog() -> Option<Child> {
         Err(error) => {
             tracing::warn!(%error, "failed to launch the watchdog; continuing without it");
             None
-        }
+        },
     }
 }
-
 
 #[cfg(test)]
 // Test code relaxes the production lint policy for readability (§6.2 allows
@@ -155,10 +154,16 @@ mod tests {
         let path = watchdog_path_for(dir);
         assert_eq!(path.parent(), Some(dir));
         if cfg!(windows) {
-            assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(WATCHDOG_EXE));
+            assert_eq!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some(WATCHDOG_EXE)
+            );
             assert_eq!(WATCHDOG_EXE, "rm-watchdog.exe");
         } else {
-            assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(WATCHDOG_BIN));
+            assert_eq!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some(WATCHDOG_BIN)
+            );
             assert_eq!(WATCHDOG_BIN, "rm-watchdog");
         }
     }
@@ -182,7 +187,10 @@ mod tests {
     fn the_disable_switch_accepts_the_documented_values() {
         assert_eq!(DISABLE_ENV, "RUSTMIXER_NO_WATCHDOG");
         for truthy in ["1", "true", "TRUE", " yes ", "Yes"] {
-            assert!(env_disables_watchdog(truthy), "{truthy:?} disables the launch");
+            assert!(
+                env_disables_watchdog(truthy),
+                "{truthy:?} disables the launch"
+            );
         }
         for falsy in ["", "0", "false", "no", "off", "2", "y"] {
             assert!(!env_disables_watchdog(falsy), "{falsy:?} keeps the launch");

@@ -13,20 +13,20 @@ use crate::dsp_editor::{DspEditor, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB};
 // `as_weak`, `show` and `hide` come from this trait in the real Slint. The
 // Linux verification stub declares them as inherent methods, so the import
 // looks unused there; on Windows it is required.
-#[allow(unused_imports)]
-use slint::ComponentHandle;
 use crate::ui::{
     ChannelModel, DspModel, EqBandModel, HiddenChannelModel, MainWindow, SliderModel, StageModel,
 };
 use anyhow::Context;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 use rm_config::types::{BusKind, ChannelProfile, RustMixerPaths};
 use rm_config::{
     backup_profile_on_close, delete_profile, export_profile, load_or_default, prune_on_startup,
     save_profile, AppProfile, ConfigError,
 };
+#[allow(unused_imports)]
+use slint::ComponentHandle;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// Name of the profile loaded at startup unless a different one is requested.
@@ -259,9 +259,7 @@ pub type PluginManagerHandle = Arc<rm_audio::plugins::PluginManager>;
 /// connect/disconnect paths run without a network.
 #[cfg(feature = "chat")]
 #[derive(Clone)]
-pub struct ChatTransportProvider(
-    Arc<dyn Fn() -> Box<dyn rm_chat::TransportFactory> + Send + Sync>,
-);
+pub struct ChatTransportProvider(Arc<dyn Fn() -> Box<dyn rm_chat::TransportFactory> + Send + Sync>);
 
 #[cfg(feature = "chat")]
 impl std::fmt::Debug for ChatTransportProvider {
@@ -485,7 +483,7 @@ impl AppState {
                     Err(error) => {
                         tracing::warn!(%error, "crash dump for the broken profile was not written");
                         None
-                    }
+                    },
                 }
             });
             ProfileRecovery {
@@ -497,14 +495,14 @@ impl AppState {
         let recovery_notice = profile_recovery.as_ref().map(|recovery| {
             let reason = recovery.reason.as_str();
             match &recovery.preserved_at {
-            Some(path) => format!(
+                Some(path) => format!(
                 "profile could not be loaded ({reason}); defaults restored, broken file kept as {}",
                 path.file_name().map_or_else(
                     || path.display().to_string(),
                     |name| name.to_string_lossy().into_owned()
                 )
             ),
-            None => format!("profile could not be loaded ({reason}); defaults restored"),
+                None => format!("profile could not be loaded ({reason}); defaults restored"),
             }
         });
         prune_on_startup(&paths, &profile.backup);
@@ -512,12 +510,14 @@ impl AppState {
         let mut ordered: Vec<&ChannelProfile> = profile.channels.values().collect();
         // Display order follows `ChannelProfile::order` (§3.3), then name, so
         // the drag order survives a restart.
-        ordered.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| {
-            a.custom_name
-                .as_deref()
-                .unwrap_or("")
-                .cmp(b.custom_name.as_deref().unwrap_or(""))
-        }));
+        ordered.sort_by(|a, b| {
+            a.order.cmp(&b.order).then_with(|| {
+                a.custom_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.custom_name.as_deref().unwrap_or(""))
+            })
+        });
         let channels: Vec<ChannelViewModel> = ordered
             .into_iter()
             .map(|channel| ChannelViewModel::from_profile(channel, "Unknown"))
@@ -698,7 +698,10 @@ impl AppState {
     /// Number of channels that are currently hidden from the strip row.
     #[must_use]
     pub fn hidden_channel_count(&self) -> usize {
-        self.channels.iter().filter(|channel| !channel.visible).count()
+        self.channels
+            .iter()
+            .filter(|channel| !channel.visible)
+            .count()
     }
 
     /// Pulls the live meters from the engine registry into the view models.
@@ -742,14 +745,14 @@ impl AppState {
                     shared.store(clamped, Ordering::Release);
                 }
                 true
-            }
+            },
             "Stream" => {
                 self.master_stream_vol = clamped;
                 if let Some(shared) = &self.shared_master_stream_vol {
                     shared.store(clamped, Ordering::Release);
                 }
                 true
-            }
+            },
             _ => false,
         }
     }
@@ -765,14 +768,14 @@ impl AppState {
                     shared.store(u32::from(self.master_monitor_muted), Ordering::Release);
                 }
                 true
-            }
+            },
             "Stream" => {
                 self.master_stream_muted = !self.master_stream_muted;
                 if let Some(shared) = &self.shared_master_stream_muted {
                     shared.store(u32::from(self.master_stream_muted), Ordering::Release);
                 }
                 true
-            }
+            },
             _ => false,
         }
     }
@@ -875,7 +878,11 @@ impl AppState {
         if let Some(device) = &self.monitor_device_changed_to {
             return device.clone();
         }
-        crate::i18n::translate_or(self.language(), "bus.monitor-placeholder", "(system default)")
+        crate::i18n::translate_or(
+            self.language(),
+            "bus.monitor-placeholder",
+            "(system default)",
+        )
     }
 
     /// Returns the display label of the Stream Bus device.
@@ -1084,11 +1091,7 @@ impl AppState {
     /// Returns `false` when `index` is out of range, the channel has no live
     /// session, or the engine handle is not attached.
     pub fn enter_exclusive(&mut self, index: usize) -> bool {
-        let Some(mode) = self
-            .live_exclusive
-            .as_ref()
-            .map(Arc::clone)
-        else {
+        let Some(mode) = self.live_exclusive.as_ref().map(Arc::clone) else {
             return false;
         };
         let Some(channel) = self.channels.get(index) else {
@@ -1178,8 +1181,7 @@ impl AppState {
                     .scan()
                     .into_iter()
                     .map(|descriptor| {
-                        let label =
-                            format!("{} ({})", descriptor.name, descriptor.format.as_str());
+                        let label = format!("{} ({})", descriptor.name, descriptor.format.as_str());
                         (descriptor.id, label)
                     })
                     .collect()
@@ -1217,17 +1219,17 @@ impl AppState {
                     channel.plugin_bypassed = false;
                     self.status_text = format!("plugin: {}", descriptor.name);
                     true
-                }
+                },
                 Ok(None) => {
                     channel.plugin_id.clear();
                     channel.plugin_bypassed = false;
                     self.status_text = "plugin cleared".to_owned();
                     true
-                }
+                },
                 Err(error) => {
                     self.status_text = format!("plugin error: {error}");
                     false
-                }
+                },
             }
         }
     }
@@ -1310,7 +1312,7 @@ impl AppState {
                     self.status_text = "no plugins available".to_owned();
                     false
                 }
-            }
+            },
         }
     }
 
@@ -1474,12 +1476,7 @@ impl AppState {
     #[must_use]
     pub fn channel_dsp_config(&self, index: usize) -> Option<rm_dsp::types::DspConfig> {
         let guid = self.channels.get(index)?.session_guid.as_deref()?;
-        Some(
-            self.dsp_configs
-                .get(guid)
-                .copied()
-                .unwrap_or_default(),
-        )
+        Some(self.dsp_configs.get(guid).copied().unwrap_or_default())
     }
 
     /// Returns the saved DSP chain for the session identified by `guid`
@@ -1533,11 +1530,11 @@ impl AppState {
             Ok(()) => {
                 self.dsp_error.clear();
                 true
-            }
+            },
             Err(error) => {
                 self.dsp_error = error.to_string();
                 false
-            }
+            },
         }
     }
 
@@ -1553,11 +1550,11 @@ impl AppState {
             Ok(()) => {
                 self.dsp_error.clear();
                 true
-            }
+            },
             Err(error) => {
                 self.dsp_error = error.to_string();
                 false
-            }
+            },
         }
     }
 
@@ -1570,11 +1567,11 @@ impl AppState {
             Ok(()) => {
                 self.dsp_error.clear();
                 true
-            }
+            },
             Err(error) => {
                 self.dsp_error = error.to_string();
                 false
-            }
+            },
         }
     }
 
@@ -1603,7 +1600,7 @@ impl AppState {
             Err(error) => {
                 self.dsp_error = error.to_string();
                 return false;
-            }
+            },
         };
         let index = editor.channel_index();
         let Some(channel) = self.channels.get(index) else {
@@ -1648,12 +1645,54 @@ impl AppState {
             stage_model("limiter", "Limiter", draft.limiter_enabled),
         ];
         let sliders = vec![
-            slider_model("gain_db", "Gain (dB)", draft.gain_db, EDITOR_MIN_GAIN_DB, EDITOR_MAX_GAIN_DB, "dB"),
-            slider_model("gate_threshold_db", "Gate thresh", draft.gate_threshold_db, -96.0, 0.0, "dB"),
-            slider_model("comp_threshold_db", "Comp thresh", draft.comp_threshold_db, -96.0, 0.0, "dB"),
-            slider_model("comp_ratio", "Comp ratio", draft.comp_ratio, 1.0, 100.0, ":1"),
-            slider_model("limiter_ceiling_db", "Limiter ceil", draft.limiter_ceiling_db, -60.0, 0.0, "dB"),
-            slider_model("ducking_reduction_db", "Ducking red", draft.ducking_reduction_db, -60.0, 0.0, "dB"),
+            slider_model(
+                "gain_db",
+                "Gain (dB)",
+                draft.gain_db,
+                EDITOR_MIN_GAIN_DB,
+                EDITOR_MAX_GAIN_DB,
+                "dB",
+            ),
+            slider_model(
+                "gate_threshold_db",
+                "Gate thresh",
+                draft.gate_threshold_db,
+                -96.0,
+                0.0,
+                "dB",
+            ),
+            slider_model(
+                "comp_threshold_db",
+                "Comp thresh",
+                draft.comp_threshold_db,
+                -96.0,
+                0.0,
+                "dB",
+            ),
+            slider_model(
+                "comp_ratio",
+                "Comp ratio",
+                draft.comp_ratio,
+                1.0,
+                100.0,
+                ":1",
+            ),
+            slider_model(
+                "limiter_ceiling_db",
+                "Limiter ceil",
+                draft.limiter_ceiling_db,
+                -60.0,
+                0.0,
+                "dB",
+            ),
+            slider_model(
+                "ducking_reduction_db",
+                "Ducking red",
+                draft.ducking_reduction_db,
+                -60.0,
+                0.0,
+                "dB",
+            ),
         ];
         let eq_bands: Vec<EqBandModel> = draft
             .eq_bands
@@ -1822,7 +1861,11 @@ impl AppState {
     /// matches `id` (the `AutoConfigured` event path, §0.6).
     ///
     /// Returns `true` when the profile was applied.
-    pub fn apply_channel_profile(&mut self, id: rm_audio::types::SessionId, profile: &ChannelProfile) -> bool {
+    pub fn apply_channel_profile(
+        &mut self,
+        id: rm_audio::types::SessionId,
+        profile: &ChannelProfile,
+    ) -> bool {
         let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(id)) else {
             return false;
         };
@@ -1939,12 +1982,14 @@ impl AppState {
             trimmed.to_owned()
         };
         match &mut self.profile.ui_theme {
-            rm_config::types::UiTheme::Custom { palette_toml_path: current } => {
+            rm_config::types::UiTheme::Custom {
+                palette_toml_path: current,
+            } => {
                 *current = palette_toml_path;
-            }
+            },
             other => {
                 *other = rm_config::types::UiTheme::Custom { palette_toml_path };
-            }
+            },
         }
         true
     }
@@ -2027,7 +2072,10 @@ impl AppState {
                 "diagnostic WAV recording enabled (needs the 'diagnostics' feature)",
             )
         } else {
-            self.translate("settings.diag-disabled", "diagnostic WAV recording disabled")
+            self.translate(
+                "settings.diag-disabled",
+                "diagnostic WAV recording disabled",
+            )
         };
         enabled
     }
@@ -2095,12 +2143,12 @@ impl AppState {
                     self.translate("settings.profile-deleted", "profile deleted")
                 );
                 true
-            }
+            },
             Err(error) => {
                 tracing::warn!(%error, profile = %name, "profile deletion failed");
                 self.settings_status = self.translate("settings.status-error", "Invalid value");
                 false
-            }
+            },
         }
     }
 
@@ -2142,12 +2190,12 @@ impl AppState {
                     path.display()
                 );
                 true
-            }
+            },
             Err(error) => {
                 tracing::warn!(%error, path = %target.display(), "profile export failed");
                 self.settings_status = self.translate("settings.status-error", "Invalid value");
                 false
-            }
+            },
         }
     }
 
@@ -2179,7 +2227,7 @@ impl AppState {
             Ok(path) => {
                 self.settings_status = self.translate("settings.profile-saved", "profile saved");
                 Ok(path)
-            }
+            },
             Err(error) => {
                 self.settings_status = format!(
                     "{}: {}",
@@ -2187,7 +2235,7 @@ impl AppState {
                     error
                 );
                 Err(error)
-            }
+            },
         }
     }
 
@@ -2202,7 +2250,7 @@ impl AppState {
                 self.settings_profile_name = self.profile.name.clone();
                 self.settings_status = self.translate("settings.status", "Settings applied");
                 true
-            }
+            },
             Err(error) => {
                 self.settings_status = format!(
                     "{}: {}",
@@ -2210,7 +2258,7 @@ impl AppState {
                     error
                 );
                 false
-            }
+            },
         }
     }
 
@@ -2220,7 +2268,9 @@ impl AppState {
         ui.set_settings_theme(crate::settings::theme_label(&self.profile.ui_theme).into());
         ui.set_settings_theme_path(crate::settings::theme_path(&self.profile.ui_theme).into());
         ui.set_settings_language(self.language().into());
-        ui.set_settings_view_mode(crate::settings::view_mode_name(&self.profile.ui_view_mode).into());
+        ui.set_settings_view_mode(
+            crate::settings::view_mode_name(&self.profile.ui_view_mode).into(),
+        );
         ui.set_settings_backup_auto(self.profile.backup.auto_backup_on_close);
         ui.set_settings_backup_days_text(self.profile.backup.max_age_days.to_string().into());
         ui.set_settings_backup_files_text(self.profile.backup.max_files.to_string().into());
@@ -2294,7 +2344,10 @@ impl AppState {
     }
 
     /// Sets the view mode, persists it in the active profile and returns it.
-    pub fn set_view_mode(&mut self, mode: rm_config::types::UiViewMode) -> rm_config::types::UiViewMode {
+    pub fn set_view_mode(
+        &mut self,
+        mode: rm_config::types::UiViewMode,
+    ) -> rm_config::types::UiViewMode {
         self.profile.ui_view_mode = mode;
         self.profile.ui_view_mode.clone()
     }
@@ -2443,16 +2496,14 @@ impl AppState {
                     profile
                 });
                 entry.bus = BusKind::Monitor;
-                self.dsp_configs
-                    .entry(key)
-                    .or_insert(entry.dsp);
+                self.dsp_configs.entry(key).or_insert(entry.dsp);
                 // §0.6 "Option C": a brand-new app stays in the "pending" state
                 // and raises a non-intrusive notice (the status line, never a
                 // modal dialog).
                 let notice = self.new_session_notice(display_name);
                 self.push_notice(notice);
                 true
-            }
+            },
             SessionEvent::Disappeared { id } => {
                 let before = self.channels.len();
                 self.channels.retain(|c| c.session_id != Some(*id));
@@ -2467,12 +2518,13 @@ impl AppState {
                     self.status_text = "exclusive mode off: owner session ended".to_owned();
                 }
                 self.channels.len() != before
-            }
+            },
             SessionEvent::ObsLoopWarning { id } => {
                 // §0.10: the badge is driven by the event as well as by the
                 // Appeared `exe_path` heuristic; OBS is forced off the Stream
                 // Bus so a capture loop can never be created.
-                if let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(*id)) {
+                if let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(*id))
+                {
                     channel.loop_warning = true;
                     if channel.bus == BusKind::Stream {
                         channel.bus = BusKind::Monitor;
@@ -2480,14 +2532,15 @@ impl AppState {
                 }
                 self.status_text = "OBS detected: loop warning".to_owned();
                 true
-            }
+            },
             SessionEvent::SessionError { id, message } => {
-                if let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(*id)) {
+                if let Some(channel) = self.channels.iter_mut().find(|c| c.session_id == Some(*id))
+                {
                     channel.has_error = true;
                 }
                 self.status_text = format!("session error: {message}");
                 true
-            }
+            },
             SessionEvent::CrashRecovered => {
                 let recovered = self.translate("app.crash-recovered", "recovered from crash");
                 self.status_text = match &self.crash_recovery_log {
@@ -2499,7 +2552,7 @@ impl AppState {
                     None => recovered,
                 };
                 false
-            }
+            },
             SessionEvent::DefaultDeviceChanged { new_device_id } => {
                 // §3.1: "For hot changes (e.g. device change), send
                 // `SessionEvent::DefaultDeviceChanged` and the engine restarts
@@ -2518,8 +2571,10 @@ impl AppState {
                     format!("default output device changed: {new_device_id}")
                 };
                 false
-            }
-            SessionEvent::AutoConfigured { id, profile } => self.apply_channel_profile(*id, profile),
+            },
+            SessionEvent::AutoConfigured { id, profile } => {
+                self.apply_channel_profile(*id, profile)
+            },
         }
     }
 
@@ -2551,7 +2606,9 @@ impl AppState {
 }
 
 /// Collects the saved DSP chain of every channel in `profile`.
-fn dsp_map_from_profile(profile: &AppProfile) -> std::collections::HashMap<String, rm_dsp::types::DspConfig> {
+fn dsp_map_from_profile(
+    profile: &AppProfile,
+) -> std::collections::HashMap<String, rm_dsp::types::DspConfig> {
     profile
         .channels
         .iter()
@@ -2688,7 +2745,7 @@ pub fn apply_hotkey_action(
             } else {
                 false
             }
-        }
+        },
         HotkeyAction::ToggleStreamMute => {
             if state.toggle_master_mute("Stream") {
                 ui.set_master_stream_muted(state.master_stream_muted);
@@ -2696,27 +2753,33 @@ pub fn apply_hotkey_action(
             } else {
                 false
             }
-        }
+        },
         HotkeyAction::VolumeUpMonitor => {
-            let next = (state.master_monitor_vol + crate::hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
+            let next =
+                (state.master_monitor_vol + crate::hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
             if state.set_master_volume("Monitor", next) {
                 ui.set_master_monitor_volume(state.master_monitor_vol);
-                ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
+                ui.set_master_monitor_volume_text(
+                    state.master_monitor_volume_text().as_str().into(),
+                );
                 true
             } else {
                 false
             }
-        }
+        },
         HotkeyAction::VolumeDownMonitor => {
-            let next = (state.master_monitor_vol - crate::hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
+            let next =
+                (state.master_monitor_vol - crate::hotkeys::HOTKEY_VOLUME_STEP).clamp(0.0, 1.0);
             if state.set_master_volume("Monitor", next) {
                 ui.set_master_monitor_volume(state.master_monitor_vol);
-                ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
+                ui.set_master_monitor_volume_text(
+                    state.master_monitor_volume_text().as_str().into(),
+                );
                 true
             } else {
                 false
             }
-        }
+        },
         HotkeyAction::ToggleMiniMode => {
             state.toggle_mini_mode();
             state.status_text = format!(
@@ -2726,7 +2789,7 @@ pub fn apply_hotkey_action(
             ui.set_status_text(state.status_text.as_str().into());
             state.publish_view_mode(ui);
             true
-        }
+        },
     }
 }
 
@@ -2787,7 +2850,9 @@ pub fn wire_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
             if state.set_master_volume(bus.as_str(), volume) {
                 ui.set_master_monitor_volume(state.master_monitor_vol);
                 ui.set_master_stream_volume(state.master_stream_vol);
-                ui.set_master_monitor_volume_text(state.master_monitor_volume_text().as_str().into());
+                ui.set_master_monitor_volume_text(
+                    state.master_monitor_volume_text().as_str().into(),
+                );
                 ui.set_master_stream_volume_text(state.master_stream_volume_text().as_str().into());
             }
         }
@@ -2843,7 +2908,10 @@ pub fn wire_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
                 return;
             };
             let mut state = state.lock();
-            let visible = state.channels.get(idx).is_some_and(|channel| channel.visible);
+            let visible = state
+                .channels
+                .get(idx)
+                .is_some_and(|channel| channel.visible);
             if state.set_channel_visible(idx, !visible) {
                 ui.set_channels(slint::ModelRc::new(slint::VecModel::from(
                     state.channel_model(),
@@ -3448,7 +3516,9 @@ pub fn wire_soundboard_callbacks(
 #[cfg(feature = "soundboard")]
 pub fn refresh_soundboard_window(ui: &MainWindow, bridge: &crate::soundboard::SoundboardBridge) {
     ui.set_soundboard_enabled(true);
-    ui.set_soundboard_clips(slint::ModelRc::new(slint::VecModel::from(bridge.ui_model())));
+    ui.set_soundboard_clips(slint::ModelRc::new(slint::VecModel::from(
+        bridge.ui_model(),
+    )));
     ui.set_soundboard_status(bridge.status().into());
 }
 
@@ -3477,11 +3547,11 @@ mod tests {
     use super::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
     // Real Slint exposes `ModelRc::iter()` / `row_count()` through the `Model`
     // trait; the prelude import `use slint::Model` brings it into scope.
-    use slint::Model;
     use parking_lot::Mutex;
     use rm_audio::types::SessionId;
-    use std::sync::Arc;
     use rm_config::types::{BusKind, ChannelProfile, RustMixerPaths, SessionGuid};
+    use slint::Model;
+    use std::sync::Arc;
 
     /// A fresh, unique scratch directory under the system temp directory.
     fn temp_root(tag: &str) -> std::path::PathBuf {
@@ -3499,7 +3569,13 @@ mod tests {
 
     /// Builds a state with two live channels (one Monitor, one Stream) and an
     /// attached exclusive-mode handle.
-    fn exclusive_state(tag: &str) -> (AppState, Arc<rm_audio::exclusive::ExclusiveMode>, std::path::PathBuf) {
+    fn exclusive_state(
+        tag: &str,
+    ) -> (
+        AppState,
+        Arc<rm_audio::exclusive::ExclusiveMode>,
+        std::path::PathBuf,
+    ) {
         let root = temp_root(tag);
         let paths = RustMixerPaths::under(&root);
         let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
@@ -3556,7 +3632,11 @@ mod tests {
         // An invalid channel is rejected before any socket is opened and the
         // reason lands on the app status line.
         assert!(!state.connect_chat("bad name"));
-        assert!(state.status_text.contains("invalid channel"), "{}", state.status_text);
+        assert!(
+            state.status_text.contains("invalid channel"),
+            "{}",
+            state.status_text
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3635,13 +3715,19 @@ mod tests {
         ui.invoke_chat_connect_requested("MyChannel".into());
         assert_eq!(ui.get_chat_channel().as_str(), "#mychannel");
         assert_eq!(ui.get_chat_status().as_str(), "chat connecting: #mychannel");
-        assert!(bridge.lock().is_running(), "the callback must start a session");
+        assert!(
+            bridge.lock().is_running(),
+            "the callback must start a session"
+        );
         assert_eq!(state.lock().status_text, "chat connecting: #mychannel");
 
         // Disconnecting through the callback stops the session and clears the
         // transcript mirror; the status line reports the disconnect.
         ui.invoke_chat_disconnect_requested();
-        assert!(!bridge.lock().is_running(), "the callback must stop the session");
+        assert!(
+            !bridge.lock().is_running(),
+            "the callback must stop the session"
+        );
         assert_eq!(bridge.lock().status(), "chat disconnected");
         assert_eq!(ui.get_chat_status().as_str(), "chat disconnected");
         assert_eq!(state.lock().status_text, "chat disconnected");
@@ -3757,9 +3843,8 @@ mod tests {
         assert!(!changed);
         assert!(state.exclusive_active());
 
-        let changed = state.apply_session_event(&rm_audio::types::SessionEvent::Disappeared {
-            id: owner,
-        });
+        let changed =
+            state.apply_session_event(&rm_audio::types::SessionEvent::Disappeared { id: owner });
         assert!(changed);
         assert!(!state.exclusive_active());
         assert!(!mode.is_active());
@@ -3932,8 +4017,14 @@ mod tests {
         state.channels[1].session_guid = Some("b".to_owned());
 
         assert!(!state.move_channel(0, 0), "equal indices must be refused");
-        assert!(!state.move_channel(0, 5), "out-of-range destination must be refused");
-        assert!(!state.move_channel(9, 0), "out-of-range source must be refused");
+        assert!(
+            !state.move_channel(0, 5),
+            "out-of-range destination must be refused"
+        );
+        assert!(
+            !state.move_channel(9, 0),
+            "out-of-range source must be refused"
+        );
         assert_eq!(state.channels[0].name, "A");
         assert_eq!(state.channels[1].name, "B");
         let _ = std::fs::remove_dir_all(&root);
@@ -3982,7 +4073,10 @@ mod tests {
         state.set_master_volume("Monitor", 0.9);
         state.switch_profile(DEFAULT_PROFILE_NAME).expect("switch");
         assert_eq!(state.profile.name, DEFAULT_PROFILE_NAME);
-        assert!((state.master_monitor_vol - 1.0).abs() < 1e-6 || (state.master_monitor_vol - 0.4).abs() < 1e-6);
+        assert!(
+            (state.master_monitor_vol - 1.0).abs() < 1e-6
+                || (state.master_monitor_vol - 0.4).abs() < 1e-6
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4014,25 +4108,45 @@ mod tests {
         let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
 
-        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMonitorMute));
+        assert!(apply_hotkey_action(
+            &mut state,
+            &ui,
+            HotkeyAction::ToggleMonitorMute
+        ));
         assert!(state.master_monitor_muted);
         assert!(ui.get_master_monitor_muted());
         assert!(!state.master_stream_muted);
         assert!(!ui.get_master_stream_muted());
 
-        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleStreamMute));
+        assert!(apply_hotkey_action(
+            &mut state,
+            &ui,
+            HotkeyAction::ToggleStreamMute
+        ));
         assert!(state.master_stream_muted);
         assert!(ui.get_master_stream_muted());
         assert!(state.master_monitor_muted);
 
         // Volume step: 1.0 -> 0.95 and back up to 1.0, clamped at the ceiling.
-        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::VolumeDownMonitor));
+        assert!(apply_hotkey_action(
+            &mut state,
+            &ui,
+            HotkeyAction::VolumeDownMonitor
+        ));
         assert!((state.master_monitor_vol - (1.0 - HOTKEY_VOLUME_STEP)).abs() < 1e-6);
         assert!((ui.get_master_monitor_volume() - (1.0 - HOTKEY_VOLUME_STEP)).abs() < 1e-6);
         assert_eq!(ui.get_master_monitor_volume_text().as_str(), "95%");
-        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::VolumeDownMonitor));
+        assert!(apply_hotkey_action(
+            &mut state,
+            &ui,
+            HotkeyAction::VolumeDownMonitor
+        ));
         assert_eq!(ui.get_master_monitor_volume_text().as_str(), "90%");
-        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::VolumeUpMonitor));
+        assert!(apply_hotkey_action(
+            &mut state,
+            &ui,
+            HotkeyAction::VolumeUpMonitor
+        ));
         assert_eq!(ui.get_master_monitor_volume_text().as_str(), "95%");
         for _ in 0..5 {
             apply_hotkey_action(&mut state, &ui, HotkeyAction::VolumeUpMonitor);
@@ -4040,14 +4154,22 @@ mod tests {
         assert!((state.master_monitor_vol - 1.0).abs() < 1e-6);
         assert_eq!(ui.get_master_monitor_volume_text().as_str(), "100%");
 
-        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMiniMode));
+        assert!(apply_hotkey_action(
+            &mut state,
+            &ui,
+            HotkeyAction::ToggleMiniMode
+        ));
         assert_eq!(state.profile.ui_view_mode, UiViewMode::Mini);
         assert_eq!(state.status_text, "view mode: Mini");
         assert_eq!(ui.get_status_text().as_str(), "view mode: Mini");
         assert!(!ui.get_show_channels());
         assert_eq!((ui.get_view_width(), ui.get_view_height()), (400, 160));
         // Pressing it again returns to the full column layout.
-        assert!(apply_hotkey_action(&mut state, &ui, HotkeyAction::ToggleMiniMode));
+        assert!(apply_hotkey_action(
+            &mut state,
+            &ui,
+            HotkeyAction::ToggleMiniMode
+        ));
         assert_eq!(state.profile.ui_view_mode, UiViewMode::FullColumn);
         assert_eq!(state.status_text, "view mode: Full Column");
         assert!(ui.get_show_channels());
@@ -4144,8 +4266,12 @@ mod tests {
             ..rm_config::AppProfile::default()
         };
         rm_config::save_profile(&saved_paths, &spanish).expect("save spanish profile");
-        let loaded = AppState::new(RustMixerPaths::under(&root_saved), DEFAULT_PROFILE_NAME, true)
-            .expect("load spanish profile");
+        let loaded = AppState::new(
+            RustMixerPaths::under(&root_saved),
+            DEFAULT_PROFILE_NAME,
+            true,
+        )
+        .expect("load spanish profile");
         assert_eq!(loaded.language(), "es");
         assert_eq!(loaded.status_text, "listo");
         let _ = std::fs::remove_dir_all(&root_saved);
@@ -4175,13 +4301,15 @@ mod tests {
         // Spanish profile: every label is loaded from ui/i18n/es.toml.
         let root_es = temp_root("i18n-es");
         let mut state_es =
-            AppState::new(RustMixerPaths::under(&root_es), DEFAULT_PROFILE_NAME, true)
-                .expect("es");
+            AppState::new(RustMixerPaths::under(&root_es), DEFAULT_PROFILE_NAME, true).expect("es");
         state_es.profile.ui_language = "es".to_owned();
         state_es.status_text = state_es.translate("app.status-ready", "ready");
         assert_eq!(state_es.language(), "es");
         assert_eq!(state_es.status_text, "listo");
-        assert_eq!(state_es.monitor_device_label(), "(dispositivo predeterminado)");
+        assert_eq!(
+            state_es.monitor_device_label(),
+            "(dispositivo predeterminado)"
+        );
         assert_eq!(state_es.stream_device_label(), "(sin configurar)");
         let labels = state_es.ui_labels();
         assert_eq!(labels.monitor_bus, "Bus Monitor");
@@ -4194,7 +4322,9 @@ mod tests {
 
         // A channel with the "Unknown" fallback name shows the translated text.
         let profile = ChannelProfile::for_session(SessionGuid("g-unk".to_owned()));
-        state_es.channels.push(ChannelViewModel::from_profile(&profile, "Unknown"));
+        state_es
+            .channels
+            .push(ChannelViewModel::from_profile(&profile, "Unknown"));
         let ui_es = crate::test_platform::new_window();
         state_es.sync_to_window(&ui_es);
         assert_eq!(ui_es.get_monitor_bus_title().as_str(), "Bus Monitor");
@@ -4207,11 +4337,27 @@ mod tests {
             ui_es.get_stream_unavailable_text().as_str(),
             "Stream: no disponible en esta versión de Windows"
         );
-        assert_eq!(ui_es.get_channels().row_data(0).expect("channel 0").name.as_str(), "Desconocido");
+        assert_eq!(
+            ui_es
+                .get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .name
+                .as_str(),
+            "Desconocido"
+        );
         // A real display name is never rewritten by the translation layer.
         state_es.channels[0].name = "Spotify".to_owned();
         state_es.refresh_meters(&ui_es, true);
-        assert_eq!(ui_es.get_channels().row_data(0).expect("channel 0").name.as_str(), "Spotify");
+        assert_eq!(
+            ui_es
+                .get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .name
+                .as_str(),
+            "Spotify"
+        );
         let _ = std::fs::remove_dir_all(&root_es);
     }
 
@@ -4549,7 +4695,9 @@ mod tests {
 
         let mut profile = ChannelProfile::for_session(SessionGuid("g-live".to_owned()));
         profile.custom_name = Some("Spotify".to_owned());
-        state.channels.push(ChannelViewModel::from_profile(&profile, "Spotify"));
+        state
+            .channels
+            .push(ChannelViewModel::from_profile(&profile, "Spotify"));
         state.channels[0].session_guid = Some("g-live".to_owned());
         state.channels[0].session_id = Some(SessionId::from_guid_str("g-live"));
         state.profile.channels.insert("g-live".to_owned(), profile);
@@ -4571,7 +4719,9 @@ mod tests {
         let paths = RustMixerPaths::under(&root);
         let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
         let profile = ChannelProfile::for_session(SessionGuid("g1".to_owned()));
-        state.channels.push(ChannelViewModel::from_profile(&profile, "Spotify"));
+        state
+            .channels
+            .push(ChannelViewModel::from_profile(&profile, "Spotify"));
         state.channels[0].session_guid = Some("g1".to_owned());
         state.profile.channels.insert("g1".to_owned(), profile);
 
@@ -4615,10 +4765,14 @@ mod tests {
         let id = SessionId::from_guid_str("g-1");
         let mut profile = ChannelProfile::for_session(SessionGuid("g-1".to_owned()));
         profile.custom_name = Some("Spotify".to_owned());
-        state.channels.push(ChannelViewModel::from_profile(&profile, "Spotify"));
+        state
+            .channels
+            .push(ChannelViewModel::from_profile(&profile, "Spotify"));
         state.channels[0].session_id = Some(id);
         state.profile.channels.insert("g-1".to_owned(), profile);
-        state.dsp_configs.insert("g-1".to_owned(), rm_dsp::types::DspConfig::default());
+        state
+            .dsp_configs
+            .insert("g-1".to_owned(), rm_dsp::types::DspConfig::default());
 
         let published: Arc<Mutex<Vec<(SessionId, rm_dsp::types::DspConfig)>>> =
             Arc::new(Mutex::new(Vec::new()));
@@ -4679,7 +4833,9 @@ mod tests {
         // Persisted through save_on_close as well.
         let path = state.save_on_close().expect("save");
         let reloaded = rm_config::load_profile(
-            &rm_config::types::RustMixerPaths::under(&root).profiles.join("Default.toml"),
+            &rm_config::types::RustMixerPaths::under(&root)
+                .profiles
+                .join("Default.toml"),
         )
         .expect("reload");
         assert!(reloaded.channels["g-1"].dsp.comp_enabled);
@@ -4711,8 +4867,14 @@ mod tests {
         assert!(state.dsp_editor().is_none());
         assert!(!state.dsp_commit());
         assert!(published.lock().is_empty());
-        assert_eq!(state.channel_dsp_config(0), Some(rm_dsp::types::DspConfig::default()));
-        assert_eq!(state.profile.channels["g-1"].dsp, rm_dsp::types::DspConfig::default());
+        assert_eq!(
+            state.channel_dsp_config(0),
+            Some(rm_dsp::types::DspConfig::default())
+        );
+        assert_eq!(
+            state.profile.channels["g-1"].dsp,
+            rm_dsp::types::DspConfig::default()
+        );
 
         // No editor open: every mutation is a no-op.
         assert!(!state.dsp_toggle_stage("gate", true));
@@ -4807,7 +4969,10 @@ mod tests {
             exe_path: r"C:\Discord\Discord.exe".to_owned(),
         };
         assert!(state.apply_session_event(&appeared));
-        assert_eq!(state.dsp_config_for_guid("g-new"), rm_dsp::types::DspConfig::default());
+        assert_eq!(
+            state.dsp_config_for_guid("g-new"),
+            rm_dsp::types::DspConfig::default()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4824,7 +4989,9 @@ mod tests {
 
         state.save_on_close().expect("save");
         let reloaded = rm_config::load_profile(
-            &rm_config::types::RustMixerPaths::under(&root).profiles.join("Default.toml"),
+            &rm_config::types::RustMixerPaths::under(&root)
+                .profiles
+                .join("Default.toml"),
         )
         .expect("reload");
         assert!(reloaded.channels["g-1"].dsp.limiter_enabled);
@@ -4872,7 +5039,13 @@ mod tests {
     /// Builds a state with one live channel and the engine's native plugin
     /// manager attached.
     #[cfg(feature = "clap-plugins")]
-    fn plugin_state(tag: &str) -> (AppState, Arc<rm_audio::plugins::PluginManager>, std::path::PathBuf) {
+    fn plugin_state(
+        tag: &str,
+    ) -> (
+        AppState,
+        Arc<rm_audio::plugins::PluginManager>,
+        std::path::PathBuf,
+    ) {
         let root = temp_root(tag);
         let paths = RustMixerPaths::under(&root);
         let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
@@ -4903,19 +5076,18 @@ mod tests {
     #[test]
     fn plugin_controls_are_inert_without_the_clap_plugins_feature() {
         let root = temp_root("plugin-off");
-        let mut state = AppState::new(
-            RustMixerPaths::under(&root),
-            DEFAULT_PROFILE_NAME,
-            true,
-        )
-        .expect("state");
+        let mut state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
         let profile = ChannelProfile::for_session(SessionGuid("g-off".to_owned()));
         state
             .channels
             .push(ChannelViewModel::from_profile(&profile, "Spotify"));
         // The status label and feature flag report the disabled build.
         assert!(!state.plugin_feature_enabled());
-        assert_eq!(state.plugin_status_label(), "plugins disabled in this build");
+        assert_eq!(
+            state.plugin_status_label(),
+            "plugins disabled in this build"
+        );
         assert!(state.plugin_choices().is_empty());
         // Every plugin action is a safe no-op and leaves the status line alone.
         assert!(!state.set_channel_plugin(0, "native:gain-trim"));
@@ -4929,7 +5101,10 @@ mod tests {
         let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
         assert!(!ui.get_plugin_enabled());
-        assert_eq!(ui.get_plugin_status().as_str(), "plugins disabled in this build");
+        assert_eq!(
+            ui.get_plugin_status().as_str(),
+            "plugins disabled in this build"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -4998,12 +5173,8 @@ mod tests {
         );
         // Without an attached manager the picker is empty and says so.
         let root2 = temp_root("plugin-none");
-        let state = AppState::new(
-            RustMixerPaths::under(&root2),
-            DEFAULT_PROFILE_NAME,
-            true,
-        )
-        .expect("state");
+        let state = AppState::new(RustMixerPaths::under(&root2), DEFAULT_PROFILE_NAME, true)
+            .expect("state");
         assert_eq!(state.plugin_status_label(), "no plugins");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&root2);
@@ -5017,16 +5188,27 @@ mod tests {
 
         // Unknown plugins and unknown channels are rejected with a status line.
         assert!(!state.set_channel_plugin(0, "com.missing.fx"));
-        assert!(state.status_text.contains("unknown plugin"), "{}", state.status_text);
+        assert!(
+            state.status_text.contains("unknown plugin"),
+            "{}",
+            state.status_text
+        );
         assert!(!state.set_channel_plugin(5, rm_audio::plugins::NATIVE_GAIN_ID));
         assert!(!state.channel_has_plugin(0));
 
         // Selecting a valid plugin updates the channel view and the manager.
         assert!(state.set_channel_plugin(0, rm_audio::plugins::NATIVE_GAIN_ID));
         assert!(state.channel_has_plugin(0));
-        assert_eq!(state.channels[0].plugin_id, rm_audio::plugins::NATIVE_GAIN_ID);
+        assert_eq!(
+            state.channels[0].plugin_id,
+            rm_audio::plugins::NATIVE_GAIN_ID
+        );
         assert!(!state.channels[0].plugin_bypassed);
-        assert!(state.status_text.starts_with("plugin: "), "{}", state.status_text);
+        assert!(
+            state.status_text.starts_with("plugin: "),
+            "{}",
+            state.status_text
+        );
         assert!(manager.has_plugin(session));
         assert_eq!(
             manager.selection(session).plugin_id.as_deref(),
@@ -5080,7 +5262,10 @@ mod tests {
     fn the_plugin_badge_cycles_none_through_each_effect_and_back() {
         let (mut state, _manager, root) = plugin_state("plugin-cycle");
         assert!(state.cycle_channel_plugin(0));
-        assert_eq!(state.channels[0].plugin_id, rm_audio::plugins::NATIVE_GAIN_ID);
+        assert_eq!(
+            state.channels[0].plugin_id,
+            rm_audio::plugins::NATIVE_GAIN_ID
+        );
         assert!(state.cycle_channel_plugin(0));
         assert_eq!(
             state.channels[0].plugin_id,
@@ -5113,8 +5298,20 @@ mod tests {
             ui.get_plugin_status().as_str(),
             "native:gain-trim, native:passthrough"
         );
-        assert_eq!(ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(), "");
-        assert!(!ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
+        assert_eq!(
+            ui.get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .plugin_id
+                .as_str(),
+            ""
+        );
+        assert!(
+            !ui.get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .plugin_bypassed
+        );
 
         let state = Arc::new(Mutex::new(state));
         super::wire_plugin_callbacks(&ui, Arc::clone(&state));
@@ -5122,28 +5319,50 @@ mod tests {
         // Clicking the plugin badge loads the first effect.
         ui.invoke_channel_plugin_requested(0);
         assert_eq!(
-            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
+            ui.get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .plugin_id
+                .as_str(),
             rm_audio::plugins::NATIVE_GAIN_ID
         );
         assert!(ui.get_status_text().as_str().starts_with("plugin: "));
         // A second click moves to the next effect.
         ui.invoke_channel_plugin_requested(0);
         assert_eq!(
-            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
+            ui.get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .plugin_id
+                .as_str(),
             rm_audio::plugins::NATIVE_PASSTHROUGH_ID
         );
         // The bypass button flips the flag on the model.
         ui.invoke_channel_plugin_bypass_toggled(0);
-        assert!(ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
+        assert!(
+            ui.get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .plugin_bypassed
+        );
         assert_eq!(ui.get_status_text().as_str(), "plugin bypassed");
         ui.invoke_channel_plugin_bypass_toggled(0);
-        assert!(!ui.get_channels().row_data(0).expect("channel 0").plugin_bypassed);
+        assert!(
+            !ui.get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .plugin_bypassed
+        );
         assert_eq!(ui.get_status_text().as_str(), "plugin enabled");
         // A negative index is ignored.
         ui.invoke_channel_plugin_requested(-1);
         ui.invoke_channel_plugin_bypass_toggled(-1);
         assert_eq!(
-            ui.get_channels().row_data(0).expect("channel 0").plugin_id.as_str(),
+            ui.get_channels()
+                .row_data(0)
+                .expect("channel 0")
+                .plugin_id
+                .as_str(),
             rm_audio::plugins::NATIVE_PASSTHROUGH_ID
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -5172,10 +5391,20 @@ mod tests {
         assert_eq!(ui.get_settings_backup_days_text().as_str(), "30");
         assert_eq!(ui.get_settings_backup_files_text().as_str(), "50");
         assert!(!ui.get_settings_diagnostic_wav());
-        assert_eq!(ui.get_settings_profile_name().as_str(), DEFAULT_PROFILE_NAME);
+        assert_eq!(
+            ui.get_settings_profile_name().as_str(),
+            DEFAULT_PROFILE_NAME
+        );
         assert_eq!(ui.get_settings_labels().title.as_str(), "Settings");
         assert_eq!(ui.get_settings_hotkeys().row_count(), 5);
-        assert_eq!(ui.get_settings_hotkeys().row_data(0).expect("row").key.as_str(), "mute_monitor");
+        assert_eq!(
+            ui.get_settings_hotkeys()
+                .row_data(0)
+                .expect("row")
+                .key
+                .as_str(),
+            "mute_monitor"
+        );
 
         state.open_settings();
         state.publish_settings(&ui);
@@ -5217,7 +5446,9 @@ mod tests {
         assert!(state.set_theme_path("  palettes/ocean.toml  "));
         assert_eq!(
             state.profile.ui_theme,
-            UiTheme::Custom { palette_toml_path: "palettes/ocean.toml".to_owned() }
+            UiTheme::Custom {
+                palette_toml_path: "palettes/ocean.toml".to_owned()
+            }
         );
         state.publish_settings(&ui);
         assert_eq!(ui.get_settings_theme().as_str(), "Custom");
@@ -5226,7 +5457,9 @@ mod tests {
         assert!(state.set_theme_path("   "));
         assert_eq!(
             state.profile.ui_theme,
-            UiTheme::Custom { palette_toml_path: "palette.toml".to_owned() }
+            UiTheme::Custom {
+                palette_toml_path: "palette.toml".to_owned()
+            }
         );
 
         // Language: only the supported tags are accepted.
@@ -5239,7 +5472,14 @@ mod tests {
         assert_eq!(state.profile.ui_language, "es");
         state.publish_settings(&ui);
         assert_eq!(ui.get_settings_labels().title.as_str(), "Ajustes");
-        assert_eq!(ui.get_settings_hotkeys().row_data(0).expect("row").label.as_str(), "Silenciar monitor");
+        assert_eq!(
+            ui.get_settings_hotkeys()
+                .row_data(0)
+                .expect("row")
+                .label
+                .as_str(),
+            "Silenciar monitor"
+        );
 
         // View mode: choice name round-trip, unknown rejected.
         assert!(state.set_view_mode_choice("Compact"));
@@ -5254,7 +5494,9 @@ mod tests {
     #[test]
     fn settings_backup_thresholds_and_diagnostic_toggle_are_bounded() {
         use super::{AppState, DEFAULT_PROFILE_NAME};
-        use crate::settings::{BACKUP_DAYS_MAX, BACKUP_DAYS_MIN, BACKUP_FILES_MAX, BACKUP_FILES_MIN};
+        use crate::settings::{
+            BACKUP_DAYS_MAX, BACKUP_DAYS_MIN, BACKUP_FILES_MAX, BACKUP_FILES_MIN,
+        };
         use rm_config::types::RustMixerPaths;
 
         let root = temp_root("settings-backup");
@@ -5315,7 +5557,10 @@ mod tests {
         // Hotkey edit marks the map dirty for the hotkey timer.
         assert!(!state.take_hotkeys_dirty());
         assert!(state.set_hotkey("mute_monitor", " Ctrl+Shift+M "));
-        assert_eq!(state.profile.hotkeys.mute_monitor.as_deref(), Some("Ctrl+Shift+M"));
+        assert_eq!(
+            state.profile.hotkeys.mute_monitor.as_deref(),
+            Some("Ctrl+Shift+M")
+        );
         assert!(state.take_hotkeys_dirty());
         assert!(!state.take_hotkeys_dirty());
         assert!(!state.set_hotkey("unknown", "Ctrl+A"));
@@ -5348,8 +5593,12 @@ mod tests {
         assert!(fresh.settings_status.contains("profile saved"));
         fresh.publish_settings(&ui);
         let profiles = ui.get_settings_profiles();
-        assert!(profiles.iter().any(|entry| entry.name.as_str() == "Gaming" && entry.active));
-        assert!(profiles.iter().any(|entry| entry.name.as_str() == DEFAULT_PROFILE_NAME && !entry.active));
+        assert!(profiles
+            .iter()
+            .any(|entry| entry.name.as_str() == "Gaming" && entry.active));
+        assert!(profiles
+            .iter()
+            .any(|entry| entry.name.as_str() == DEFAULT_PROFILE_NAME && !entry.active));
 
         // An invalid name is rejected and reported on the panel status.
         fresh.set_settings_profile_name("bad/name");
@@ -5386,7 +5635,9 @@ mod tests {
         ui.invoke_settings_theme_path_changed("ocean.toml".into());
         assert_eq!(
             state.lock().profile.ui_theme,
-            UiTheme::Custom { palette_toml_path: "ocean.toml".to_owned() }
+            UiTheme::Custom {
+                palette_toml_path: "ocean.toml".to_owned()
+            }
         );
         // The theme callback republishes the palette: the missing custom file
         // falls back to the dark background (Light was published above).
@@ -5406,7 +5657,10 @@ mod tests {
         ui.invoke_settings_diagnostic_wav_toggled();
         assert!(state.lock().diagnostic_wav);
         ui.invoke_settings_hotkey_changed("mute_stream".into(), "Ctrl+Shift+S".into());
-        assert_eq!(state.lock().profile.hotkeys.mute_stream.as_deref(), Some("Ctrl+Shift+S"));
+        assert_eq!(
+            state.lock().profile.hotkeys.mute_stream.as_deref(),
+            Some("Ctrl+Shift+S")
+        );
         ui.invoke_settings_profile_name_edited("Studio".into());
         assert_eq!(state.lock().settings_profile_name, "Studio");
         ui.invoke_settings_profile_save_requested();
@@ -5418,7 +5672,6 @@ mod tests {
         assert!(!state.lock().settings_open);
         let _ = std::fs::remove_dir_all(&root);
     }
-
 
     // ======================================================================
     // §0.6 new-app notice, §3.3 visibility / devices / profiles, §0.9 recovery
@@ -5518,9 +5771,8 @@ mod tests {
 
         // Persisted and reloaded: the channel stays hidden (§3.3).
         state.save_on_close().expect("save");
-        let reloaded =
-            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true)
-                .expect("reload");
+        let reloaded = AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true)
+            .expect("reload");
         let channel = reloaded.profile.channels.get("g-0").expect("channel");
         assert!(!channel.visible);
         let _ = std::fs::remove_dir_all(&root);
@@ -5573,13 +5825,11 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let restarts_for_sink = Arc::clone(&restarts);
         let seen_for_sink = Arc::clone(&seen);
-        state.attach_device_restart_sink(
-            DeviceRestartSink::new(move |device_id| {
-                restarts_for_sink.fetch_add(1, Ordering::AcqRel);
-                seen_for_sink.lock().push(device_id.to_owned());
-                true
-            }),
-        );
+        state.attach_device_restart_sink(DeviceRestartSink::new(move |device_id| {
+            restarts_for_sink.fetch_add(1, Ordering::AcqRel);
+            seen_for_sink.lock().push(device_id.to_owned());
+            true
+        }));
 
         let event = SessionEvent::DefaultDeviceChanged {
             new_device_id: "speakers-2".to_owned(),
@@ -5599,11 +5849,17 @@ mod tests {
         use rm_audio::types::SessionEvent;
 
         let (mut state, root) = state_with_channels("device-change-off", 0);
-        assert!(!state.apply_session_event(&SessionEvent::DefaultDeviceChanged {
-            new_device_id: "hdmi".to_owned(),
-        }));
+        assert!(
+            !state.apply_session_event(&SessionEvent::DefaultDeviceChanged {
+                new_device_id: "hdmi".to_owned(),
+            })
+        );
         assert!(state.status_text.contains("hdmi"), "{}", state.status_text);
-        assert!(!state.status_text.contains("restarted"), "{}", state.status_text);
+        assert!(
+            !state.status_text.contains("restarted"),
+            "{}",
+            state.status_text
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5634,7 +5890,11 @@ mod tests {
         assert_eq!(monitor.lock().as_slice(), ["headset".to_owned()]);
         assert_eq!(state.profile.monitor_device_id.as_deref(), Some("headset"));
         assert_eq!(state.monitor_device_label(), "headset");
-        assert!(state.status_text.contains("headset"), "{}", state.status_text);
+        assert!(
+            state.status_text.contains("headset"),
+            "{}",
+            state.status_text
+        );
 
         state.set_stream_device("usb-dac");
         assert_eq!(stream.lock().as_slice(), [Some("usb-dac".to_owned())]);
@@ -5642,22 +5902,27 @@ mod tests {
         assert_eq!(state.stream_device_label(), "usb-dac");
 
         // Both choices were written to the profile file right away (§3.3).
-        let reloaded =
-            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true)
-                .expect("reload");
-        assert_eq!(reloaded.profile.monitor_device_id.as_deref(), Some("headset"));
-        assert_eq!(reloaded.profile.stream_device_id.as_deref(), Some("usb-dac"));
+        let reloaded = AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true)
+            .expect("reload");
+        assert_eq!(
+            reloaded.profile.monitor_device_id.as_deref(),
+            Some("headset")
+        );
+        assert_eq!(
+            reloaded.profile.stream_device_id.as_deref(),
+            Some("usb-dac")
+        );
 
         // An empty id returns to the default device / the virtual device.
         state.set_monitor_device("   ");
         state.set_stream_device("");
         assert_eq!(state.profile.monitor_device_id, None);
         assert_eq!(state.profile.stream_device_id, None);
-        assert_eq!(monitor.lock().as_slice(), ["headset".to_owned(), String::new()]);
         assert_eq!(
-            stream.lock().as_slice(),
-            [Some("usb-dac".to_owned()), None]
+            monitor.lock().as_slice(),
+            ["headset".to_owned(), String::new()]
         );
+        assert_eq!(stream.lock().as_slice(), [Some("usb-dac".to_owned()), None]);
         assert_eq!(state.monitor_device_label(), "(system default)");
         assert_eq!(state.stream_device_label(), "(not configured)");
         // The explicit choices never went through the default-device handler.
@@ -5682,7 +5947,10 @@ mod tests {
         assert_eq!(ui.get_settings_export_path().as_str(), proposed);
         // `Path::ends_with` compares components, not characters, so the same
         // expectation holds with the Windows separator (`exports\Default.toml`).
-        assert!(proposed_path.ends_with("exports/Default.toml"), "{proposed}");
+        assert!(
+            proposed_path.ends_with("exports/Default.toml"),
+            "{proposed}"
+        );
 
         state.set_settings_monitor_device("headset");
         state.set_settings_stream_device("capture-card");
@@ -5715,7 +5983,11 @@ mod tests {
         assert!(state.export_settings_profile());
         let text = std::fs::read_to_string(&toml_target).expect("exported toml");
         assert!(text.contains("monitor_device_id = \"headset\""), "{text}");
-        assert!(state.settings_status.contains("Copy.toml"), "{}", state.settings_status);
+        assert!(
+            state.settings_status.contains("Copy.toml"),
+            "{}",
+            state.settings_status
+        );
 
         let json_target = root.join("out").join("Copy.json");
         state.set_settings_export_path(&format!("  {}  ", json_target.display()));
@@ -5731,7 +6003,10 @@ mod tests {
         state.set_settings_export_path("   ");
         assert!(state.export_settings_profile());
         assert!(default_target.exists());
-        assert_eq!(state.settings_export_path, default_target.display().to_string());
+        assert_eq!(
+            state.settings_export_path,
+            default_target.display().to_string()
+        );
 
         // A target that cannot be written is reported, never panics (§4.5).
         let blocker = root.join("blocker");
@@ -5749,7 +6024,9 @@ mod tests {
         // a second one.
         state.save_on_close().expect("save active");
         state.save_profile_as("Streaming").expect("save as");
-        state.switch_profile(DEFAULT_PROFILE_NAME).expect("switch back");
+        state
+            .switch_profile(DEFAULT_PROFILE_NAME)
+            .expect("switch back");
         assert!(root.join("profiles").join("Streaming.toml").exists());
 
         let remaining = state.delete_profile_named("Streaming").expect("delete");
@@ -5774,10 +6051,15 @@ mod tests {
         let (mut state, root) = state_with_channels("settings-delete", 0);
         state.save_on_close().expect("save active");
         state.save_profile_as("Gaming").expect("save as");
-        state.switch_profile(DEFAULT_PROFILE_NAME).expect("switch back");
+        state
+            .switch_profile(DEFAULT_PROFILE_NAME)
+            .expect("switch back");
 
         let names = state.available_profiles();
-        let active_index = names.iter().position(|n| n == DEFAULT_PROFILE_NAME).expect("active");
+        let active_index = names
+            .iter()
+            .position(|n| n == DEFAULT_PROFILE_NAME)
+            .expect("active");
         let other_index = names.iter().position(|n| n == "Gaming").expect("other");
 
         // Deleting the active profile is refused with a translated reason.
@@ -5788,7 +6070,11 @@ mod tests {
         // Deleting the other one removes the file and says so.
         assert!(state.delete_settings_profile(other_index));
         assert!(!root.join("profiles").join("Gaming.toml").exists());
-        assert!(state.settings_status.contains("Gaming"), "{}", state.settings_status);
+        assert!(
+            state.settings_status.contains("Gaming"),
+            "{}",
+            state.settings_status
+        );
 
         // An index past the end changes nothing.
         assert!(!state.delete_settings_profile(99));
@@ -5806,14 +6092,25 @@ mod tests {
         let path = state.record_crash_recovery(now).expect("crash log entry");
         assert_eq!(path, root.join("logs").join("crash.log"));
         let contents = std::fs::read_to_string(&path).expect("read crash.log");
-        assert!(contents.contains("\"event\":\"crash_recovery\""), "{contents}");
+        assert!(
+            contents.contains("\"event\":\"crash_recovery\""),
+            "{contents}"
+        );
         assert!(contents.contains("\"channels\":2"), "{contents}");
         assert_eq!(state.crash_recovery_log(), Some(path.as_path()));
 
         // §0.9: the event is shown in the UI and names the log file.
         let _ = state.apply_session_event(&SessionEvent::CrashRecovered);
-        assert!(state.status_text.starts_with("recovered from crash"), "{}", state.status_text);
-        assert!(state.status_text.contains("crash.log"), "{}", state.status_text);
+        assert!(
+            state.status_text.starts_with("recovered from crash"),
+            "{}",
+            state.status_text
+        );
+        assert!(
+            state.status_text.contains("crash.log"),
+            "{}",
+            state.status_text
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5837,25 +6134,41 @@ mod tests {
 
         let mut state = AppState::new(paths, DEFAULT_PROFILE_NAME, true).expect("state");
         let recovery = state.profile_recovery().expect("recovery").clone();
-        assert!(recovery.reason.contains("parse error"), "{}", recovery.reason);
+        assert!(
+            recovery.reason.contains("parse error"),
+            "{}",
+            recovery.reason
+        );
         let preserved = recovery.preserved_at.clone().expect("preserved file");
         assert!(preserved.exists());
         // §0.9: a crash dump keeps the reason next to the broken file.
         let dump = recovery.crash_dump.clone().expect("crash dump");
-        assert!(dump.starts_with(&root.join("backups").join("crash")), "{dump:?}");
+        assert!(
+            dump.starts_with(&root.join("backups").join("crash")),
+            "{dump:?}"
+        );
         let body = std::fs::read_to_string(&dump).expect("read dump");
         assert!(body.contains("\"event\":\"crash_recovery\""), "{body}");
         assert!(body.contains("parse error"), "{body}");
         // The notice and the status line both explain what happened.
-        assert!(state.notice_text().is_some_and(|text| text.contains("Default.toml.corrupt")));
-        assert!(state.status_text.contains("defaults restored"), "{}", state.status_text);
+        assert!(state
+            .notice_text()
+            .is_some_and(|text| text.contains("Default.toml.corrupt")));
+        assert!(
+            state.status_text.contains("defaults restored"),
+            "{}",
+            state.status_text
+        );
 
         // The recovery entry mentions the broken profile too.
         state
             .record_crash_recovery(std::time::SystemTime::now())
             .expect("crash log");
         let log = std::fs::read_to_string(root.join("logs").join("crash.log")).expect("log");
-        assert!(log.contains("previous run did not close cleanly; Profile parse error"), "{log}");
+        assert!(
+            log.contains("previous run did not close cleanly; Profile parse error"),
+            "{log}"
+        );
         assert!(log.contains("Default.toml.corrupt-"), "{log}");
         assert!(log.contains("\"channels\":0"), "{log}");
         let _ = std::fs::remove_dir_all(&root);
@@ -5874,17 +6187,27 @@ mod tests {
         assert!(ui.get_settings_open());
 
         ui.invoke_settings_monitor_device_changed("headset".into());
-        assert_eq!(state.lock().profile.monitor_device_id.as_deref(), Some("headset"));
+        assert_eq!(
+            state.lock().profile.monitor_device_id.as_deref(),
+            Some("headset")
+        );
         assert_eq!(ui.get_settings_monitor_device().as_str(), "headset");
         assert_eq!(ui.get_monitor_device().as_str(), "headset");
         assert!(ui.get_status_text().as_str().contains("headset"));
 
         ui.invoke_settings_stream_device_changed("usb-dac".into());
-        assert_eq!(state.lock().profile.stream_device_id.as_deref(), Some("usb-dac"));
+        assert_eq!(
+            state.lock().profile.stream_device_id.as_deref(),
+            Some("usb-dac")
+        );
         assert_eq!(ui.get_stream_device().as_str(), "usb-dac");
 
         ui.invoke_settings_export_path_changed(
-            root.join("export.toml").display().to_string().as_str().into(),
+            root.join("export.toml")
+                .display()
+                .to_string()
+                .as_str()
+                .into(),
         );
         ui.invoke_settings_profile_export_requested();
         assert!(root.join("export.toml").exists());
@@ -5893,15 +6216,26 @@ mod tests {
         {
             let mut guard = state.lock();
             guard.save_profile_as("Gaming").expect("save as");
-            guard.switch_profile(DEFAULT_PROFILE_NAME).expect("switch back");
+            guard
+                .switch_profile(DEFAULT_PROFILE_NAME)
+                .expect("switch back");
         }
         ui.invoke_settings_open_requested();
-        assert!(ui.get_settings_profiles().iter().any(|entry| entry.name.as_str() == "Gaming"));
+        assert!(ui
+            .get_settings_profiles()
+            .iter()
+            .any(|entry| entry.name.as_str() == "Gaming"));
         let names = state.lock().available_profiles();
-        let index = names.iter().position(|name| name == "Gaming").expect("index");
+        let index = names
+            .iter()
+            .position(|name| name == "Gaming")
+            .expect("index");
         ui.invoke_settings_profile_delete_requested(i32::try_from(index).expect("index"));
         assert!(!root.join("profiles").join("Gaming.toml").exists());
-        assert!(!ui.get_settings_profiles().iter().any(|entry| entry.name.as_str() == "Gaming"));
+        assert!(!ui
+            .get_settings_profiles()
+            .iter()
+            .any(|entry| entry.name.as_str() == "Gaming"));
 
         // Deleting the active profile through the UI is refused.
         let names = state.lock().available_profiles();
@@ -5959,7 +6293,13 @@ mod tests {
         state.lock().publish_settings(&ui);
 
         assert_eq!(ui.get_settings_hidden_channels().row_count(), 1);
-        assert_eq!(ui.get_settings_hidden_channels().row_data(0).expect("row").index, 0);
+        assert_eq!(
+            ui.get_settings_hidden_channels()
+                .row_data(0)
+                .expect("row")
+                .index,
+            0
+        );
 
         ui.invoke_settings_channel_shown(0);
         assert!(state.lock().channels[0].visible);

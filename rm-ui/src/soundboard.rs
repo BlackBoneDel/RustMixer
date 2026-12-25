@@ -27,9 +27,9 @@ pub struct ClipFile {
     pub clip: SoundboardClip,
     /// Full path the clip was read from.
     // §6.2 exception: read by the unit tests and by the Slint handlers,
-// which `cargo clippy` does not analyse.
-#[allow(dead_code)]
-pub path: PathBuf,
+    // which `cargo clippy` does not analyse.
+    #[allow(dead_code)]
+    pub path: PathBuf,
 }
 
 /// One clip known to the soundboard.
@@ -213,7 +213,12 @@ impl SoundboardBridge {
     /// Returns `false` when the clip is unknown, the engine is not attached or
     /// the engine queue is full.
     pub fn trigger(&mut self, clip_id: &str) -> bool {
-        let Some(entry) = self.entries.iter().find(|entry| entry.id == clip_id).cloned() else {
+        let Some(entry) = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == clip_id)
+            .cloned()
+        else {
             self.status = format!("unknown clip '{clip_id}'");
             return false;
         };
@@ -225,12 +230,12 @@ impl SoundboardBridge {
     pub fn ui_model(&self) -> Vec<crate::ui::ClipModel> {
         self.entries
             .iter()
-            .map(|entry| {
-                crate::ui::ClipModel {
-                    id: entry.id.as_str().into(),
-                    label: clip_label(&entry.id, entry.bus, entry.volume).as_str().into(),
-                    bus: crate::app::bus_label(entry.bus).into(),
-                }
+            .map(|entry| crate::ui::ClipModel {
+                id: entry.id.as_str().into(),
+                label: clip_label(&entry.id, entry.bus, entry.volume)
+                    .as_str()
+                    .into(),
+                bus: crate::app::bus_label(entry.bus).into(),
             })
             .collect()
     }
@@ -289,7 +294,7 @@ pub fn read_clip_file(path: &Path) -> Option<ClipFile> {
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "cannot read soundboard clip");
             return None;
-        }
+        },
     };
     let id = path
         .file_stem()
@@ -307,7 +312,7 @@ pub fn read_clip_file(path: &Path) -> Option<ClipFile> {
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "soundboard clip rejected");
             None
-        }
+        },
     }
 }
 
@@ -421,8 +426,14 @@ mod tests {
         assert!(handle.contains("airhorn"));
         assert!(handle.contains("applause"));
 
-        assert_eq!(clip_label("airhorn", BusKind::Stream, 0.4), "airhorn [Stream 40%]");
-        assert_eq!(clip_label("beep", BusKind::Monitor, 1.0), "beep [Monitor 100%]");
+        assert_eq!(
+            clip_label("airhorn", BusKind::Stream, 0.4),
+            "airhorn [Stream 40%]"
+        );
+        assert_eq!(
+            clip_label("beep", BusKind::Monitor, 1.0),
+            "beep [Monitor 100%]"
+        );
 
         // Retarget and trigger with the stored settings.
         assert!(bridge.set_clip_bus("airhorn", BusKind::Stream));

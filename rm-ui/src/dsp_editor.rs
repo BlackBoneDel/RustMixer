@@ -221,40 +221,38 @@ impl DspEditor {
             "gate_threshold_db" => value.clamp(gate::MIN_THRESHOLD_DB, gate::MAX_THRESHOLD_DB),
             "gate_attack_ms" | "gate_hold_ms" | "gate_release_ms" => {
                 value.clamp(gate::MIN_TIME_MS, gate::MAX_TIME_MS)
-            }
+            },
             "comp_threshold_db" => {
                 value.clamp(compressor::MIN_THRESHOLD_DB, compressor::MAX_THRESHOLD_DB)
-            }
+            },
             "comp_ratio" => value.clamp(compressor::MIN_RATIO, compressor::MAX_RATIO),
             "comp_attack_ms" | "comp_hold_ms" | "comp_release_ms" => {
                 value.clamp(compressor::MIN_TIME_MS, compressor::MAX_TIME_MS)
-            }
+            },
             "comp_knee_db" => value.clamp(compressor::MIN_KNEE_DB, compressor::MAX_KNEE_DB),
             "deesser_freq_hz" => value.clamp(deesser::MIN_FREQ_HZ, deesser::MAX_FREQ_HZ),
             "deesser_threshold_db" => {
                 value.clamp(deesser::MIN_THRESHOLD_DB, deesser::MAX_THRESHOLD_DB)
-            }
+            },
             "ducking_threshold_db" => {
                 value.clamp(ducking::MIN_THRESHOLD_DB, ducking::MAX_THRESHOLD_DB)
-            }
-            "ducking_attack_ms" | "ducking_release_ms" => {
-                value.clamp(0.0, ducking::MAX_TIME_MS)
-            }
+            },
+            "ducking_attack_ms" | "ducking_release_ms" => value.clamp(0.0, ducking::MAX_TIME_MS),
             "ducking_hold_ms" => value.clamp(ducking::MIN_HOLD_MS, ducking::MAX_TIME_MS),
             "ducking_reduction_db" => {
                 value.clamp(ducking::MIN_REDUCTION_DB, ducking::MAX_REDUCTION_DB)
-            }
+            },
             "ducking_hysteresis_db" => {
                 value.clamp(ducking::MIN_HYSTERESIS_DB, ducking::MAX_HYSTERESIS_DB)
-            }
+            },
             "ducking_trigger" => {
                 self.draft.ducking_trigger = value >= 0.5;
                 return Ok(());
-            }
+            },
             "ducking_target" => {
                 self.draft.ducking_target = value >= 0.5;
                 return Ok(());
-            }
+            },
             other => return Err(EditError::UnknownField(other.to_owned())),
         };
         if param == "gain_db" && clamped.abs() > f32::EPSILON {
@@ -287,7 +285,7 @@ impl DspEditor {
             "ducking_release_ms" => self.draft.ducking_release_ms = value,
             "ducking_reduction_db" => self.draft.ducking_reduction_db = value,
             "ducking_hysteresis_db" => self.draft.ducking_hysteresis_db = value,
-            _ => {}
+            _ => {},
         }
     }
 
@@ -390,7 +388,7 @@ impl DspEditor {
 )]
 mod tests {
     use super::{
-        EditError, DspEditor, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB, EQ_FIELD_NAMES, PARAM_NAMES,
+        DspEditor, EditError, EDITOR_MAX_GAIN_DB, EDITOR_MIN_GAIN_DB, EQ_FIELD_NAMES, PARAM_NAMES,
         STAGE_NAMES,
     };
     use rm_dsp::types::DspConfig;
@@ -566,7 +564,10 @@ mod tests {
         let committed = editor.draft().to_owned();
         editor.mark_committed();
         assert!(!editor.is_dirty());
-        assert_eq!(editor.baseline().comp_threshold_db, committed.comp_threshold_db);
+        assert_eq!(
+            editor.baseline().comp_threshold_db,
+            committed.comp_threshold_db
+        );
         assert_eq!(editor.baseline().comp_threshold_db, -24.0);
     }
 

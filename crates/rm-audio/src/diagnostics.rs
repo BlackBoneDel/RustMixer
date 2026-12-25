@@ -310,9 +310,13 @@ mod tests {
         assert!(dir.join("monitor-000001.wav").exists());
         assert!(dir.join("monitor-000002.wav").exists());
         assert!(!dir.join("monitor-000003.wav").exists());
-        let first = std::fs::metadata(dir.join("monitor-000001.wav")).expect("meta").len();
+        let first = std::fs::metadata(dir.join("monitor-000001.wav"))
+            .expect("meta")
+            .len();
         assert_eq!(first as usize, 44 + CHUNK_SAMPLES * 2);
-        let second = std::fs::metadata(dir.join("monitor-000002.wav")).expect("meta").len();
+        let second = std::fs::metadata(dir.join("monitor-000002.wav"))
+            .expect("meta")
+            .len();
         assert_eq!(second as usize, 44 + (CHUNK_SAMPLES / 2) * 2);
         let _ = std::fs::remove_dir_all(&dir);
     }

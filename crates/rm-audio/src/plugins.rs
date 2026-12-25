@@ -401,7 +401,10 @@ pub enum PluginCommand {
 impl fmt::Debug for PluginCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Load(instance) => f.debug_tuple("Load").field(&instance.descriptor().id).finish(),
+            Self::Load(instance) => f
+                .debug_tuple("Load")
+                .field(&instance.descriptor().id)
+                .finish(),
             Self::SetBypassed(bypassed) => f.debug_tuple("SetBypassed").field(bypassed).finish(),
             Self::Clear => f.write_str("Clear"),
         }
@@ -519,7 +522,14 @@ pub struct PluginSlot {
 impl fmt::Debug for PluginSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PluginSlot")
-            .field("loaded", &self.instance.lock().as_ref().map(|i| i.descriptor().id.clone()))
+            .field(
+                "loaded",
+                &self
+                    .instance
+                    .lock()
+                    .as_ref()
+                    .map(|i| i.descriptor().id.clone()),
+            )
             .finish()
     }
 }
@@ -542,15 +552,15 @@ impl PluginSlot {
             match command {
                 PluginCommand::Load(instance) => {
                     *slot = Some(instance);
-                }
+                },
                 PluginCommand::SetBypassed(bypassed) => {
                     if let Some(instance) = slot.as_mut() {
                         instance.set_bypassed(bypassed);
                     }
-                }
+                },
                 PluginCommand::Clear => {
                     *slot = None;
-                }
+                },
             }
         }
     }
@@ -563,7 +573,7 @@ impl PluginSlot {
             Some(instance) if !instance.is_bypassed() => {
                 instance.process(buffer, frames);
                 true
-            }
+            },
             _ => false,
         };
         self.active.store(u32::from(active), Ordering::Release);
@@ -579,7 +589,10 @@ impl PluginSlot {
     /// Returns the id of the loaded plugin, if any.
     #[must_use]
     pub fn loaded_id(&self) -> Option<String> {
-        self.instance.lock().as_ref().map(|i| i.descriptor().id.clone())
+        self.instance
+            .lock()
+            .as_ref()
+            .map(|i| i.descriptor().id.clone())
     }
 
     /// Returns `true` when a plugin is loaded and not bypassed.
@@ -603,8 +616,6 @@ pub struct PluginSelection {
     /// Whether the plugin is bypassed (`false` = active).
     pub bypassed: bool,
 }
-
-
 
 /// Per-session slot record kept by the manager.
 #[derive(Debug, Default)]
@@ -787,11 +798,7 @@ impl PluginManager {
     /// Ensures a slot record exists and returns a clone of its handle.
     fn ensure_slot(&self, session_id: crate::types::SessionId) -> PluginSlotHandle {
         let mut sessions = self.sessions.lock();
-        sessions
-            .entry(session_id)
-            .or_default()
-            .handle
-            .clone()
+        sessions.entry(session_id).or_default().handle.clone()
     }
 }
 
@@ -887,22 +894,42 @@ mod tests {
 
         let mut empty_id = good.clone();
         empty_id.id = "  ".to_owned();
-        assert!(matches!(empty_id.validate(), Err(PluginError::InvalidDescriptor(_))));
+        assert!(matches!(
+            empty_id.validate(),
+            Err(PluginError::InvalidDescriptor(_))
+        ));
 
         let mut spaced_id = good.clone();
         spaced_id.id = "bad id".to_owned();
-        assert!(matches!(spaced_id.validate(), Err(PluginError::InvalidDescriptor(_))));
+        assert!(matches!(
+            spaced_id.validate(),
+            Err(PluginError::InvalidDescriptor(_))
+        ));
 
         let mut long_id = good.clone();
         long_id.id = "x".repeat(super::MAX_PLUGIN_ID_LEN + 1);
-        assert!(matches!(long_id.validate(), Err(PluginError::InvalidDescriptor(_))));
+        assert!(matches!(
+            long_id.validate(),
+            Err(PluginError::InvalidDescriptor(_))
+        ));
 
         let mut empty_name = good.clone();
         empty_name.name = " ".to_owned();
-        assert!(matches!(empty_name.validate(), Err(PluginError::InvalidDescriptor(_))));
+        assert!(matches!(
+            empty_name.validate(),
+            Err(PluginError::InvalidDescriptor(_))
+        ));
         // Error text carries the offending field.
-        assert!(empty_id.validate().unwrap_err().to_string().contains("plugin id"));
-        assert!(empty_name.validate().unwrap_err().to_string().contains("plugin name"));
+        assert!(empty_id
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("plugin id"));
+        assert!(empty_name
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("plugin name"));
     }
 
     #[test]
@@ -918,7 +945,9 @@ mod tests {
         let gain = host.instantiate(NATIVE_GAIN_ID).expect("gain");
         assert_eq!(gain.descriptor().id, NATIVE_GAIN_ID);
         assert!(!gain.is_bypassed());
-        let pass = host.instantiate(NATIVE_PASSTHROUGH_ID).expect("passthrough");
+        let pass = host
+            .instantiate(NATIVE_PASSTHROUGH_ID)
+            .expect("passthrough");
         assert_eq!(pass.descriptor().id, NATIVE_PASSTHROUGH_ID);
         assert!(!pass.is_bypassed());
 
@@ -955,7 +984,11 @@ mod tests {
         // After enough samples the ramp settles exactly on the target.
         let mut settling = vec![1.0_f32; 2 * 1_500];
         gain.process(&mut settling, 1_500);
-        assert!(gain.current_gain().abs() < f32::EPSILON, "{}", gain.current_gain());
+        assert!(
+            gain.current_gain().abs() < f32::EPSILON,
+            "{}",
+            gain.current_gain()
+        );
 
         // bypass leaves the block untouched; re-enabling processes it again.
         gain.set_bypassed(true);
@@ -1059,8 +1092,10 @@ mod tests {
 
     impl PluginInstance for FrameSpy {
         fn process(&mut self, _buffer: &mut [f32], frames: usize) {
-            self.seen
-                .store(u32::try_from(frames).unwrap_or(u32::MAX), std::sync::atomic::Ordering::Release);
+            self.seen.store(
+                u32::try_from(frames).unwrap_or(u32::MAX),
+                std::sync::atomic::Ordering::Release,
+            );
         }
         fn reset(&mut self) {}
         fn descriptor(&self) -> &PluginDescriptor {
@@ -1190,11 +1225,19 @@ mod tests {
         let mut block = vec![0.5_f32; 4];
         slot.process(&mut block, 2);
         assert_eq!(slot.loaded_id(), None);
-        assert!(!manager.set_bypassed(session, true), "nothing loaded to bypass");
-        assert!(!manager.set_bypassed(SessionId(999), true), "unknown session");
+        assert!(
+            !manager.set_bypassed(session, true),
+            "nothing loaded to bypass"
+        );
+        assert!(
+            !manager.set_bypassed(SessionId(999), true),
+            "unknown session"
+        );
 
         // Selecting an empty id clears the slot and returns None.
-        manager.select(session, "test:effect").expect("select again");
+        manager
+            .select(session, "test:effect")
+            .expect("select again");
         assert_eq!(manager.select(session, "   ").expect("clear"), None);
         assert!(!manager.has_plugin(session));
         let mut block = vec![0.5_f32; 4];
@@ -1241,12 +1284,14 @@ mod tests {
         for _ in 0..PLUGIN_MAILBOX_CAPACITY {
             assert!(handle.send(PluginCommand::Clear));
         }
-        let error = manager.select(session, "test:effect").expect_err("mailbox full");
+        let error = manager
+            .select(session, "test:effect")
+            .expect_err("mailbox full");
         match error {
             PluginError::LoadFailed { id, reason } => {
                 assert_eq!(id, "test:effect");
                 assert!(reason.contains("mailbox"), "{reason}");
-            }
+            },
             other => panic!("unexpected error {other:?}"),
         }
         assert!(!manager.has_plugin(session));
@@ -1271,7 +1316,10 @@ mod tests {
         let registry = SessionRegistry::new();
         let desc = SessionDescriptor::from_com("guid-plug", 55, "Player", "");
         let state = registry.insert(&desc, BusKind::Monitor);
-        assert!(manager.select(state.session_id, NATIVE_GAIN_ID).expect("select").is_some());
+        assert!(manager
+            .select(state.session_id, NATIVE_GAIN_ID)
+            .expect("select")
+            .is_some());
         let handle = manager.slot_handle(state.session_id);
         let mut slot = PluginSlot::new(handle.mailbox());
         let mut buffer = vec![0.5_f32; 4];

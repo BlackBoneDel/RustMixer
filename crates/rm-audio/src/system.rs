@@ -33,8 +33,8 @@ mod windows_impl {
     //! number, which `GetVersionEx` lies about for unmanifested processes.
 
     use crate::types::WindowsCapabilities;
-    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
     use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 
     /// Queries `RtlGetVersion` and converts the result into
     /// [`WindowsCapabilities`].
@@ -91,7 +91,10 @@ mod tests {
             caps.process_loopback_available,
             caps.build_number >= WindowsCapabilities::MIN_BUILD_PROCESS_LOOPBACK
         );
-        assert_eq!(caps.supports_process_loopback(), caps.process_loopback_available);
+        assert_eq!(
+            caps.supports_process_loopback(),
+            caps.process_loopback_available
+        );
     }
 
     #[test]

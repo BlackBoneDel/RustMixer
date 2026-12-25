@@ -129,7 +129,9 @@ impl Soundboard {
     /// data is malformed, not 48 kHz, or longer than [`MAX_CLIP_FRAMES`].
     pub fn register(&self, clip_id: &str, bytes: &[u8]) -> Result<usize, AudioError> {
         if clip_id.is_empty() {
-            return Err(AudioError::Soundboard("clip id must not be empty".to_owned()));
+            return Err(AudioError::Soundboard(
+                "clip id must not be empty".to_owned(),
+            ));
         }
         let mut clip = decode_wav(bytes)?;
         clip.name = clip_id.to_owned();
@@ -311,7 +313,7 @@ impl SoundboardPlayer {
                 Command::StopAll => self.voices.clear(),
                 Command::Trigger { clip, bus, volume } => {
                     self.start_voice(&clip, bus, volume);
-                }
+                },
             }
         }
         self.voices.retain(|voice| !voice.finished());
@@ -357,9 +359,7 @@ impl SoundboardPlayer {
 /// count or sample rate, or exceeds [`MAX_CLIP_FRAMES`].
 pub fn decode_wav(bytes: &[u8]) -> Result<SoundboardClip, AudioError> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(AudioError::Soundboard(
-            "not a RIFF/WAVE file".to_owned(),
-        ));
+        return Err(AudioError::Soundboard("not a RIFF/WAVE file".to_owned()));
     }
 
     let mut format: Option<WavFormat> = None;
@@ -385,7 +385,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<SoundboardClip, AudioError> {
         match id {
             b"fmt " => format = Some(parse_fmt(body)?),
             b"data" => data = Some(body),
-            _ => {}
+            _ => {},
         }
         // Chunks are word-aligned: an odd size is followed by one pad byte.
         offset = body_start.saturating_add(size).saturating_add(size % 2);
@@ -516,10 +516,16 @@ impl WavFormat {
 pub fn encode_wav_pcm16(samples: &[f32], channels: u16) -> Vec<u8> {
     let channels = channels.clamp(1, 2);
     let frames = samples.len() / usize::from(channels);
-    let data_len = frames.saturating_mul(usize::from(channels)).saturating_mul(2);
+    let data_len = frames
+        .saturating_mul(usize::from(channels))
+        .saturating_mul(2);
     let mut out = Vec::with_capacity(44_usize.saturating_add(data_len));
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&u32::try_from(36_usize.saturating_add(data_len)).unwrap_or(u32::MAX).to_le_bytes());
+    out.extend_from_slice(
+        &u32::try_from(36_usize.saturating_add(data_len))
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16_u32.to_le_bytes());
@@ -637,7 +643,10 @@ mod tests {
             Err(crate::AudioError::Soundboard(_))
         ));
         let mut wrong_rate = wav_bytes(1, 2, 44_100, 16, &[0_u8; 8]);
-        assert!(decode_wav(&wrong_rate).unwrap_err().to_string().contains("44100"));
+        assert!(decode_wav(&wrong_rate)
+            .unwrap_err()
+            .to_string()
+            .contains("44100"));
         wrong_rate = wav_bytes(1, 2, 48_000, 16, &[0_u8; 8]);
         let mut bad_tag = wrong_rate.clone();
         bad_tag[20] = 2;
@@ -687,7 +696,10 @@ mod tests {
         let bytes = encode_wav_pcm16(&[0.5, 0.5, 0.5, 0.5], 2);
         assert_eq!(sb.register("airhorn", &bytes).expect("register"), 2);
         assert_eq!(sb.register("applause", &bytes).expect("register"), 2);
-        assert_eq!(sb.clips(), vec!["airhorn".to_owned(), "applause".to_owned()]);
+        assert_eq!(
+            sb.clips(),
+            vec!["airhorn".to_owned(), "applause".to_owned()]
+        );
         assert!(sb.contains("airhorn"));
         assert!(!sb.contains("nope"));
         assert!(sb.remove("airhorn"));

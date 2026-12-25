@@ -142,9 +142,7 @@ impl Catalog {
     clippy::unwrap_used
 )]
 mod tests {
-    use super::{
-        catalog_for, parse_catalog, translate, translate_or, Catalog, EN_TOML, ES_TOML,
-    };
+    use super::{catalog_for, parse_catalog, translate, translate_or, Catalog, EN_TOML, ES_TOML};
 
     #[test]
     fn both_catalogs_define_the_same_keys() {
@@ -173,11 +171,26 @@ mod tests {
 
     #[test]
     fn english_and_spanish_values_differ_where_translated() {
-        assert_eq!(translate("en", "bus.monitor").as_deref(), Some("Monitor Bus"));
-        assert_eq!(translate("es", "bus.monitor").as_deref(), Some("Bus Monitor"));
-        assert_eq!(translate("en", "channel.pending").as_deref(), Some("pending"));
-        assert_eq!(translate("es", "channel.pending").as_deref(), Some("pendiente"));
-        assert_eq!(translate("es", "channel.loop-warning").as_deref(), Some("! BUCLE"));
+        assert_eq!(
+            translate("en", "bus.monitor").as_deref(),
+            Some("Monitor Bus")
+        );
+        assert_eq!(
+            translate("es", "bus.monitor").as_deref(),
+            Some("Bus Monitor")
+        );
+        assert_eq!(
+            translate("en", "channel.pending").as_deref(),
+            Some("pending")
+        );
+        assert_eq!(
+            translate("es", "channel.pending").as_deref(),
+            Some("pendiente")
+        );
+        assert_eq!(
+            translate("es", "channel.loop-warning").as_deref(),
+            Some("! BUCLE")
+        );
         // The product name is not translated.
         assert_eq!(translate("es", "app.name").as_deref(), Some("RustMixer"));
     }
@@ -191,7 +204,10 @@ mod tests {
             es.lookup("bus.monitor", &en).as_deref(),
             Some("Bus Monitor")
         );
-        assert_eq!(en.lookup("bus.monitor", &es).as_deref(), Some("Monitor Bus"));
+        assert_eq!(
+            en.lookup("bus.monitor", &es).as_deref(),
+            Some("Monitor Bus")
+        );
         // A key missing from the primary catalog falls back to the reference.
         let partial = parse_catalog("[bus]\nstream = \"Bus Stream\"\n");
         assert_eq!(
@@ -201,7 +217,10 @@ mod tests {
         assert_eq!(partial.lookup("bus.missing", &en), None);
         // `translate` routes through `lookup` with English as the reference:
         // an unknown language still resolves every shipped key from English.
-        assert_eq!(translate("fr-FR", "bus.monitor").as_deref(), Some("Monitor Bus"));
+        assert_eq!(
+            translate("fr-FR", "bus.monitor").as_deref(),
+            Some("Monitor Bus")
+        );
         assert_eq!(translate("es", "bus.only-in-en"), None);
         assert_eq!(translate("en", "bus.only-in-en"), None);
     }

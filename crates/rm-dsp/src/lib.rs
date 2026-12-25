@@ -24,13 +24,13 @@
     clippy::missing_docs_in_private_items,
     clippy::must_use_candidate,
     clippy::missing_errors_doc,
-    clippy::missing_panics_doc,
+    clippy::missing_panics_doc
 )]
 #![warn(
     clippy::todo,
     clippy::dbg_macro,
     clippy::print_stdout,
-    clippy::print_stderr,
+    clippy::print_stderr
 )]
 // §6.2 policy note (deviation 50 in docs/implementation-notes.md): the canonical
 // document asks for `cargo clippy --workspace --all-features -- -D warnings`,

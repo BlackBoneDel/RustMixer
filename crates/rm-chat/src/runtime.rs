@@ -147,7 +147,7 @@ fn chat_thread_main(
                 reason: format!("tokio runtime unavailable: {error}"),
             });
             return;
-        }
+        },
     };
 
     runtime.block_on(async move {
@@ -160,7 +160,7 @@ fn chat_thread_main(
                     reason: error.to_string(),
                 });
                 return;
-            }
+            },
         };
 
         // Handshake first; the welcome numeric becomes the `Connected` event.
@@ -187,17 +187,16 @@ fn chat_thread_main(
                 });
                 return;
             }
-            let keep_running = tokio::task::block_in_place(|| {
-                match client.poll_once(&mut *transport) {
+            let keep_running =
+                tokio::task::block_in_place(|| match client.poll_once(&mut *transport) {
                     Ok(keep_running) => keep_running,
                     Err(error) => {
                         let _ = events.try_send(ChatEvent::Disconnected {
                             reason: error.to_string(),
                         });
                         false
-                    }
-                }
-            });
+                    },
+                });
             // Forward the events the poll produced (bounded, drop on full).
             for event in client.drain_events() {
                 let _ = events.try_send(event);
@@ -286,10 +285,7 @@ mod tests {
     }
 
     impl TransportFactory for ScriptedFactory {
-        fn create(
-            &mut self,
-            _config: &ChatConfig,
-        ) -> Result<Box<dyn ChatTransport>, ChatError> {
+        fn create(&mut self, _config: &ChatConfig) -> Result<Box<dyn ChatTransport>, ChatError> {
             if self.fail {
                 return Err(ChatError::Io("connection refused".to_owned()));
             }
@@ -370,23 +366,30 @@ mod tests {
             "{events:?}"
         );
         let written = sent.lock().expect("lock").clone();
-        assert!(written.contains(&"JOIN #mychannel".to_owned()), "{written:?}");
-        assert!(written.contains(&"PONG :keepalive".to_owned()), "{written:?}");
+        assert!(
+            written.contains(&"JOIN #mychannel".to_owned()),
+            "{written:?}"
+        );
+        assert!(
+            written.contains(&"PONG :keepalive".to_owned()),
+            "{written:?}"
+        );
         runtime.stop();
     }
 
     #[test]
     fn runtime_reports_connection_failures_and_bad_configs() {
         let bad = ChatConfig::default();
-        assert!(
-            ChatRuntime::spawn(
-                bad,
-                Box::new(ScriptedFactory::with_session(&[":tmi.twitch.tv 001 justinfan0000 :hi"]))
-            )
-            .is_err()
-        );
+        assert!(ChatRuntime::spawn(
+            bad,
+            Box::new(ScriptedFactory::with_session(&[
+                ":tmi.twitch.tv 001 justinfan0000 :hi"
+            ]))
+        )
+        .is_err());
 
-        let mut runtime = ChatRuntime::spawn(config(), Box::new(ScriptedFactory::failing())).expect("spawn");
+        let mut runtime =
+            ChatRuntime::spawn(config(), Box::new(ScriptedFactory::failing())).expect("spawn");
         let events = collect_until(&mut runtime, |events| {
             events
                 .iter()
@@ -404,9 +407,11 @@ mod tests {
 
     #[test]
     fn a_handshake_rejected_by_the_server_ends_the_runtime_without_connecting() {
-        let mut runtime =
-            ChatRuntime::spawn(config(), Box::new(ScriptedFactory::with_session(&["ERROR :Bad token"])))
-                .expect("spawn");
+        let mut runtime = ChatRuntime::spawn(
+            config(),
+            Box::new(ScriptedFactory::with_session(&["ERROR :Bad token"])),
+        )
+        .expect("spawn");
         let events = collect_until(&mut runtime, |events| {
             events
                 .iter()
@@ -429,9 +434,11 @@ mod tests {
 
     #[test]
     fn stopping_the_runtime_joins_the_thread_and_is_idempotent() {
-        let mut runtime =
-            ChatRuntime::spawn(config(), Box::new(ScriptedFactory::with_session(&[":tmi 001 mixerbot :hi"])))
-                .expect("spawn");
+        let mut runtime = ChatRuntime::spawn(
+            config(),
+            Box::new(ScriptedFactory::with_session(&[":tmi 001 mixerbot :hi"])),
+        )
+        .expect("spawn");
         let _ = collect_until(&mut runtime, |events| {
             events
                 .iter()

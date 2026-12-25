@@ -135,7 +135,9 @@ pub fn parse_line(line: &str) -> Result<IrcMessage, ChatError> {
     let mut tags = Vec::new();
     if let Some(after) = rest.strip_prefix('@') {
         let Some((raw_tags, remainder)) = after.split_once(' ') else {
-            return Err(ChatError::Handshake("tag section without a command".to_owned()));
+            return Err(ChatError::Handshake(
+                "tag section without a command".to_owned(),
+            ));
         };
         tags = parse_tags(raw_tags);
         rest = remainder.trim_start();
@@ -182,12 +184,18 @@ fn classify(verb: &str, args: &[&str], trailing: Option<&str>) -> IrcCommand {
             let channel = args.first().copied().unwrap_or_default().to_owned();
             let text = trailing.unwrap_or_default().to_owned();
             IrcCommand::Privmsg { channel, text }
-        }
+        },
         "PING" => IrcCommand::Ping {
-            payload: trailing.or_else(|| args.first().copied()).unwrap_or_default().to_owned(),
+            payload: trailing
+                .or_else(|| args.first().copied())
+                .unwrap_or_default()
+                .to_owned(),
         },
         "PONG" => IrcCommand::Pong {
-            payload: trailing.or_else(|| args.first().copied()).unwrap_or_default().to_owned(),
+            payload: trailing
+                .or_else(|| args.first().copied())
+                .unwrap_or_default()
+                .to_owned(),
         },
         "001" => IrcCommand::Welcome {
             nick: args.first().copied().unwrap_or_default().to_owned(),
@@ -198,9 +206,12 @@ fn classify(verb: &str, args: &[&str], trailing: Option<&str>) -> IrcCommand {
                 .or_else(|| args.first().map(|c| (*c).to_owned()))
                 .unwrap_or_default();
             IrcCommand::Join { channel }
-        }
+        },
         "ERROR" => IrcCommand::Error {
-            message: trailing.or_else(|| args.first().copied()).unwrap_or_default().to_owned(),
+            message: trailing
+                .or_else(|| args.first().copied())
+                .unwrap_or_default()
+                .to_owned(),
         },
         other => IrcCommand::Other {
             verb: other.to_owned(),
@@ -269,7 +280,10 @@ mod tests {
         assert_eq!(message.tag("color"), Some("#FF0000"));
         assert_eq!(message.tag("missing"), None);
         assert_eq!(message.sender_name(), Some("Alice"));
-        assert_eq!(message.prefix.as_deref(), Some("alice!alice@alice.tmi.twitch.tv"));
+        assert_eq!(
+            message.prefix.as_deref(),
+            Some("alice!alice@alice.tmi.twitch.tv")
+        );
         assert_eq!(message.trailing.as_deref(), Some("hello world"));
         assert_eq!(message.command.verb(), "PRIVMSG");
     }
@@ -298,11 +312,13 @@ mod tests {
 
     #[test]
     fn sender_name_falls_back_to_the_prefix_nick() {
-        let message = parse_line(":carol!carol@carol.tmi.twitch.tv PRIVMSG #room :yo").expect("parse");
+        let message =
+            parse_line(":carol!carol@carol.tmi.twitch.tv PRIVMSG #room :yo").expect("parse");
         assert_eq!(message.sender_name(), Some("carol"));
         // An empty display-name tag is ignored in favour of the nick.
-        let message = parse_line("@display-name= :carol!carol@carol.tmi.twitch.tv PRIVMSG #room :yo")
-            .expect("parse");
+        let message =
+            parse_line("@display-name= :carol!carol@carol.tmi.twitch.tv PRIVMSG #room :yo")
+                .expect("parse");
         assert_eq!(message.sender_name(), Some("carol"));
     }
 
@@ -321,13 +337,17 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_line(":tmi.twitch.tv PONG tmi.twitch.tv :bot").expect("pong").command,
+            parse_line(":tmi.twitch.tv PONG tmi.twitch.tv :bot")
+                .expect("pong")
+                .command,
             IrcCommand::Pong {
                 payload: "bot".to_owned()
             }
         );
         assert_eq!(
-            parse_line(":tmi.twitch.tv 001 mixerbot :Welcome, GLHF!").expect("welcome").command,
+            parse_line(":tmi.twitch.tv 001 mixerbot :Welcome, GLHF!")
+                .expect("welcome")
+                .command,
             IrcCommand::Welcome {
                 nick: "mixerbot".to_owned()
             }
@@ -349,13 +369,20 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_line("ERROR :Login authentication failed").expect("error").command,
+            parse_line("ERROR :Login authentication failed")
+                .expect("error")
+                .command,
             IrcCommand::Error {
                 message: "Login authentication failed".to_owned()
             }
         );
         let other = parse_line("@emote-only=0 :tmi.twitch.tv ROOMSTATE #mychannel").expect("other");
-        assert_eq!(other.command, IrcCommand::Other { verb: "ROOMSTATE".to_owned() });
+        assert_eq!(
+            other.command,
+            IrcCommand::Other {
+                verb: "ROOMSTATE".to_owned()
+            }
+        );
         assert_eq!(other.command.verb(), "ROOMSTATE");
     }
 
@@ -384,7 +411,7 @@ mod tests {
 
     #[test]
     fn trailing_colon_inside_text_is_preserved() {
-        let message = parse_line(":a!a@a PRIVMSG #c :time is 12:30:45, see :)" ).expect("parse");
+        let message = parse_line(":a!a@a PRIVMSG #c :time is 12:30:45, see :)").expect("parse");
         assert_eq!(
             message.command,
             IrcCommand::Privmsg {

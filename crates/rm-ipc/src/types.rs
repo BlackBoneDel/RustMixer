@@ -317,7 +317,10 @@ mod tests {
             path: "C:/out/p.json".to_owned(),
         })
         .expect("serialize export_profile");
-        assert_eq!(json, "{\"command\":\"export_profile\",\"path\":\"C:/out/p.json\"}");
+        assert_eq!(
+            json,
+            "{\"command\":\"export_profile\",\"path\":\"C:/out/p.json\"}"
+        );
 
         let json = serde_json::to_string(&IpcCommand::SetChannelVisible {
             session_guid: "{g}".to_owned(),

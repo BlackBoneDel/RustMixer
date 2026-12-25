@@ -168,10 +168,7 @@ impl ChatClient {
     /// * [`ChatError::Io`] when a transport read/write fails.
     /// * [`ChatError::Handshake`] when the peer closes before `001`, replies
     ///   with `ERROR`, or sends more than [`HANDSHAKE_MAX_LINES`] lines.
-    pub fn start_handshake(
-        &mut self,
-        transport: &mut dyn ChatTransport,
-    ) -> Result<(), ChatError> {
+    pub fn start_handshake(&mut self, transport: &mut dyn ChatTransport) -> Result<(), ChatError> {
         self.joined.clear();
         self.connected = false;
         self.last_error.clear();
@@ -187,15 +184,14 @@ impl ChatClient {
                     let reason = "connection closed during handshake".to_owned();
                     self.last_error.clone_from(&reason);
                     return Err(ChatError::Handshake(reason));
-                }
+                },
                 LineRead::WouldBlock => {
                     // Give a real socket time to answer; a transport that never
                     // answers gives up after HANDSHAKE_MAX_BLOCKS polls.
                     blocks = blocks.saturating_add(1);
                     if blocks >= HANDSHAKE_MAX_BLOCKS {
-                        let reason = format!(
-                            "handshake timed out after {HANDSHAKE_MAX_BLOCKS} idle polls"
-                        );
+                        let reason =
+                            format!("handshake timed out after {HANDSHAKE_MAX_BLOCKS} idle polls");
                         self.last_error.clone_from(&reason);
                         return Err(ChatError::Handshake(reason));
                     }
@@ -203,7 +199,7 @@ impl ChatClient {
                         crate::runtime::CHAT_POLL_INTERVAL_MS,
                     ));
                     continue;
-                }
+                },
             };
             reads = reads.saturating_add(1);
             let message = parse_line(&line)?;
@@ -211,21 +207,21 @@ impl ChatClient {
                 IrcCommand::Welcome { .. } => {
                     self.connected = true;
                     return Ok(());
-                }
+                },
                 IrcCommand::Ping { payload } => {
                     transport.send_line(&format!("PONG :{payload}"))?;
-                }
+                },
                 IrcCommand::Error { message } => {
                     let reason = format!("server error: {message}");
                     self.last_error.clone_from(&reason);
                     return Err(ChatError::Handshake(reason));
-                }
+                },
                 IrcCommand::Join { channel }
                     if !channel.is_empty() && !self.joined.contains(channel) =>
                 {
                     self.joined.push(channel.clone());
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
         let reason = format!("no welcome numeric within {HANDSHAKE_MAX_LINES} lines");
@@ -255,20 +251,20 @@ impl ChatClient {
             IrcCommand::Ping { payload } => {
                 transport.send_line(&format!("PONG :{payload}"))?;
                 Ok(true)
-            }
+            },
             IrcCommand::Pong { .. } => Ok(true),
             IrcCommand::Welcome { nick } => {
                 self.connected = true;
                 self.push_event(ChatEvent::Connected { nick });
                 Ok(true)
-            }
+            },
             IrcCommand::Join { channel } => {
                 if !channel.is_empty() && !self.joined.contains(&channel) {
                     self.joined.push(channel.clone());
                 }
                 self.push_event(ChatEvent::Joined { channel });
                 Ok(true)
-            }
+            },
             IrcCommand::Privmsg { channel, text } => {
                 self.messages_received = self.messages_received.saturating_add(1);
                 self.push_event(ChatEvent::Message(ChatMessage {
@@ -277,14 +273,14 @@ impl ChatClient {
                     text,
                 }));
                 Ok(true)
-            }
+            },
             IrcCommand::Error { message } => {
                 let reason = format!("server error: {message}");
                 self.last_error.clone_from(&reason);
                 self.connected = false;
                 self.push_event(ChatEvent::Disconnected { reason });
                 Ok(false)
-            }
+            },
             IrcCommand::Other { .. } => Ok(true),
         }
     }
@@ -300,10 +296,7 @@ impl ChatClient {
     ///
     /// Returns [`ChatError::Io`] when the transport fails (the reason is also
     /// stored in [`ChatClient::last_error`]).
-    pub fn poll_once(
-        &mut self,
-        transport: &mut dyn ChatTransport,
-    ) -> Result<bool, ChatError> {
+    pub fn poll_once(&mut self, transport: &mut dyn ChatTransport) -> Result<bool, ChatError> {
         let line = match transport.read_line() {
             Ok(LineRead::Line(line)) => line,
             Ok(LineRead::WouldBlock) => return Ok(true),
@@ -313,14 +306,14 @@ impl ChatClient {
                 self.connected = false;
                 self.push_event(ChatEvent::Disconnected { reason });
                 return Ok(false);
-            }
+            },
             Err(error) => {
                 self.last_error = error.to_string();
                 self.connected = false;
                 let reason = self.last_error.clone();
                 self.push_event(ChatEvent::Disconnected { reason });
                 return Err(error);
-            }
+            },
         };
         match self.handle_line(&line, transport) {
             Ok(true) => Ok(true),
@@ -330,7 +323,7 @@ impl ChatClient {
                 let message = self.last_error.clone();
                 self.push_event(ChatEvent::Error { message });
                 Ok(true)
-            }
+            },
         }
     }
 
@@ -387,7 +380,9 @@ fn sanitize_outgoing(text: &str) -> Result<String, ChatError> {
         .trim()
         .to_owned();
     if cleaned.is_empty() {
-        return Err(ChatError::InvalidConfig("message must not be empty".to_owned()));
+        return Err(ChatError::InvalidConfig(
+            "message must not be empty".to_owned(),
+        ));
     }
     let truncated: String = cleaned.chars().take(MAX_OUTGOING_CHARS).collect();
     Ok(truncated)
@@ -484,8 +479,13 @@ mod tests {
         transport.push_incoming(&["ERROR :Login authentication failed"]);
         transport.close_after_queue();
         let mut client = ChatClient::new(config()).expect("client");
-        let error = client.start_handshake(&mut transport).expect_err("server error");
-        assert!(error.to_string().contains("Login authentication failed"), "{error}");
+        let error = client
+            .start_handshake(&mut transport)
+            .expect_err("server error");
+        assert!(
+            error.to_string().contains("Login authentication failed"),
+            "{error}"
+        );
 
         // Endless chatter without a welcome numeric: the budget is exactly
         // HANDSHAKE_MAX_LINES lines, so a numeric on that line still succeeds
@@ -497,7 +497,9 @@ mod tests {
         transport.push_incoming(&filler);
         transport.push_incoming(&[":tmi 001 mixerbot :welcome after 20 lines"]);
         let mut ok_client = ChatClient::new(config()).expect("client");
-        ok_client.start_handshake(&mut transport).expect("welcome after 20 chatter lines");
+        ok_client
+            .start_handshake(&mut transport)
+            .expect("welcome after 20 chatter lines");
         assert!(ok_client.is_connected());
 
         let mut transport = MemoryTransport::new();
@@ -506,9 +508,15 @@ mod tests {
         transport.push_incoming(&filler);
         transport.push_incoming(&[":tmi 001 mixerbot :too late"]);
         let mut client = ChatClient::new(config()).expect("client");
-        let error = client.start_handshake(&mut transport).expect_err("no welcome");
+        let error = client
+            .start_handshake(&mut transport)
+            .expect_err("no welcome");
         assert!(error.to_string().contains("welcome"), "{error}");
-        assert!(client.last_error().contains("welcome"), "{}", client.last_error());
+        assert!(
+            client.last_error().contains("welcome"),
+            "{}",
+            client.last_error()
+        );
     }
 
     #[test]
@@ -533,7 +541,10 @@ mod tests {
                 break;
             }
         }
-        assert!(!client.is_connected(), "the closed peer must end the session");
+        assert!(
+            !client.is_connected(),
+            "the closed peer must end the session"
+        );
         assert_eq!(client.messages_received(), 2);
 
         let mut messages = Vec::new();
@@ -559,7 +570,9 @@ mod tests {
             ]
         );
         // The server PING in the middle was answered.
-        assert!(transport.sent_lines().contains(&"PONG :keepalive".to_owned()));
+        assert!(transport
+            .sent_lines()
+            .contains(&"PONG :keepalive".to_owned()));
     }
 
     #[test]
@@ -669,7 +682,9 @@ mod tests {
         let mut transport = MemoryTransport::new();
         let client = connected_client(&mut transport);
         // send_enabled is false in the baseline config.
-        let error = client.say(&mut transport, "hello").expect_err("send disabled");
+        let error = client
+            .say(&mut transport, "hello")
+            .expect_err("send disabled");
         assert!(error.to_string().contains("send_enabled"), "{error}");
 
         let config = ChatConfig::from_pairs([
@@ -682,7 +697,9 @@ mod tests {
         transport.push_incoming(&[":tmi 001 mixerbot :hi"]);
         let mut client = ChatClient::new(config).expect("client");
         client.start_handshake(&mut transport).expect("handshake");
-        client.say(&mut transport, "  hello\r\nworld  ").expect("say");
+        client
+            .say(&mut transport, "  hello\r\nworld  ")
+            .expect("say");
         assert_eq!(
             transport.sent_lines().last().map(String::as_str),
             Some("PRIVMSG #mychannel :helloworld")
@@ -709,7 +726,8 @@ mod tests {
         let mut transport = MemoryTransport::new();
         transport.push_incoming(&[":tmi 001 justinfan0000 :hi"]);
         transport.close_after_queue();
-        let mut client = ChatClient::new(ChatConfig::from_pairs([("channel", "c")])).expect("client");
+        let mut client =
+            ChatClient::new(ChatConfig::from_pairs([("channel", "c")])).expect("client");
         client.start_handshake(&mut transport).expect("handshake");
         let error = client.say(&mut transport, "nope").expect_err("read-only");
         assert!(error.to_string().contains("send_enabled"), "{error}");

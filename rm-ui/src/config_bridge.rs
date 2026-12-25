@@ -56,7 +56,7 @@ pub fn available_profiles(paths: &RustMixerPaths) -> Vec<String> {
         Err(error) => {
             tracing::warn!(%error, "failed to list profiles");
             Vec::new()
-        }
+        },
     }
 }
 
@@ -68,7 +68,10 @@ pub fn available_profiles(paths: &RustMixerPaths) -> Vec<String> {
 // §6.2 exception: read by the unit tests and by the Slint handlers,
 // which `cargo clippy` does not analyse.
 #[allow(dead_code)]
-pub fn load_profile_or_default(paths: &RustMixerPaths, name: &str) -> Result<AppProfile, ConfigError> {
+pub fn load_profile_or_default(
+    paths: &RustMixerPaths,
+    name: &str,
+) -> Result<AppProfile, ConfigError> {
     load_or_default(paths, name)
 }
 

@@ -31,11 +31,11 @@ pub fn try_send_event(events: &Sender<SessionEvent>, event: SessionEvent) -> boo
         Err(crossbeam_channel::TrySendError::Full(_)) => {
             tracing::warn!("session event channel full; dropping event");
             false
-        }
+        },
         Err(crossbeam_channel::TrySendError::Disconnected(_)) => {
             tracing::warn!("session event channel disconnected; dropping event");
             false
-        }
+        },
     }
 }
 
@@ -185,9 +185,7 @@ pub fn appeared_event(descriptor: &SessionDescriptor) -> SessionEvent {
 pub fn appeared_events(descriptor: &SessionDescriptor) -> Vec<SessionEvent> {
     let mut events = vec![appeared_event(descriptor)];
     if is_obs_executable(&descriptor.exe_path) {
-        events.push(SessionEvent::ObsLoopWarning {
-            id: descriptor.id,
-        });
+        events.push(SessionEvent::ObsLoopWarning { id: descriptor.id });
     }
     events
 }
@@ -251,7 +249,10 @@ pub struct SessionThread {
 impl std::fmt::Debug for SessionThread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionThread")
-            .field("running", &(self.stop.load(std::sync::atomic::Ordering::Acquire) == 0))
+            .field(
+                "running",
+                &(self.stop.load(std::sync::atomic::Ordering::Acquire) == 0),
+            )
             .finish()
     }
 }
@@ -293,8 +294,7 @@ impl SessionThread {
 
     /// Signals the thread to stop and waits for it to finish.
     pub fn stop(mut self) {
-        self.stop
-            .store(1, std::sync::atomic::Ordering::Release);
+        self.stop.store(1, std::sync::atomic::Ordering::Release);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -303,8 +303,7 @@ impl SessionThread {
 
 impl Drop for SessionThread {
     fn drop(&mut self) {
-        self.stop
-            .store(1, std::sync::atomic::Ordering::Release);
+        self.stop.store(1, std::sync::atomic::Ordering::Release);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -326,7 +325,7 @@ fn session_thread_main(
             Err(error) => {
                 tracing::error!(%error, "COM/MTA initialization failed; session discovery disabled");
                 return;
-            }
+            },
         };
 
         let manager = match ComSessionManager::new(events.clone(), Arc::clone(&registry)) {
@@ -334,7 +333,7 @@ fn session_thread_main(
             Err(error) => {
                 tracing::error!(%error, "session manager unavailable; session discovery disabled");
                 None
-            }
+            },
         };
 
         let mut ticks: u32 = 0;
@@ -388,10 +387,10 @@ mod windows_impl {
     use windows::core::{implement, Interface, Ref, Result as WinResult};
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Media::Audio::{
-        eConsole, eRender, EDataFlow, ERole, DEVICE_STATE, IAudioSessionControl,
-        IAudioSessionControl2, IAudioSessionManager2, IAudioSessionNotification,
-        IAudioSessionNotification_Impl, IMMDeviceEnumerator, IMMNotificationClient,
-        IMMNotificationClient_Impl, MMDeviceEnumerator,
+        eConsole, eRender, EDataFlow, ERole, IAudioSessionControl, IAudioSessionControl2,
+        IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl,
+        IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
+        DEVICE_STATE,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -489,11 +488,9 @@ mod windows_impl {
             } else {
                 unsafe { pwstrdefaultdeviceid.to_string() }.unwrap_or_default()
             };
-            if let Some(event) = default_device_changed_event(
-                flow == eRender,
-                role == eConsole,
-                &device_id,
-            ) {
+            if let Some(event) =
+                default_device_changed_event(flow == eRender, role == eConsole, &device_id)
+            {
                 let _ = try_send_event(&self.events, event);
             }
             Ok(())
@@ -597,12 +594,14 @@ mod windows_impl {
             // SAFETY: the enumerator is a live COM object returned by the call
             // above. `GetDefaultAudioEndpoint` returns a counted reference that
             // we own; it is stored in a `Result` and dropped (released) on error.
-            let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
-                .map_err(|e| AudioError::DeviceNotFound {
-                    device_id: format!(
-                        "default console render device (HRESULT {:#010x})",
-                        e.code().0
-                    ),
+            let device =
+                unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.map_err(|e| {
+                    AudioError::DeviceNotFound {
+                        device_id: format!(
+                            "default console render device (HRESULT {:#010x})",
+                            e.code().0
+                        ),
+                    }
                 })?;
 
             // SAFETY: `device` is a live `IMMDevice`. `Activate` returns a
@@ -876,7 +875,10 @@ mod tests {
         assert_eq!(descriptor.display_name, "Spotify");
         assert_eq!(descriptor.pid, 4242);
         assert_eq!(descriptor.guid.0, "spotify.exe|1234|{abc}");
-        assert_eq!(descriptor.id, SessionId::from_guid_str("spotify.exe|1234|{abc}"));
+        assert_eq!(
+            descriptor.id,
+            SessionId::from_guid_str("spotify.exe|1234|{abc}")
+        );
     }
 
     #[test]
@@ -959,7 +961,7 @@ mod tests {
                 assert_eq!(pid, 9);
                 assert_eq!(display_name, "Discord");
                 assert_eq!(exe_path, r"C:\Discord.exe");
-            }
+            },
             other => panic!("unexpected event: {other:?}"),
         }
     }
@@ -1003,7 +1005,9 @@ mod tests {
 
     #[test]
     fn obs_detection_is_case_insensitive_on_file_name() {
-        assert!(is_obs_executable(r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"));
+        assert!(is_obs_executable(
+            r"C:\Program Files\obs-studio\bin\64bit\obs64.exe"
+        ));
         assert!(is_obs_executable(r"C:\X\OBS64.EXE"));
         assert!(!is_obs_executable(r"C:\X\obs32.exe"));
         assert!(!is_obs_executable(""));

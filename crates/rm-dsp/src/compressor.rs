@@ -260,7 +260,10 @@ impl Compressor {
     clippy::unwrap_used
 )]
 mod tests {
-    use super::{Compressor, MAX_KNEE_DB, MAX_RATIO, MAX_THRESHOLD_DB, MIN_KNEE_DB, MIN_RATIO, MIN_THRESHOLD_DB};
+    use super::{
+        Compressor, MAX_KNEE_DB, MAX_RATIO, MAX_THRESHOLD_DB, MIN_KNEE_DB, MIN_RATIO,
+        MIN_THRESHOLD_DB,
+    };
     use crate::error::DspError;
     use crate::types::DspConfig;
 

@@ -107,7 +107,7 @@ impl ChatTransport for TcpTransport {
             Ok(0) => {
                 self.eof = true;
                 Ok(LineRead::Eof)
-            }
+            },
             Ok(bytes) => {
                 if bytes > MAX_LINE_BYTES {
                     return Err(ChatError::LineTooLong(bytes, MAX_LINE_BYTES));
@@ -118,13 +118,13 @@ impl ChatTransport for TcpTransport {
                     return Ok(LineRead::WouldBlock);
                 }
                 Ok(LineRead::Line(trimmed.to_owned()))
-            }
+            },
             Err(error)
                 if error.kind() == std::io::ErrorKind::WouldBlock
                     || error.kind() == std::io::ErrorKind::TimedOut =>
             {
                 Ok(LineRead::WouldBlock)
-            }
+            },
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Err(ChatError::Io(
                 format!("invalid UTF-8 on chat socket: {error}"),
             )),
@@ -143,10 +143,7 @@ impl ChatTransport for TcpTransport {
 pub struct TcpTransportFactory;
 
 impl crate::runtime::TransportFactory for TcpTransportFactory {
-    fn create(
-        &mut self,
-        config: &ChatConfig,
-    ) -> Result<Box<dyn ChatTransport>, ChatError> {
+    fn create(&mut self, config: &ChatConfig) -> Result<Box<dyn ChatTransport>, ChatError> {
         Ok(Box::new(TcpTransport::connect(config)?))
     }
 }
@@ -224,7 +221,11 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(client.messages_received(), 1, "message was delivered over TCP");
+        assert_eq!(
+            client.messages_received(),
+            1,
+            "message was delivered over TCP"
+        );
         let events = client.drain_events();
         assert!(events
             .iter()
@@ -283,8 +284,8 @@ mod tests {
                 LineRead::Line(value) => {
                     line = Some(value);
                     break;
-                }
-                LineRead::WouldBlock => {}
+                },
+                LineRead::WouldBlock => {},
                 LineRead::Eof => break,
             }
         }
@@ -295,14 +296,17 @@ mod tests {
                 LineRead::Eof => {
                     saw_eof = true;
                     break;
-                }
-                LineRead::WouldBlock => {}
+                },
+                LineRead::WouldBlock => {},
                 LineRead::Line(other) => panic!("unexpected line {other:?}"),
             }
         }
         assert!(saw_eof, "closing the peer must surface as Eof");
         // Reading again after EOF keeps reporting EOF.
-        assert_eq!(transport.read_line().expect("read after eof"), LineRead::Eof);
+        assert_eq!(
+            transport.read_line().expect("read after eof"),
+            LineRead::Eof
+        );
         transport.close();
         server.join().expect("server thread");
     }
