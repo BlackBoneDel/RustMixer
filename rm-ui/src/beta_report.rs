@@ -25,8 +25,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Theoretical render-block duration in milliseconds at the canonical
 /// 48 kHz / 480-frame configuration ([`rm_audio::types::BUFFER_FRAMES`]).
-const BLOCK_MS: f32 =
-    rm_audio::types::BUFFER_FRAMES as f32 / rm_audio::types::SAMPLE_RATE_HZ as f32 * 1000.0;
+// 480 frames at 48_000 Hz; spelled out so no float cast is needed (the UI
+// crate denies `cast_precision_loss`).
+const BLOCK_MS: f32 = 10.0;
 
 /// Inputs for the report that only the UI layer knows.
 #[derive(Debug, Clone)]
@@ -326,8 +327,10 @@ pub fn render_markdown(report: &BetaReport) -> String {
     lines.push(String::new());
     match (report.endpoint_buffer_frames, &report.endpoint_error) {
         (Some(frames), _) => lines.push(format!(
-            "- [OK] Endpoint de render por defecto: se abre correctamente (buffer de {frames} frames ≈ {:.1} ms a 48 kHz).",
-            frames as f32 / rm_audio::types::SAMPLE_RATE_HZ as f32 * 1000.0
+            "- [OK] Endpoint de render por defecto: se abre correctamente (buffer de {frames} frames ≈ {} ms a 48 kHz).",
+            // 48 frames per millisecond at 48 kHz; integer arithmetic keeps
+            // this crate's cast policy intact.
+            frames / 48
         )),
         (None, Some(error)) => lines.push(format!(
             "- [FALLO] Endpoint de render por defecto: no se pudo abrir ({error})."

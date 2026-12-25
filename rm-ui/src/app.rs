@@ -945,7 +945,7 @@ impl AppState {
             profile_name: self.profile.name.clone(),
             language: self.language().to_owned(),
             portable: std::env::var(crate::cli::PORTABLE_ENV)
-                .map_or(false, |value| crate::cli::env_enables_portable(&value)),
+                .is_some_and(|value| crate::cli::env_enables_portable(&value)),
             stream_bus_enabled: self.stream_bus_enabled,
             engine_attached: self.live_registry.is_some(),
             default_device_handler_registered: self.device_restart_sink.is_some(),
