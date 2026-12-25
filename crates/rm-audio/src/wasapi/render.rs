@@ -358,6 +358,11 @@ mod windows_impl {
         /// # Errors
         ///
         /// Returns [`AudioError::RenderClient`] for any failing WASAPI call.
+        ///
+        /// §6.2 exception: the render loop calls [`Self::render_once_with`]
+        /// directly, so this convenience wrapper is exercised by the tests
+        /// only and `cargo clippy` does not analyse test targets.
+        #[allow(dead_code)]
         pub fn render_once(
             &self,
             source: &mut dyn RenderSource,

@@ -36,6 +36,10 @@
 // `clippy::all` groups still run and are enforced by the CI.
 #![allow(
     clippy::module_name_repetitions,
+    // §6.2 crate exception: WASAPI signatures have many parameters, and the
+    // render/capture loops carry their state as arguments rather than as a
+    // builder, which keeps them allocation-free on the audio path.
+    clippy::too_many_arguments,
     // §6.2 crate exception, justified: this crate processes audio sample by
     // sample. Three of the denied lints cannot be honoured here without
     // rewriting the signal path, and deviation 50 in docs/implementation-notes.md

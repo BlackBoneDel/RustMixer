@@ -98,8 +98,11 @@ mod windows_impl {
 
     /// Shared slot written by the completion handler and read by the activating
     /// thread.
+    ///
+    /// Crate-visible because [`ActivationHandler::new`] takes it: a public
+    /// function cannot expose a private type.
     #[derive(Debug, Default)]
-    struct ActivationOutcome {
+    pub struct ActivationOutcome {
         /// Result of `GetActivateResult`: `Ok(IAudioClient)` or an HRESULT.
         result: Mutex<Option<WinResult<IAudioClient>>>,
     }
@@ -240,6 +243,13 @@ mod windows_impl {
             },
         };
 
+        // §6.2 exception: `ActivationOutcome` holds a `Mutex<Option<..>>` over
+        // a COM interface pointer, which is neither `Send` nor `Sync` by the
+        // compiler's rules. The `Arc` is required: the completion handler is
+        // handed to COM as an *agile* object (§0.5, §8.2), so Windows may call
+        // `ActivateCompleted` on another thread, and the handler's `Send`/`Sync`
+        // impls above carry the `// SAFETY:` justification for exactly that.
+        #[allow(clippy::arc_with_non_send_sync)]
         let outcome = Arc::new(ActivationOutcome::default());
         let handler: IActivateAudioInterfaceCompletionHandler =
             ActivationHandler::new(Arc::clone(&outcome)).into();
