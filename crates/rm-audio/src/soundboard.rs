@@ -410,6 +410,9 @@ struct WavFormat {
     /// Channel count (`1` or `2`).
     channels: u16,
     /// Sample rate in Hz (must be 48 000).
+    // §6.2 exception: parsed and range-checked for validation only; the
+    // decoder always renders at 48 kHz, so the field is never read back.
+    #[allow(dead_code)]
     sample_rate: u32,
     /// Bits per sample (`16` for PCM, `32` for float).
     bits: u16,

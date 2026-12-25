@@ -16,7 +16,7 @@
 //! `stream-000001.wav`, ... into the configured directory.
 
 use crate::types::{CHANNELS, SAMPLE_RATE_HZ};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 

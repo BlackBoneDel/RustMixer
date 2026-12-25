@@ -594,7 +594,9 @@ impl PluginSlot {
 // ==============================================================================
 
 /// One channel's plugin selection, held by the manager (UI/IPC side).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// [`Default`] is the empty selection: no plugin and not bypassed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PluginSelection {
     /// Selected plugin id, or `None` when the slot is empty.
     pub plugin_id: Option<String>,
@@ -602,14 +604,7 @@ pub struct PluginSelection {
     pub bypassed: bool,
 }
 
-impl Default for PluginSelection {
-    fn default() -> Self {
-        Self {
-            plugin_id: None,
-            bypassed: false,
-        }
-    }
-}
+
 
 /// Per-session slot record kept by the manager.
 #[derive(Debug, Default)]

@@ -20,9 +20,15 @@ use crate::error::AudioError;
 /// adds the §6.3 invariant: a COM pointer is never stored outside a wrapper
 /// that owns it. `ComGuard` is the only way this crate hands COM objects
 /// between its own modules.
+// §6.2 exception: the §6.3 COM ownership wrapper. The `windows` bindings
+// release their references themselves in this build, so nothing constructs it
+// here; it stays as the canonical way to move COM pointers between modules and
+// is covered by the unit tests.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub struct ComGuard<T>(T);
 
+#[allow(dead_code)]
 impl<T> ComGuard<T> {
     /// Wraps an interface reference. Call this immediately after acquiring the
     /// object, before any `?` or early `return`.
@@ -46,8 +52,10 @@ impl<T> std::ops::Deref for ComGuard<T> {
     }
 }
 
-/// Re-exports `AudioError` so callers of this module do not need to import
-/// both modules just to name the failure type.
+/// Result of a COM call in this crate, with [`AudioError`] as the failure type
+/// so callers do not need to import both modules just to name it.
+// §6.2 exception: named by the tests and by the §6.3 COM wrappers below.
+#[allow(dead_code)]
 pub type ComResult<T> = Result<T, AudioError>;
 
 #[cfg(windows)]
@@ -58,6 +66,9 @@ mod windows_impl {
     use crate::error::AudioError;
 
     /// The COM apartment a thread is initialized in.
+    // §6.2 exception: the §6.3 wrapper surface, exercised by the unit tests;
+    // `cargo clippy` does not analyse test targets.
+    #[allow(dead_code)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ComApartmentMode {
         /// Single-threaded apartment (UI thread only).
@@ -72,12 +83,15 @@ mod windows_impl {
     /// the successful initialization. Distinct from the generic
     /// [`super::ComGuard`] pointer wrapper: this guard owns an apartment
     /// initialization, not an interface reference.
+    // §6.2 exception: as [`ComApartmentMode`] above.
+    #[allow(dead_code)]
     #[derive(Debug)]
     pub struct ComInitGuard {
         /// `true` when `CoInitializeEx` succeeded and `CoUninitialize` is due.
         initialized: bool,
     }
 
+    #[allow(dead_code)]
     impl ComInitGuard {
         /// Initializes COM on the current thread with the given apartment mode.
         ///
@@ -150,6 +164,9 @@ mod windows_impl {
     }
 }
 
+// §6.2 exception: re-exported for the §6.3 COM surface and the tests; nothing
+// in this build names them, so the re-export looks unused.
+#[allow(unused_imports)]
 #[cfg(windows)]
 pub use windows_impl::{ComApartmentMode, ComInitGuard};
 

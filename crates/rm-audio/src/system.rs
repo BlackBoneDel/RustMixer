@@ -29,6 +29,9 @@ pub fn detect_windows_capabilities() -> WindowsCapabilities {
 
 #[cfg(windows)]
 mod windows_impl {
+    //! `RtlGetVersion` wrapper: the only way to read the real Windows build
+    //! number, which `GetVersionEx` lies about for unmanifested processes.
+
     use crate::types::WindowsCapabilities;
     use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
     use windows::Wdk::System::SystemServices::RtlGetVersion;

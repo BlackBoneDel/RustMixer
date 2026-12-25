@@ -23,6 +23,9 @@ use std::time::Duration;
 
 /// How often the render loop checks for a device change or a stop request, in
 /// milliseconds (one 10 ms render period).
+// §6.2 exception: the loop polls on the endpoint event instead, so the constant
+// documents the intended cadence and is read by the tests only.
+#[allow(dead_code)]
 pub const OUTPUT_POLL_MS: u64 = 10;
 
 /// Delay before re-opening an endpoint that failed to open, in milliseconds.

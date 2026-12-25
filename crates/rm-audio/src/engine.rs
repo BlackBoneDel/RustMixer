@@ -37,6 +37,9 @@ use std::sync::Arc;
 
 /// How often the render loop checks the stop flag when the device is idle, in
 /// milliseconds.
+// §6.2 exception: only the non-Windows render loop sleeps on this interval, so
+// a Windows build never reads it.
+#[allow(dead_code)]
 pub const ENGINE_IDLE_WAIT_MS: u32 = 5;
 
 /// Clip threshold: -0.1 dBFS as linear amplitude (`10^(-0.1/20)`).
@@ -49,6 +52,10 @@ pub const BLOCK_SAMPLES: usize = crate::types::BUFFER_FRAMES as usize * CHANNEL_
 ///
 /// Thin re-export of [`crate::session::try_send_event`] so the engine tests can
 /// exercise the plumbing without a COM object.
+///
+/// §6.2 exception: the callers are this module's tests, which `cargo clippy`
+/// does not analyse, so the function looks unused.
+#[allow(dead_code)]
 #[must_use]
 pub fn try_send_session_event(
     sender: &crossbeam_channel::Sender<crate::types::SessionEvent>,
@@ -1075,10 +1082,11 @@ impl AudioEngine {
             }
         };
         if changed {
-            self.output.request_restart();
+            let generation = self.output.request_restart();
             self.refresh_stream_drift();
             tracing::info!(
                 device = %device_id,
+                generation,
                 "Monitor Bus device changed; restarting the render client"
             );
         }
