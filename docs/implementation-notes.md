@@ -990,7 +990,7 @@ Todas están justificadas y son reversibles en una línea:
 
 ---
 
-## 5. Cierre del proyecto (hitos M1–M16)
+## 5. Cierre del proyecto (hitos M1–M18)
 
 Los hitos de Products 1–3, los ajustes posteriores y el cierre de huecos
 respecto al documento canónico se completaron en la rama
