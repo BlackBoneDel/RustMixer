@@ -85,6 +85,7 @@ mod ui {
 
 mod app;
 mod audio_bridge;
+mod beta_report;
 #[cfg(feature = "chat")]
 mod chat;
 mod cli;
@@ -166,6 +167,27 @@ fn main() -> anyhow::Result<()> {
         app::AppState::new(paths, app::DEFAULT_PROFILE_NAME, stream_bus_enabled)
             .context("loading the active profile")?,
     ));
+
+    // Beta Test headless mode (`--beta-report[=PATH]` /
+    // `RUSTMIXER_BETA_REPORT`): write the Markdown report and exit
+    // before any window or audio thread is created, so a beta tester can
+    // produce it from a terminal or a shortcut.
+    if options.beta_report.is_some() {
+        let mut context = {
+            let guard = state.lock();
+            guard.beta_context()
+        };
+        context.portable = options.portable;
+        let destination = options
+            .beta_report
+            .clone()
+            .flatten()
+            .map(std::path::PathBuf::from);
+        let written = crate::beta_report::write_beta_report(&context, destination.as_deref())
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        tracing::info!(path = %written.display(), "Beta Test report written");
+        return Ok(());
+    }
 
     // The engine validates the configuration on construction and is kept alive
     // for the whole run. Its master fader/mute handles are attached to the UI

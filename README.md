@@ -58,6 +58,19 @@ Cargo aliases are defined in `.cargo/config.toml`: `cargo check-all`,
 `cargo test-all`, `cargo clippy-all`, `cargo fmt-check`, `cargo bench-hot`,
 `cargo doc-open`.
 
+### Beta Test report
+
+On Windows, **Settings → Beta Test** — or `rustmixer.exe --beta-report[=PATH]`
+from a terminal — writes a Markdown self-diagnosis report to
+`<logs>/beta-report-<timestamp>.md`: default render endpoint probe, Windows
+build / process-loopback support, selected Monitor/Stream devices,
+`DefaultDeviceChanged` handler registration, known sessions, a synthetic
+ducking-ramp self-test, theoretical block latency, process CPU since start,
+active-profile loadability, `crash.log` rotation state and watchdog presence.
+Every line is tagged `[OK]`/`[AVISO]`/`[FALLO]`/`[INFO]` with a counted
+summary at the end, so a beta tester only has to send that one file back
+(deviation 52 in `docs/implementation-notes.md`).
+
 ### Offline verification harness (Linux)
 
 ```bash

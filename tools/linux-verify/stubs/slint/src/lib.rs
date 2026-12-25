@@ -472,6 +472,7 @@ struct MainWindowCallbacks {
     settings_profile_delete_requested: Option<Box<dyn FnMut(i32)>>,
     settings_export_path_changed: Option<Box<dyn FnMut(SharedString)>>,
     settings_profile_export_requested: Option<Box<dyn FnMut()>>,
+    settings_beta_test_requested: Option<Box<dyn FnMut()>>,
     notice_dismissed: Option<Box<dyn FnMut()>>,
     channel_visibility_toggled: Option<Box<dyn FnMut(i32)>>,
 }
@@ -1215,6 +1216,10 @@ impl MainWindow {
         self.data.callbacks.borrow_mut().settings_profile_export_requested = Some(Box::new(callback));
     }
 
+    pub fn on_settings_beta_test_requested(&self, callback: impl FnMut() + 'static) {
+        self.data.callbacks.borrow_mut().settings_beta_test_requested = Some(Box::new(callback));
+    }
+
     pub fn on_notice_dismissed(&self, callback: impl FnMut() + 'static) {
         self.data.callbacks.borrow_mut().notice_dismissed = Some(Box::new(callback));
     }
@@ -1321,6 +1326,12 @@ impl MainWindow {
     pub fn invoke_settings_export_path_changed(&self, path: SharedString) {
         if let Some(cb) = self.data.callbacks.borrow_mut().settings_export_path_changed.as_mut() {
             cb(path);
+        }
+    }
+
+    pub fn invoke_settings_beta_test_requested(&self) {
+        if let Some(cb) = self.data.callbacks.borrow_mut().settings_beta_test_requested.as_mut() {
+            cb();
         }
     }
 

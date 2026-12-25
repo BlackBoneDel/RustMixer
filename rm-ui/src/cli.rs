@@ -10,7 +10,7 @@
 //! starting (§4.5 degradable behavior).
 
 /// Parsed command-line options.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliOptions {
     /// `true` when `--minimized` was passed: start without showing the window.
     pub minimized: bool,
@@ -20,6 +20,9 @@ pub struct CliOptions {
     /// `true` when the portable distribution is in use (§0.7): the Stream Bus
     /// is disabled because the portable `.zip` ships no virtual audio device.
     pub portable: bool,
+    /// Beta Test report mode: `Some(None)` writes the default report under
+    /// `<logs>/`, `Some(Some(path))` writes to `path`, `None` is normal startup.
+    pub beta_report: Option<Option<String>>,
 }
 
 /// Flag that starts the window hidden (written by the §0.11 startup entry).
@@ -34,6 +37,14 @@ pub const DISABLE_AUTOSTART_ARG: &str = "--disable-autostart";
 /// Flag that runs in portable mode (§0.7 `.zip` distribution): the Stream Bus
 /// is disabled ("Stream Bus desactivado en portable mode").
 pub const PORTABLE_ARG: &str = "--portable";
+
+/// Flag that writes the Beta Test report and exits before creating any
+/// window or audio thread. Accepts an optional `=PATH` destination.
+pub const BETA_REPORT_ARG: &str = "--beta-report";
+
+/// Environment variable that enables the Beta Test report with an explicit
+/// destination path (or `1`/`true`/`yes` for the default logs location).
+pub const BETA_REPORT_ENV: &str = "RUSTMIXER_BETA_REPORT";
 
 /// Environment variable that turns on portable mode without a flag.
 ///
@@ -69,7 +80,18 @@ where
 {
     let mut options = CliOptions::default();
     for arg in args {
-        match arg.as_ref() {
+        let value = arg.as_ref();
+        if value == BETA_REPORT_ARG {
+            options.beta_report = Some(None);
+            continue;
+        }
+        if let Some(path) = value.strip_prefix("--beta-report=") {
+            if !path.is_empty() {
+                options.beta_report = Some(Some(path.to_owned()));
+            }
+            continue;
+        }
+        match value {
             MINIMIZED_ARG | "-m" => options.minimized = true,
             ENABLE_AUTOSTART_ARG => options.autostart = Some(true),
             DISABLE_AUTOSTART_ARG => options.autostart = Some(false),
@@ -94,6 +116,16 @@ where
     let mut options = parse_args(args);
     if env(PORTABLE_ENV).is_some_and(|value| env_enables_portable(&value)) {
         options.portable = true;
+    }
+    if options.beta_report.is_none() {
+        if let Some(value) = env(BETA_REPORT_ENV) {
+            let trimmed = value.trim();
+            if env_enables_portable(trimmed) {
+                options.beta_report = Some(None);
+            } else if !trimmed.is_empty() {
+                options.beta_report = Some(Some(trimmed.to_owned()));
+            }
+        }
     }
     options
 }
@@ -180,8 +212,8 @@ pub fn apply_autostart_action(
 )]
 mod tests {
     use super::{
-        apply_autostart_action, parse_args, CliOptions, DISABLE_AUTOSTART_ARG,
-        ENABLE_AUTOSTART_ARG, MINIMIZED_ARG,
+        apply_autostart_action, parse_args, parse_args_with_env, CliOptions, DISABLE_AUTOSTART_ARG,
+        ENABLE_AUTOSTART_ARG, MINIMIZED_ARG, BETA_REPORT_ENV,
     };
 
     #[test]
@@ -288,6 +320,7 @@ mod tests {
                 minimized: false,
                 autostart: None,
                 portable: false,
+                beta_report: None,
             }
         );
     }
@@ -336,6 +369,7 @@ mod tests {
                 minimized: false,
                 autostart: None,
                 portable: false,
+                beta_report: None,
             }
         );
         // A valid flag still wins when it appears next to unknown ones.
@@ -346,7 +380,36 @@ mod tests {
                 minimized: false,
                 autostart: None,
                 portable: false,
+                beta_report: None,
             }
         );
+    }
+
+    #[test]
+    fn beta_report_flag_accepts_an_optional_path() {
+        assert_eq!(parse_args(["--beta-report"]).beta_report, Some(None));
+        assert_eq!(
+            parse_args(["--beta-report=C:/tmp/beta.md"]).beta_report,
+            Some(Some("C:/tmp/beta.md".to_owned()))
+        );
+        // An empty destination falls back to the default logs location.
+        assert_eq!(parse_args(["--beta-report="]).beta_report, None);
+    }
+
+    #[test]
+    fn beta_report_env_var_enables_the_report() {
+        let flag_only = parse_args_with_env(std::iter::empty::<String>(), |key| {
+            (key == BETA_REPORT_ENV).then(|| "1".to_owned())
+        });
+        assert_eq!(flag_only.beta_report, Some(None));
+        let with_path = parse_args_with_env(std::iter::empty::<String>(), |key| {
+            (key == BETA_REPORT_ENV).then(|| "C:/tmp/beta.md".to_owned())
+        });
+        assert_eq!(with_path.beta_report, Some(Some("C:/tmp/beta.md".to_owned())));
+        // The explicit flag wins over the environment.
+        let flag_wins = parse_args_with_env(["--beta-report"], |key| {
+            (key == BETA_REPORT_ENV).then(|| "C:/tmp/other.md".to_owned())
+        });
+        assert_eq!(flag_wins.beta_report, Some(None));
     }
 }
