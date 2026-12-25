@@ -87,7 +87,7 @@ fn platform_cpu_percent() -> Option<f32> {
             &raw mut user,
         )
         .ok()?;
-        GetSystemTimeAsFileTime(&raw mut now);
+        now = GetSystemTimeAsFileTime();
     }
     let elapsed = filetime_ticks(now).checked_sub(filetime_ticks(created))?;
     if elapsed == 0 {
