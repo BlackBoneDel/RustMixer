@@ -891,6 +891,36 @@ Todas están justificadas y son reversibles en una línea:
     sus hallazgos como issue cuando falla, que es la única forma de leerlos
     desde este entorno.
 
+51. **§6.8: `cargo fmt --all --check` tampoco se había comprobado nunca, y el
+    sandbox no puede formatear:** el paso del CI era un `continue-on-error` a
+    secas, así que nadie sabía si el árbol estaba formateado; y aquí no hay
+    `rustfmt` —no se instala desde PyPI, que es el único registro de toolchains
+    alcanzable—, de modo que el formato canónico no se podía ni producir ni
+    verificar. Al hacer que el paso publicara su resultado (issue #44) resultó
+    que **el árbol no estaba formateado**: rustfmt reescribía 61 archivos.
+
+    La solución usa lo que sí existe: el runner de Windows tiene `rustfmt`. Un
+    paso nuevo ejecuta `cargo fmt --all` una vez por push, sobre la rama, y
+    **commitea el resultado**, exactamente igual que el paso que genera y
+    versiona `Cargo.lock`. Con el árbol ya formateado, `cargo fmt --all --check`
+    pasa y **deja de ser `continue-on-error`**: los cinco comandos del checklist
+    §6.8 fallan la build si no pasan.
+
+    Dos detalles que hubo que cuidar:
+
+    - `.gitattributes` fija `*.rs text eol=lf`, así que formatear en Windows no
+      introduce CRLF (comprobado: 0 archivos con CRLF tras el commit del bot) y
+      los patrones de texto exacto del arnés de mutantes siguen siendo válidos.
+    - El `git add` del paso pasó de `-A` a `-u`: la primera vez coló en el
+      repositorio `check.log`, `test.log` y `build.log`, los registros que el
+      propio CI escribe para publicarlos como issues. Se eliminaron y se
+      añadieron al `.gitignore`.
+
+    El formateo sí cambió la disposición de varias sentencias, con lo que **22
+    patrones de `mutate.py` dejaron de aplicar** (los mutantes se buscan por
+    texto exacto). Se reescribieron con el formato nuevo y se volvió a pasar la
+    batería completa: 430/430 mutantes muertos, sin `MISS`.
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -985,7 +1015,8 @@ mutantes muertos y notas actualizadas:
 | M14 | `c3c5769` | Grabador WAV de diagnóstico (§3.1 `diagnostic_wav`/`diagnostic_path`, feature `diagnostics`): `rm-audio::diagnostics` con hilo escritor y chunks de 1 s, cableado en `MonitorMixer::render_block`/`AudioEngine::build_mixer`, `rm-ui::cli::engine_config` desde `RUSTMIXER_DIAGNOSTIC_WAV`/`_PATH` | 19 ejecuciones / 1425 tests | 352/352 |
 | M15 | `dc191c6` | `SessionEvent::DefaultDeviceChanged` real (§3.1): `session::default_device_changed_event` + `IMMNotificationClient` (`DefaultDeviceSink`) registrado en `ComSessionManager`, UI actualiza etiqueta del Monitor y estado | 19 ejecuciones / 1438 tests | 358/358 |
 | M16 | `c2e84f9` (PR #27) | Cierre de huecos respecto al documento canónico: §3.1 cliente de render con reintento y reinicio en caliente (41), Stream Bus intercambiable con deriva conmutada en vivo (42), §3.3 dispositivos del perfil, canales ocultos, borrar/exportar perfil y los comandos IPC asociados (43–44), compatibilidad con perfiles v0.2.0 (45), registro de recuperación en `logs/crash.log` con rotación a 10 (46), panel de Ajustes sin solapes y con topes (47) y §6.5 aplicado a `rm-ipc`/`rm-chat` (48) y lo que sólo el CI de Windows detectó (49) | 19 ejecuciones / 2024 tests | 430/430 |
-| M17 | este commit | §6.8 hecho vinculante: la política de lints se ejecuta de verdad en el CI de Windows (50), se corrigen sus violaciones —entre ellas un bug real en la rampa de ataque del *ducking*— y `cargo clippy -- -D warnings` pasa limpio y deja de ser `continue-on-error` | 19 ejecuciones / 2025 tests | 430/430 |
+| M17 | `aef90a7` (PR #42) | §6.8 hecho vinculante: la política de lints se ejecuta de verdad en el CI de Windows (50), se corrigen sus violaciones —entre ellas un bug real en la rampa de ataque del *ducking*— y `cargo clippy -- -D warnings` pasa limpio y deja de ser `continue-on-error` | 19 ejecuciones / 2025 tests | 430/430 |
+| M18 | este commit | `cargo fmt --all --check` también vinculante (51): el runner de Windows aplica el formato canónico y lo versiona, el árbol queda rustfmt-limpio en 61 archivos y se reescriben los 22 patrones de mutantes que el formateo movió | 19 ejecuciones / 2025 tests | 430/430 |
 
 ### Estado final de verificación
 
@@ -1019,7 +1050,9 @@ mutantes muertos y notas actualizadas:
   --all-features --keep-going -- -D warnings` **todos en verde**, con
   `windows 0.62.2` y `slint 1.19.1` reales; artefacto `rustmixer-windows`
   (`rustmixer.exe` + `rm-watchdog.exe`) subido y `Cargo.lock` generado y
-  versionado por el propio workflow. Tests en Windows: rm-audio 173, rm-chat 36,
+  versionado por el propio workflow. Los cinco comandos del checklist §6.8
+  (`check`, `test`, `build --release`, `fmt --check` y `clippy -- -D warnings`)
+  **fallan la build si no pasan**; `fmt --check` se añadió en la desviación 51. Tests en Windows: rm-audio 173, rm-chat 36,
   rm-config 55, rm-dsp 64, rm-ipc 33 y rm-ui 161. **Esta ejecución sí incluye las
   desviaciones 41–50.** La afirmación equivalente sobre el run 51188394241 era
   incorrecta en lo relativo a Clippy: aquel paso era `continue-on-error` y no
