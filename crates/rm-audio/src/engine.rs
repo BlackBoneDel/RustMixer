@@ -76,7 +76,7 @@ pub fn update_meters(channel: &ChannelState, block: &[f32]) {
     let mut sum_r: f32 = 0.0;
     let mut frames: usize = 0;
 
-    for pair in block.chunks_exact(CHANNEL_COUNT) {
+    for pair in block.as_chunks::<CHANNEL_COUNT>().0 {
         let left = pair[0].abs();
         let right = pair[1].abs();
         if left > peak_l {
@@ -189,7 +189,7 @@ impl MasterMeters {
 fn peak_pair(block: &[f32]) -> (f32, f32) {
     let mut left = 0.0_f32;
     let mut right = 0.0_f32;
-    for pair in block.chunks_exact(CHANNEL_COUNT) {
+    for pair in block.as_chunks::<CHANNEL_COUNT>().0 {
         let l = pair[0].abs();
         let r = pair[1].abs();
         if l > left {

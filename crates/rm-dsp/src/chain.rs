@@ -159,7 +159,7 @@ impl DspChain {
     pub fn process_trigger(&mut self, samples: &[f32]) -> bool {
         self.trigger
             .as_mut()
-            .map_or(false, |trigger| trigger.process_interleaved(samples))
+            .is_some_and(|trigger| trigger.process_interleaved(samples))
     }
 
     /// Runs the whole chain in place on an interleaved stereo buffer.

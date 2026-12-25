@@ -129,7 +129,7 @@ impl Limiter {
         if !self.enabled {
             return;
         }
-        for frame in samples.chunks_exact_mut(CHANNELS) {
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
             let mut peak = 0.0_f32;
             for sample in &*frame {
                 let abs = sample.abs();

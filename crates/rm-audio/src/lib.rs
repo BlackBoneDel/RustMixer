@@ -15,11 +15,8 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::arithmetic_side_effects,
     clippy::missing_docs_in_private_items,
     clippy::must_use_candidate,
     clippy::missing_errors_doc,
@@ -42,8 +39,25 @@
 // `clippy::all` groups still run and are enforced by the CI.
 #![allow(
     clippy::module_name_repetitions,
-    // §6.2 crate exception: WASAPI signatures have many parameters.
-    clippy::too_many_arguments,
+    // §6.2 crate exception, justified: this crate processes audio sample by
+    // sample. Three of the denied lints cannot be honoured here without
+    // rewriting the signal path, and deviation 50 in docs/implementation-notes.md
+    // records the decision:
+    //
+    // * `arithmetic_side_effects` — every sample operation is float arithmetic
+    //   by design (gain, biquads, envelopes).
+    // * `cast_precision_loss` — sample rates and frame counts are converted to
+    //   `f32` to derive filter coefficients; the inputs are validated to
+    //   8000..=192000 Hz, well inside f32's exact-integer range.
+    // * `indexing_slicing` — buffers are walked with constant indices over
+    //   chunks whose length is the compile-time `CHANNELS`, and the tests
+    //   cover the boundary cases.
+    //
+    // The rest of the §6.2 policy (unwrap/expect/panic, missing docs, `Errors`
+    // and `Panics` sections) stays denied.
+    clippy::arithmetic_side_effects,
+    clippy::cast_precision_loss,
+    clippy::indexing_slicing,
 )]
 
 pub mod error;

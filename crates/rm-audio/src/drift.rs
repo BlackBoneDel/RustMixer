@@ -626,7 +626,7 @@ mod tests {
                     }
                 },
             );
-            for frame in out.chunks_exact(STEREO_CHANNELS) {
+            for frame in out.as_chunks::<STEREO_CHANNELS>().0 {
                 peak = peak.max(frame[0].abs());
                 if previous <= 0.0 && frame[0] > 0.0 {
                     crossings += 1;

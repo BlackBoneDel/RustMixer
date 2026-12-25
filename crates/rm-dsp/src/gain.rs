@@ -192,7 +192,7 @@ impl Gain {
     /// A trailing partial frame (only possible with malformed input) is left
     /// untouched.
     pub fn process_interleaved(&mut self, samples: &mut [f32]) {
-        for frame in samples.chunks_exact_mut(CHANNELS) {
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
             let gain = self.next_gain();
             for sample in frame {
                 *sample *= gain;

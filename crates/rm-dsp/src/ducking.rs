@@ -105,7 +105,7 @@ impl DuckingTrigger {
     pub fn process_interleaved(&mut self, samples: &[f32]) -> bool {
         let mut sum_sq = 0.0_f32;
         let mut count = 0_usize;
-        for frame in samples.chunks_exact(CHANNELS) {
+        for frame in samples.as_chunks::<CHANNELS>().0 {
             for sample in frame {
                 sum_sq += *sample * *sample;
             }
@@ -279,7 +279,7 @@ impl DuckingTarget {
         if !self.enabled {
             return;
         }
-        for frame in samples.chunks_exact_mut(CHANNELS) {
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
             self.advance(trigger_active);
             for sample in frame.iter_mut() {
                 *sample *= self.gain;

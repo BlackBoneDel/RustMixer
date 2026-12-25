@@ -180,7 +180,7 @@ impl DeEsser {
         if !self.enabled {
             return;
         }
-        for frame in samples.chunks_exact_mut(CHANNELS) {
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
             // A chunk of `CHANNELS` (2) always splits into exactly two samples,
             // so the pattern binds both channels without indexing (§6.2 denies
             // `clippy::indexing_slicing`). A trailing partial chunk is ignored.
