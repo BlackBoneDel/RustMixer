@@ -45,7 +45,10 @@ cargo build --release --workspace --all-features
 
 The same five commands run on every push in
 [`.github/workflows/windows.yml`](.github/workflows/windows.yml)
-(`windows-latest`, `x86_64-pc-windows-msvc`); the job uploads
+(`windows-latest`, `x86_64-pc-windows-msvc`). All five gate the build —
+`cargo clippy -- -D warnings` included, so the §6.2 lint policy cannot regress
+unnoticed — and a failing step publishes its compiler diagnostics as an issue.
+The job uploads
 `rustmixer.exe` and `rm-watchdog.exe`, and a tag `v*` (or the
 `workflow_dispatch` `release_tag` input) publishes them as a GitHub release
 together with the portable zip (`--portable` disables the Stream Bus, §0.7)

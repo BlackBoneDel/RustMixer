@@ -100,8 +100,11 @@ jobs:
         continue-on-error: true
         run: cargo fmt --all --check
 
+      # §6.8 pre-commit checklist. This step is binding: it fails the job when
+      # `cargo clippy --workspace --all-features -- -D warnings` fails, so the
+      # §6.2 lint policy cannot regress unnoticed (deviation 50 in
+      # docs/implementation-notes.md).
       - name: cargo clippy
-        continue-on-error: true
         run: |
           $log = "clippy.log"
           cargo clippy --workspace --all-features --keep-going -- -D warnings *>&1 | Tee-Object -FilePath $log
