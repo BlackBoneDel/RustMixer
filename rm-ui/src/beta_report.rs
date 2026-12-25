@@ -200,9 +200,10 @@ pub fn default_report_path(paths: &RustMixerPaths, now: SystemTime) -> PathBuf {
     let secs = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    paths
-        .logs
-        .join(format!("beta-report-{}.md", format_timestamp_utc(secs).replace(['-', ':', ' '], "-")))
+    paths.logs.join(format!(
+        "beta-report-{}.md",
+        format_timestamp_utc(secs).replace(['-', ':', ' '], "-")
+    ))
 }
 
 /// Counts the `*.toml` profile files in `dir` (0 when the directory is absent).
@@ -354,7 +355,11 @@ pub fn render_markdown(report: &BetaReport) -> String {
     }
     lines.push(format!(
         "- [INFO] Feature `process-loopback` compilada: {}",
-        if report.loopback_feature_compiled { "sí" } else { "no" }
+        if report.loopback_feature_compiled {
+            "sí"
+        } else {
+            "no"
+        }
     ));
     lines.push(format!(
         "- [INFO] Dispositivo Monitor Bus: {}",
@@ -371,8 +376,7 @@ pub fn render_markdown(report: &BetaReport) -> String {
         );
     } else {
         lines.push(
-            "- [AVISO] Handler de `DefaultDeviceChanged` NO registrado en esta sesión."
-                .to_owned(),
+            "- [AVISO] Handler de `DefaultDeviceChanged` NO registrado en esta sesión.".to_owned(),
         );
     }
     if ctx.engine_attached {
@@ -430,13 +434,13 @@ pub fn render_markdown(report: &BetaReport) -> String {
     match (report.profile_loads, &report.profile_error) {
         (Some(true), _) => {
             lines.push("- [OK] Perfil activo: se carga y se parsea correctamente.".to_owned());
-        }
+        },
         (Some(false), Some(error)) => lines.push(format!(
             "- [FALLO] Perfil activo: NO se pudo cargar ({error})."
         )),
         (Some(false), None) => {
             lines.push("- [FALLO] Perfil activo: NO se pudo cargar.".to_owned());
-        }
+        },
         (None, _) => lines.push(
             "- [INFO] Perfil activo: todavía no existe en disco (se creará al guardar ajustes)."
                 .to_owned(),
@@ -449,7 +453,9 @@ pub fn render_markdown(report: &BetaReport) -> String {
     if report.logs_dir_exists {
         lines.push("- [OK] Directorio de logs presente.".to_owned());
     } else {
-        lines.push("- [AVISO] Directorio de logs ausente (se creará en el próximo arranque).".to_owned());
+        lines.push(
+            "- [AVISO] Directorio de logs ausente (se creará en el próximo arranque).".to_owned(),
+        );
     }
     lines.push(format!(
         "- [INFO] Logs `crash.log` rotados conservados: {} (regla §4.7: últimos {MAX_CRASH_LOG_FILES}).",
@@ -467,9 +473,7 @@ pub fn render_markdown(report: &BetaReport) -> String {
     lines.push("## Distribución".to_owned());
     lines.push(String::new());
     if report.watchdog_present {
-        lines.push(
-            "- [OK] `rm-watchdog` presente junto al ejecutable principal.".to_owned(),
-        );
+        lines.push("- [OK] `rm-watchdog` presente junto al ejecutable principal.".to_owned());
     } else {
         lines.push(
             "- [AVISO] `rm-watchdog` NO encontrado junto al ejecutable (el `.msi` y el `.zip` lo incluyen; sin él no hay recuperación de crash)."
@@ -576,7 +580,10 @@ mod tests {
     fn timestamp_formats_the_epoch_and_known_dates() {
         assert_eq!(format_timestamp_utc(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(format_timestamp_utc(951_782_400), "2000-02-29 00:00:00 UTC");
-        assert_eq!(format_timestamp_utc(1_700_000_000), "2023-11-14 22:13:20 UTC");
+        assert_eq!(
+            format_timestamp_utc(1_700_000_000),
+            "2023-11-14 22:13:20 UTC"
+        );
     }
 
     #[test]
@@ -629,10 +636,8 @@ mod tests {
 
     #[test]
     fn write_beta_report_creates_the_file_on_disk() {
-        let base = std::env::temp_dir().join(format!(
-            "rustmixer-beta-write-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("rustmixer-beta-write-{}", std::process::id()));
         let destination = base.join("logs").join("beta-report.md");
         let written = write_beta_report(&fixture_context(), Some(&destination))
             .expect("the report must be written");

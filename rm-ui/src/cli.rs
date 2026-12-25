@@ -212,8 +212,8 @@ pub fn apply_autostart_action(
 )]
 mod tests {
     use super::{
-        apply_autostart_action, parse_args, parse_args_with_env, CliOptions, DISABLE_AUTOSTART_ARG,
-        ENABLE_AUTOSTART_ARG, MINIMIZED_ARG, BETA_REPORT_ENV,
+        apply_autostart_action, parse_args, parse_args_with_env, CliOptions, BETA_REPORT_ENV,
+        DISABLE_AUTOSTART_ARG, ENABLE_AUTOSTART_ARG, MINIMIZED_ARG,
     };
 
     #[test]
@@ -405,7 +405,10 @@ mod tests {
         let with_path = parse_args_with_env(std::iter::empty::<String>(), |key| {
             (key == BETA_REPORT_ENV).then(|| "C:/tmp/beta.md".to_owned())
         });
-        assert_eq!(with_path.beta_report, Some(Some("C:/tmp/beta.md".to_owned())));
+        assert_eq!(
+            with_path.beta_report,
+            Some(Some("C:/tmp/beta.md".to_owned()))
+        );
         // The explicit flag wins over the environment.
         let flag_wins = parse_args_with_env(["--beta-report"], |key| {
             (key == BETA_REPORT_ENV).then(|| "C:/tmp/other.md".to_owned())
