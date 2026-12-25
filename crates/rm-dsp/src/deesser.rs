@@ -181,12 +181,11 @@ impl DeEsser {
             return;
         }
         for frame in samples.as_chunks_mut::<CHANNELS>().0 {
-            // A chunk of `CHANNELS` (2) always splits into exactly two samples,
-            // so the pattern binds both channels without indexing (§6.2 denies
-            // `clippy::indexing_slicing`). A trailing partial chunk is ignored.
-            let [left, right] = frame else {
-                continue;
-            };
+            // `as_chunks_mut::<CHANNELS>()` yields arrays of exactly `CHANNELS`
+            // samples, so the pattern is irrefutable and binds both channels
+            // without indexing (§6.2 denies `clippy::indexing_slicing`). Any
+            // trailing partial chunk stays in the remainder and is ignored.
+            let [left, right] = frame;
             let mono = (*left + *right) * 0.5;
             // Transposed direct form II band-pass for the detector. The state is
             // destructured for the same reason as the frame.

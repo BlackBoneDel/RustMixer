@@ -104,9 +104,9 @@ jobs:
         continue-on-error: true
         run: |
           $log = "clippy.log"
-          cargo clippy --workspace --all-features -- -D warnings *>&1 | Tee-Object -FilePath $log
+          cargo clippy --workspace --all-features --keep-going -- -D warnings *>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) {
-            $errors = Get-Content $log | Select-String -Pattern "^error|^warning|-->" -Context 0,3 | Select-Object -First 200 | Out-String
+            $errors = Get-Content $log | Select-String -Pattern "^error|^warning|-->" -Context 0,3 | Select-Object -First 400 | Out-String
             $body = "``````n$errors``````"
             gh issue create --title "CI cargo clippy failure $env:GITHUB_RUN_ID" --body $body --repo $env:GITHUB_REPOSITORY
           }
