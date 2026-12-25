@@ -74,7 +74,7 @@ fn platform_cpu_percent() -> Option<f32> {
     let mut exited = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
-    let mut now = FILETIME::default();
+    let mut now: FILETIME;
     // SAFETY: every pointer targets a live stack `FILETIME` for the duration
     // of the call; `GetCurrentProcess` returns a pseudo-handle that must not
     // be closed. No pointers escape this function.
