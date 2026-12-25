@@ -344,7 +344,7 @@ fn session_thread_main(
             // Every 10 ticks (1 s) reconcile against the live session list so
             // sessions that ended without a notification are removed and the
             // UI receives `Disappeared`.
-            if ticks % SESSION_RECONCILE_EVERY_TICKS == 0 {
+            if ticks.is_multiple_of(SESSION_RECONCILE_EVERY_TICKS) {
                 if let Some(manager) = &manager {
                     manager.reconcile();
                 }
@@ -378,8 +378,8 @@ mod windows_impl {
     //! §0.5). The module never touches Slint and never blocks in a callback.
 
     use super::{
-        appeared_event, appeared_events, default_device_changed_event, is_obs_executable,
-        try_send_event, SessionDescriptor, SessionRegistry,
+        appeared_events, default_device_changed_event, is_obs_executable, try_send_event,
+        SessionDescriptor, SessionRegistry,
     };
     use crate::error::AudioError;
     use crate::types::{BusKind, SessionEvent, SessionGuid, SessionId};
@@ -521,7 +521,12 @@ mod windows_impl {
         /// Initializes COM in the multithreaded apartment (MTA).
         ///
         /// Returns `Ok(guard)` on `S_OK` or `S_FALSE` (already initialized on
-        /// this thread). Any other HRESULT becomes [`AudioError::ComInit`].
+        /// this thread).
+        ///
+        /// # Errors
+        ///
+        /// Returns [`AudioError::ComInit`] for any HRESULT other than `S_OK`
+        /// and `S_FALSE`.
         pub fn init_mta() -> Result<Self, AudioError> {
             // SAFETY: `CoInitializeEx` is the documented COM entry point. The
             // second parameter selects the multithreaded apartment, which the
@@ -830,6 +835,10 @@ mod windows_impl {
     }
 
     /// Extracts the id of a descriptor for diagnostics.
+    ///
+    /// §6.2 exception: the callers are the diagnostics tests, which
+    /// `cargo clippy` does not analyse, so the function looks unused.
+    #[allow(dead_code)]
     #[must_use]
     pub fn session_id_of(descriptor: &SessionDescriptor) -> SessionId {
         descriptor.id

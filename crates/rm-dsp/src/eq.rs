@@ -39,10 +39,15 @@ pub const MAX_Q: f32 = 20.0;
 /// Normalised biquad coefficients (`a0` already divided out).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct BiquadCoeffs {
+    /// Numerator coefficient for the current sample.
     b0: f32,
+    /// Numerator coefficient for the previous sample.
     b1: f32,
+    /// Numerator coefficient for the sample before that.
     b2: f32,
+    /// Denominator coefficient for the previous output sample.
     a1: f32,
+    /// Denominator coefficient for the output sample before that.
     a2: f32,
 }
 
@@ -62,6 +67,7 @@ impl BiquadCoeffs {
 /// One stereo biquad section with its own filter state (transposed DF-II).
 #[derive(Debug, Clone, Copy)]
 struct Biquad {
+    /// Coefficients of this section.
     coeffs: BiquadCoeffs,
     /// State for the left channel: (z1, z2).
     left: [f32; 2],
@@ -72,6 +78,7 @@ struct Biquad {
 }
 
 impl Biquad {
+    /// Builds a section from its coefficients; `bypass` passes audio unchanged.
     fn new(coeffs: BiquadCoeffs, bypass: bool) -> Self {
         Self {
             coeffs,
@@ -236,7 +243,7 @@ impl Eq {
         if !self.enabled {
             return;
         }
-        for frame in samples.chunks_exact_mut(CHANNELS) {
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
             let mut left = frame[0];
             let mut right = frame[1];
             for band in &mut self.bands {

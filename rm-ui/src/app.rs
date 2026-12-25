@@ -140,13 +140,24 @@ pub struct UiLabels {
 #[derive(Clone)]
 pub struct DeviceRestartSink {
     /// `AudioEngine::on_default_device_changed`: default device moved.
-    on_default_changed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    on_default_changed: DefaultDeviceHandler,
     /// `AudioEngine::set_monitor_device`: explicit device chosen by the user.
-    set_monitor: Arc<dyn Fn(&str) + Send + Sync>,
+    set_monitor: MonitorDeviceSetter,
     /// `AudioEngine::set_stream_device`: Stream Bus device chosen by the user
     /// (`None` = the `"RustMixer Stream"` virtual device, §0.10).
-    set_stream: Arc<dyn Fn(Option<&str>) + Send + Sync>,
+    set_stream: StreamDeviceSetter,
 }
+
+/// Applies a system-default-device change; returns `true` when the engine asked
+/// the render client to restart.
+type DefaultDeviceHandler = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Points the Monitor Bus at an explicit endpoint id (empty = system default).
+type MonitorDeviceSetter = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Points the Stream Bus at an explicit endpoint id, or at the virtual device
+/// when `None`.
+type StreamDeviceSetter = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
 impl DeviceRestartSink {
     /// Wraps the default-device handler; the explicit setter is a no-op.
@@ -430,6 +441,10 @@ pub struct ProfileRecovery {
     pub crash_dump: Option<PathBuf>,
 }
 
+// §6.2 exception: several accessors of this model are called by the unit
+// tests and by the Slint handlers only, which `cargo clippy` does not analyse
+// (no `--all-targets`).
+#[allow(dead_code)]
 impl AppState {
     /// Builds the state from `paths`, loading (or defaulting) `profile_name`.
     ///
@@ -1716,7 +1731,7 @@ impl AppState {
         self.set_master_volume("Monitor", loaded.master_monitor_vol);
         self.set_master_volume("Stream", loaded.master_stream_vol);
         let mut ordered: Vec<&ChannelProfile> = loaded.channels.values().collect();
-        ordered.sort_by(|a, b| a.order.cmp(&b.order));
+        ordered.sort_by_key(|channel| channel.order);
         self.channels = ordered
             .into_iter()
             .map(|channel| ChannelViewModel::from_profile(channel, "Unknown"))
@@ -1939,9 +1954,7 @@ impl AppState {
     /// Returns `false` for an unsupported tag (no change) so a stray callback
     /// argument cannot leave the profile with a language the UI cannot load.
     pub fn set_ui_language(&mut self, language: &str) -> bool {
-        let supported = crate::config_bridge::SUPPORTED_LANGUAGES
-            .iter()
-            .any(|tag| *tag == language);
+        let supported = crate::config_bridge::SUPPORTED_LANGUAGES.contains(&language);
         if !supported {
             return false;
         }
@@ -2583,6 +2596,9 @@ pub fn percent_text(volume: f32) -> String {
 
 /// Floor of the VU meter scale, in dBFS (§0.6). Values at or below it fill
 /// none of the meter bar.
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 pub const METER_FLOOR_DBFS: f32 = -60.0;
 
 /// Converts a linear peak (0.0..=1.0 from the engine's `AtomicF32`) to dBFS.
@@ -2605,6 +2621,9 @@ pub fn linear_to_dbfs(linear: f32) -> f32 {
 /// The bar spans [`METER_FLOOR_DBFS`] (-60 dBFS) to 0 dBFS; values below the
 /// floor (including -∞) fill nothing and values above 0 dBFS fill the bar
 /// completely.
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 #[must_use]
 pub fn dbfs_to_fraction(dbfs: f32) -> f32 {
     if !dbfs.is_finite() {

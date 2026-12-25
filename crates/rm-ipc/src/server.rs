@@ -348,7 +348,8 @@ mod pipe_loop {
                 }
                 Err(error) => {
                     if !notified {
-                        notified = true;
+                        // `notified` is not set here: the thread returns on the
+                        // next line, and the `Ok` arm owns the flag from then on.
                         let _ = ready.send(Err(error));
                         return;
                     }

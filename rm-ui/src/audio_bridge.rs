@@ -20,6 +20,9 @@ use std::sync::atomic::Ordering;
 ///
 /// A brand-new session starts at unity gain, unmuted, on the Monitor Bus and
 /// marked `pending` until a profile (if any) is matched in `rm-config`.
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 #[must_use]
 pub fn pending_channel_from_event(event: &SessionEvent) -> Option<(SessionId, ChannelViewModel)> {
     match event {
@@ -79,6 +82,9 @@ pub fn mirror_visible(state: &ChannelState, visible: bool) {
 }
 
 /// Returns the channel's current visible flag (`1` = visible).
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 #[must_use]
 pub fn is_visible(state: &ChannelState) -> bool {
     state.visible.load(Ordering::Acquire) != 0

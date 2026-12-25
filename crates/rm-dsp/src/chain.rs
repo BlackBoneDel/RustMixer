@@ -120,10 +120,9 @@ impl DspChain {
             "compressor" => self.compressor.set_enabled(enabled),
             "eq" => self.eq.set_enabled(enabled),
             "deesser" => self.deesser.set_enabled(enabled),
-            "gain" => {
-                if !enabled {
-                    let _ = self.gain.set_target_linear(1.0);
-                }
+            // Only a bypass resets the gain to unity; enabling keeps the target.
+            "gain" if !enabled => {
+                let _ = self.gain.set_target_linear(1.0);
             }
             _ => {}
         }
@@ -158,10 +157,9 @@ impl DspChain {
     /// Returns the channel's current trigger state (`false` when the channel
     /// is not configured as a trigger).
     pub fn process_trigger(&mut self, samples: &[f32]) -> bool {
-        match &mut self.trigger {
-            Some(trigger) => trigger.process_interleaved(samples),
-            None => false,
-        }
+        self.trigger
+            .as_mut()
+            .is_some_and(|trigger| trigger.process_interleaved(samples))
     }
 
     /// Runs the whole chain in place on an interleaved stereo buffer.

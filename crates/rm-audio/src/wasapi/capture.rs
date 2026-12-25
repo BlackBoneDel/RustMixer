@@ -18,6 +18,9 @@
 ///
 /// `VAD\Process_Loopback` is the documented device-interface path suffix that
 /// `ActivateAudioInterfaceAsync` accepts for per-process capture.
+// §6.2 exception: documented constant, used by the tests and by callers that
+// build the activation path; `cargo clippy` does not analyse the tests.
+#[allow(dead_code)]
 pub const PROCESS_LOOPBACK_DEVICE_PATH: &str = "VAD\\Process_Loopback";
 
 /// UTF-16, NUL-terminated form of [`PROCESS_LOOPBACK_DEVICE_PATH`].
@@ -59,6 +62,10 @@ impl ProcessLoopbackTarget {
 }
 
 /// Returns `true` when the build number supports process loopback.
+///
+/// §6.2 exception: called by the tests and by the diagnostics surface, which
+/// `cargo clippy` does not analyse, so it looks unused.
+#[allow(dead_code)]
 #[must_use]
 pub fn build_supports_process_loopback(build_number: u32) -> bool {
     build_number >= MIN_BUILD_PROCESS_LOOPBACK
@@ -73,7 +80,7 @@ mod windows_impl {
         PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
     };
     use crate::error::AudioError;
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::sync::{Arc, Mutex};
     use windows::core::{implement, Interface, Ref, Result as WinResult};
     use windows::Win32::Media::Audio::{
         ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
@@ -91,8 +98,11 @@ mod windows_impl {
 
     /// Shared slot written by the completion handler and read by the activating
     /// thread.
+    ///
+    /// Crate-visible because [`ActivationHandler::new`] takes it: a public
+    /// function cannot expose a private type.
     #[derive(Debug, Default)]
-    struct ActivationOutcome {
+    pub struct ActivationOutcome {
         /// Result of `GetActivateResult`: `Ok(IAudioClient)` or an HRESULT.
         result: Mutex<Option<WinResult<IAudioClient>>>,
     }
@@ -233,6 +243,13 @@ mod windows_impl {
             },
         };
 
+        // §6.2 exception: `ActivationOutcome` holds a `Mutex<Option<..>>` over
+        // a COM interface pointer, which is neither `Send` nor `Sync` by the
+        // compiler's rules. The `Arc` is required: the completion handler is
+        // handed to COM as an *agile* object (§0.5, §8.2), so Windows may call
+        // `ActivateCompleted` on another thread, and the handler's `Send`/`Sync`
+        // impls above carry the `// SAFETY:` justification for exactly that.
+        #[allow(clippy::arc_with_non_send_sync)]
         let outcome = Arc::new(ActivationOutcome::default());
         let handler: IActivateAudioInterfaceCompletionHandler =
             ActivationHandler::new(Arc::clone(&outcome)).into();
@@ -345,6 +362,10 @@ mod windows_impl {
 
     /// Unused import guard for `AUDCLNT_SHAREMODE_SHARED`, which the caller
     /// will pass to `IAudioClient::Initialize` for the loopback stream.
+    ///
+    /// §6.2 exception: exercised by the tests only, which `cargo clippy` does
+    /// not analyse, so it looks unused.
+    #[allow(dead_code)]
     pub fn loopback_share_mode() -> windows::Win32::Media::Audio::AUDCLNT_SHAREMODE {
         AUDCLNT_SHAREMODE_SHARED
     }

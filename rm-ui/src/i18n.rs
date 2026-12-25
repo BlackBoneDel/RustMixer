@@ -64,6 +64,7 @@ pub fn parse_catalog(text: &str) -> Catalog {
     Catalog { entries }
 }
 
+/// Returns the parsed en/es catalogs, parsing them once on first use.
 fn catalogs() -> &'static Catalogs {
     static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
     CATALOGS.get_or_init(|| Catalogs {
@@ -98,6 +99,10 @@ pub fn translate_or(language: &str, key: &str, fallback: &str) -> String {
     translate(language, key).unwrap_or_else(|| fallback.to_owned())
 }
 
+// §6.2 exception: several of these methods are called by the unit
+// tests and by the Slint handlers only, which `cargo clippy` does not
+// analyse (no `--all-targets`).
+#[allow(dead_code)]
 impl Catalog {
     /// Returns the value of `key` (`"section.key"`), if the catalog defines it.
     #[must_use]

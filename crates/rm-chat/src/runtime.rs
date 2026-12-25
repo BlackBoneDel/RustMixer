@@ -181,7 +181,7 @@ fn chat_thread_main(
 
         loop {
             if stop.load(Ordering::Acquire) != 0 {
-                let _ = tokio::task::block_in_place(|| transport.close());
+                tokio::task::block_in_place(|| transport.close());
                 let _ = events.try_send(ChatEvent::Disconnected {
                     reason: "chat stopped".to_owned(),
                 });

@@ -299,6 +299,15 @@ fn capture_thread_main(
     }
 }
 
+/// Runs the process-loopback capture loop for `pid` on the calling thread.
+///
+/// Blocks until `stop` is set, pushing interleaved stereo frames into
+/// `producer` as the capture endpoint delivers them (§0.5 thread #3).
+///
+/// # Errors
+///
+/// Returns [`AudioError`] when the loopback device cannot be activated or the
+/// capture client cannot be initialised.
 #[cfg(all(windows, feature = "process-loopback"))]
 fn run_windows_capture(
     pid: u32,
@@ -309,11 +318,9 @@ fn run_windows_capture(
         activate_process_loopback, drain_capture, ProcessLoopbackTarget,
     };
     use windows::Win32::Media::Audio::{
-        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient,
-        WAVEFORMATEX,
+        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX,
     };
     use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
-    use windows::Win32::Media::Audio::IAudioClient;
 
     let client = activate_process_loopback(ProcessLoopbackTarget::new(pid))?;
 

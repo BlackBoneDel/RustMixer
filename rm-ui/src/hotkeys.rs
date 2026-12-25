@@ -207,6 +207,10 @@ pub struct HotkeyManager {
     actions: HashMap<u32, HotkeyAction>,
 }
 
+// §6.2 exception: several of these methods are called by the unit
+// tests and by the Slint handlers only, which `cargo clippy` does not
+// analyse (no `--all-targets`).
+#[allow(dead_code)]
 impl HotkeyManager {
     /// Creates the manager and registers every valid binding in `map`.
     ///

@@ -18,7 +18,9 @@
 //!   the loop keeps watching (`anyhow` is the binary-level error type, §4.1).
 //! - The restore must complete in under 2 seconds (§0.9).
 
-use anyhow::{Context, Result};
+// `Context` is imported by the `windows_impl` module, which is the only
+// place that calls `.context(..)`.
+use anyhow::Result;
 use std::time::Duration;
 
 /// How often the watchdog probes the control pipe, in milliseconds.

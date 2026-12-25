@@ -50,11 +50,15 @@ pub struct DeEsser {
     threshold_db: f32,
     /// Sample rate in Hz (for coefficient updates).
     sample_rate_hz: u32,
-    /// Band-pass biquad coefficients for the detector.
+    /// Band-pass biquad coefficient `b0` for the detector.
     b0: f32,
+    /// Band-pass biquad coefficient `b1` for the detector.
     b1: f32,
+    /// Band-pass biquad coefficient `b2` for the detector.
     b2: f32,
+    /// Band-pass biquad coefficient `a1` for the detector.
     a1: f32,
+    /// Band-pass biquad coefficient `a2` for the detector.
     a2: f32,
     /// Detector filter state (mono sum of the stereo frame).
     state: [f32; 2],
@@ -176,12 +180,19 @@ impl DeEsser {
         if !self.enabled {
             return;
         }
-        for frame in samples.chunks_exact_mut(CHANNELS) {
-            let mono = (frame[0] + frame[1]) * 0.5;
-            // Transposed direct form II band-pass for the detector.
-            let band = self.b0 * mono + self.state[0];
-            self.state[0] = self.b1 * mono - self.a1 * band + self.state[1];
-            self.state[1] = self.b2 * mono - self.a2 * band;
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
+            // `as_chunks_mut::<CHANNELS>()` yields arrays of exactly `CHANNELS`
+            // samples, so the pattern is irrefutable and binds both channels
+            // without indexing (§6.2 denies `clippy::indexing_slicing`). Any
+            // trailing partial chunk stays in the remainder and is ignored.
+            let [left, right] = frame;
+            let mono = (*left + *right) * 0.5;
+            // Transposed direct form II band-pass for the detector. The state is
+            // destructured for the same reason as the frame.
+            let [state0, state1] = &mut self.state;
+            let band = self.b0 * mono + *state0;
+            *state0 = self.b1 * mono - self.a1 * band + *state1;
+            *state1 = self.b2 * mono - self.a2 * band;
 
             let level_db = if band.abs() > 1.0e-9 {
                 20.0 * band.abs().log10()

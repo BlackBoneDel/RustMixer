@@ -30,10 +30,7 @@ pub fn executable_path_for_pid(pid: u32) -> String {
 #[must_use]
 pub fn file_name_of(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['/', '\\']);
-    match trimmed.rsplit(['/', '\\']).next() {
-        Some(name) => name,
-        None => "",
-    }
+    trimmed.rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
 /// Returns the file name of `path` without its extension.

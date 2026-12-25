@@ -26,6 +26,10 @@ pub const RENDER_RETRY_DELAY_MS: u64 = 1_000;
 pub const RENDER_BUFFER_FRAMES: u32 = crate::types::BUFFER_FRAMES;
 
 /// Frame count of a render block as `usize`, saturating on 16-bit targets.
+///
+/// §6.2 exception: called by the mixer and the tests through the public
+/// re-export; unused in this particular compilation unit.
+#[allow(dead_code)]
 #[must_use]
 pub fn render_buffer_frames_usize() -> usize {
     usize::try_from(RENDER_BUFFER_FRAMES).unwrap_or(0)
@@ -337,6 +341,10 @@ mod windows_impl {
         }
 
         /// Returns the endpoint buffer length in frames.
+        ///
+        /// §6.2 exception: part of the endpoint surface the tests exercise,
+        /// which `cargo clippy` does not analyse.
+        #[allow(dead_code)]
         #[must_use]
         pub fn buffer_frames(&self) -> u32 {
             self.buffer_frames
@@ -350,6 +358,11 @@ mod windows_impl {
         /// # Errors
         ///
         /// Returns [`AudioError::RenderClient`] for any failing WASAPI call.
+        ///
+        /// §6.2 exception: the render loop calls [`Self::render_once_with`]
+        /// directly, so this convenience wrapper is exercised by the tests
+        /// only and `cargo clippy` does not analyse test targets.
+        #[allow(dead_code)]
         pub fn render_once(
             &self,
             source: &mut dyn RenderSource,
@@ -540,6 +553,10 @@ pub use non_windows::RenderClient;
 
 /// The exact 48 kHz stereo f32 format requested from WASAPI, exposed on all
 /// hosts for documentation and tests.
+///
+/// §6.2 exception: called by the tests only, which `cargo clippy` does not
+/// analyse, so it looks unused.
+#[allow(dead_code)]
 #[must_use]
 pub fn internal_format_description() -> &'static str {
     "48000 Hz, stereo, 32-bit float IEEE (shared mode, event-driven)"
@@ -675,6 +692,10 @@ mod non_windows {
 
 /// `WAVE_FORMAT_EXTENSIBLE` helper: returns the 16-byte channel mask suffix
 /// used for a stereo pair (front left + front right).
+///
+/// §6.2 exception: called by the tests and by the `WAVE_FORMAT_EXTENSIBLE`
+/// path on the other build, so it is unused in this compilation.
+#[allow(dead_code)]
 #[must_use]
 pub fn stereo_channel_mask() -> u32 {
     0x1 | 0x2

@@ -220,10 +220,10 @@ impl ChatClient {
                     self.last_error.clone_from(&reason);
                     return Err(ChatError::Handshake(reason));
                 }
-                IrcCommand::Join { channel } => {
-                    if !channel.is_empty() && !self.joined.contains(channel) {
-                        self.joined.push(channel.clone());
-                    }
+                IrcCommand::Join { channel }
+                    if !channel.is_empty() && !self.joined.contains(channel) =>
+                {
+                    self.joined.push(channel.clone());
                 }
                 _ => {}
             }

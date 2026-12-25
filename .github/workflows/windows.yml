@@ -100,10 +100,19 @@ jobs:
         continue-on-error: true
         run: cargo fmt --all --check
 
+      # §6.8 pre-commit checklist. This step is binding: it fails the job when
+      # `cargo clippy --workspace --all-features -- -D warnings` fails, so the
+      # §6.2 lint policy cannot regress unnoticed (deviation 50 in
+      # docs/implementation-notes.md).
       - name: cargo clippy
-        continue-on-error: true
         run: |
-          cargo clippy --workspace --all-features -- -D warnings *>&1 | Tee-Object -FilePath clippy.log | Select-String -Pattern "^error|^warning|-->" | Select-Object -First 100 | Out-String | Write-Host
+          $log = "clippy.log"
+          cargo clippy --workspace --all-features --keep-going -- -D warnings *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $errors = Get-Content $log | Select-String -Pattern "^error|^warning|-->" -Context 0,3 | Select-Object -First 400 | Out-String
+            $body = "``````n$errors``````"
+            gh issue create --title "CI cargo clippy failure $env:GITHUB_RUN_ID" --body $body --repo $env:GITHUB_REPOSITORY
+          }
 
   release:
     needs: build

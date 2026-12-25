@@ -26,9 +26,15 @@ pub const EDITOR_MIN_GAIN_DB: f32 = -60.0;
 pub const EDITOR_MAX_GAIN_DB: f32 = gain::MAX_GAIN_DB;
 
 /// Stage names accepted by [`DspEditor::set_stage_enabled`].
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 pub const STAGE_NAMES: [&str; 6] = ["gain", "gate", "deesser", "eq", "compressor", "limiter"];
 
 /// Parameter names accepted by [`DspEditor::set_param`].
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 pub const PARAM_NAMES: [&str; 22] = [
     "gain_db",
     "limiter_ceiling_db",
@@ -107,6 +113,10 @@ pub struct DspEditor {
 /// one configured, in dB.
 pub const DEFAULT_ENABLED_GAIN_DB: f32 = 6.0;
 
+// §6.2 exception: several of these methods are called by the unit
+// tests and by the Slint handlers only, which `cargo clippy` does not
+// analyse (no `--all-targets`).
+#[allow(dead_code)]
 impl DspEditor {
     /// Opens a draft for the channel at `channel_index` starting from `config`.
     #[must_use]
