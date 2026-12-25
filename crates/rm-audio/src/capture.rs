@@ -205,13 +205,13 @@ impl CaptureController {
                 self.workers.insert(session_id, worker);
                 self.last_error = None;
                 true
-            }
+            },
             Err(error) => {
                 self.hub.unregister(session_id);
                 self.last_error = Some(error.to_string());
                 tracing::warn!(%error, ?session_id, pid, "capture worker did not start");
                 false
-            }
+            },
         }
     }
 
@@ -224,7 +224,7 @@ impl CaptureController {
             Some(worker) => {
                 worker.stop();
                 true
-            }
+            },
             None => false,
         }
     }
@@ -285,7 +285,7 @@ fn capture_thread_main(
             Ok(()) => tracing::debug!(?session_id, pid, "capture worker finished"),
             Err(error) => {
                 tracing::warn!(%error, ?session_id, pid, "capture worker stopped with an error");
-            }
+            },
         }
         crate::wasapi::render::RenderClient::leave_mmcss_audio(mmcss);
     }
@@ -314,9 +314,7 @@ fn run_windows_capture(
     producer: &CaptureProducer,
     stop: &Arc<AtomicU32>,
 ) -> Result<(), AudioError> {
-    use crate::wasapi::capture::{
-        activate_process_loopback, drain_capture, ProcessLoopbackTarget,
-    };
+    use crate::wasapi::capture::{activate_process_loopback, drain_capture, ProcessLoopbackTarget};
     use windows::Win32::Media::Audio::{
         AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX,
     };
@@ -358,12 +356,12 @@ fn run_windows_capture(
             let _ = producer.push_interleaved(samples);
         }) {
             Ok(0) => std::thread::sleep(std::time::Duration::from_millis(CAPTURE_POLL_MS)),
-            Ok(_) => {}
+            Ok(_) => {},
             Err(error) => {
                 // The captured process probably exited; leave the loop cleanly.
                 last_error = Some(error);
                 break;
-            }
+            },
         }
     }
     // SAFETY: `client` is live and was started above.
@@ -390,7 +388,10 @@ mod tests {
 
     #[test]
     fn default_ring_capacity_matches_the_mixer_default() {
-        assert_eq!(default_ring_capacity(), crate::mixer::DEFAULT_CAPTURE_RING_FRAMES);
+        assert_eq!(
+            default_ring_capacity(),
+            crate::mixer::DEFAULT_CAPTURE_RING_FRAMES
+        );
     }
 
     #[test]
@@ -440,7 +441,10 @@ mod tests {
         assert_eq!(controller.active_captures(), 0);
         // The zero-pid session must be skipped before any start attempt, so it
         // registers no ring and records no failure.
-        assert!(controller.last_error().is_none(), "zero-pid session reached start()");
+        assert!(
+            controller.last_error().is_none(),
+            "zero-pid session reached start()"
+        );
         assert!(hub.active_captures().is_empty());
 
         // A real pid does reach start(), which fails on this host and records

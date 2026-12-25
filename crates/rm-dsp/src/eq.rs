@@ -308,7 +308,7 @@ impl Eq {
                 let a1 = -2.0 * cos_w0;
                 let a2 = 1.0 - alpha_q;
                 (b0, b1, b2, a0, a1, a2)
-            }
+            },
             EqFilterType::HighCut => {
                 let b0 = (1.0 - cos_w0) / 2.0;
                 let b1 = -(1.0 - cos_w0);
@@ -317,7 +317,7 @@ impl Eq {
                 let a1 = -2.0 * cos_w0;
                 let a2 = 1.0 - alpha_q;
                 (b0, b1, b2, a0, a1, a2)
-            }
+            },
             EqFilterType::LowShelf => {
                 let b0 = a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha_shelf);
                 let b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0);
@@ -326,7 +326,7 @@ impl Eq {
                 let a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0);
                 let a2 = (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha_shelf;
                 (b0, b1, b2, a0, a1, a2)
-            }
+            },
             EqFilterType::HighShelf => {
                 let b0 = a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha_shelf);
                 let b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0);
@@ -335,7 +335,7 @@ impl Eq {
                 let a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cos_w0);
                 let a2 = (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha_shelf;
                 (b0, b1, b2, a0, a1, a2)
-            }
+            },
             EqFilterType::Peak => {
                 let b0 = 1.0 + alpha_q * a;
                 let b1 = -2.0 * cos_w0;
@@ -344,7 +344,7 @@ impl Eq {
                 let a1 = -2.0 * cos_w0;
                 let a2 = 1.0 - alpha_q / a;
                 (b0, b1, b2, a0, a1, a2)
-            }
+            },
         };
 
         if a0.abs() < f32::EPSILON {
@@ -376,7 +376,7 @@ impl Eq {
     clippy::unwrap_used
 )]
 mod tests {
-    use super::{Eq, BAND_COUNT, MAX_FREQ_HZ, MIN_FREQ_HZ, MIN_GAIN_DB, MAX_GAIN_DB};
+    use super::{Eq, BAND_COUNT, MAX_FREQ_HZ, MAX_GAIN_DB, MIN_FREQ_HZ, MIN_GAIN_DB};
     use crate::error::DspError;
     use crate::types::{DspConfig, EqBand, EqFilterType};
 

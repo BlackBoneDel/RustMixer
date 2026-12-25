@@ -54,7 +54,7 @@ fn main() -> Result<()> {
         Err(error) => {
             tracing::warn!(%error, "control pipe never became reachable; staying idle");
             return Ok(());
-        }
+        },
     }
 
     // Phase 2: watch the pipe. When the pipe disappears, the mixer has exited
@@ -68,7 +68,7 @@ fn main() -> Result<()> {
             PipeState::Gone => {
                 tracing::warn!("control pipe disconnected; restoring session volumes");
                 break;
-            }
+            },
         }
     }
 
@@ -116,7 +116,7 @@ fn probe_pipe() -> PipeState {
             Err(error) => {
                 tracing::warn!(%error, "control pipe ping failed");
                 PipeState::Gone
-            }
+            },
         },
         Err(_) => PipeState::Gone,
     }
@@ -187,8 +187,8 @@ mod windows_impl {
                 .context("activate IAudioSessionManager2")?;
 
             // SAFETY: `manager` is live; the enumerator is owned by this scope.
-            let sessions = unsafe { manager.GetSessionEnumerator() }
-                .context("get session enumerator")?;
+            let sessions =
+                unsafe { manager.GetSessionEnumerator() }.context("get session enumerator")?;
 
             // SAFETY: `sessions` is live; `GetCount` has no pointer arguments.
             let count = unsafe { sessions.GetCount() }.context("count sessions")?;
@@ -201,7 +201,7 @@ mod windows_impl {
                     Err(error) => {
                         tracing::debug!(index, %error, "session skipped");
                         continue;
-                    }
+                    },
                 };
                 restore_one_session(&control);
             }
@@ -225,7 +225,7 @@ mod windows_impl {
             Err(error) => {
                 tracing::debug!(%error, "session has no ISimpleAudioVolume");
                 return;
-            }
+            },
         };
 
         let label = session_label(control);
@@ -257,7 +257,7 @@ mod windows_impl {
                 // SAFETY: `control2` is live; the PWSTR is owned by us.
                 let pid = unsafe { control2.GetProcessId() }.unwrap_or(0);
                 format!("pid {pid}")
-            }
+            },
             Err(_) => "unknown session".to_owned(),
         }
     }
@@ -285,15 +285,11 @@ mod tests {
 
     #[test]
     fn startup_wait_is_bounded_to_five_seconds() {
-        assert_eq!(
-            u64::from(STARTUP_PROBES) * POLL_INTERVAL_MS / 1_000,
-            5_u64
-        );
+        assert_eq!(u64::from(STARTUP_PROBES) * POLL_INTERVAL_MS / 1_000, 5_u64);
     }
 
     #[test]
     fn pipe_path_is_the_rm_ipc_path() {
         assert_eq!(PIPE_PATH, rm_ipc::PIPE_PATH);
     }
-
 }

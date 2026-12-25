@@ -144,7 +144,9 @@ struct PaletteFile {
 pub fn parse_hex_color(text: &str) -> Option<u32> {
     let digits = text.trim().strip_prefix('#').unwrap_or(text.trim());
     match digits.len() {
-        6 => u32::from_str_radix(digits, 16).ok().map(|rgb| 0xff00_0000 | rgb),
+        6 => u32::from_str_radix(digits, 16)
+            .ok()
+            .map(|rgb| 0xff00_0000 | rgb),
         8 => u32::from_str_radix(digits, 16).ok(),
         _ => None,
     }
@@ -167,13 +169,21 @@ pub fn parse_palette(text: &str) -> Result<ThemePalette, toml::de::Error> {
         if let Some(text) = value {
             match parse_hex_color(text) {
                 Some(color) => *slot = color,
-                None => tracing::warn!(token = name, value = text, "invalid palette colour; keeping default"),
+                None => tracing::warn!(
+                    token = name,
+                    value = text,
+                    "invalid palette colour; keeping default"
+                ),
             }
         }
     };
     apply(&mut palette.bg, &file.bg, "bg");
     apply(&mut palette.surface, &file.surface, "surface");
-    apply(&mut palette.surface_raised, &file.surface_raised, "surface_raised");
+    apply(
+        &mut palette.surface_raised,
+        &file.surface_raised,
+        "surface_raised",
+    );
     apply(&mut palette.border, &file.border, "border");
     apply(&mut palette.text, &file.text, "text");
     apply(&mut palette.text_muted, &file.text_muted, "text_muted");
@@ -196,12 +206,12 @@ pub fn load_custom_palette(path: &Path) -> ThemePalette {
             Err(error) => {
                 tracing::warn!(%error, path = %path.display(), "invalid palette.toml; using the dark palette");
                 ThemePalette::dark()
-            }
+            },
         },
         Err(error) => {
             tracing::warn!(%error, path = %path.display(), "palette.toml unreadable; using the dark palette");
             ThemePalette::dark()
-        }
+        },
     }
 }
 
@@ -235,7 +245,7 @@ pub fn resolve_palette(theme: &UiTheme, profile_dir: &Path) -> ThemePalette {
                 "System theme resolved from the Windows app-theme preference"
             );
             palette_for_system_theme(preference)
-        }
+        },
         UiTheme::Custom { palette_toml_path } => {
             let path = Path::new(palette_toml_path);
             let resolved = if path.is_absolute() {
@@ -244,7 +254,7 @@ pub fn resolve_palette(theme: &UiTheme, profile_dir: &Path) -> ThemePalette {
                 profile_dir.join(path)
             };
             load_custom_palette(&resolved)
-        }
+        },
     }
 }
 
@@ -337,7 +347,21 @@ mod tests {
         assert_eq!(light.accent, 0xff1e66f5);
         assert_ne!(dark.bg, light.bg);
         // Every token is opaque (alpha byte 0xFF).
-        for token in [dark.bg, dark.surface, dark.surface_raised, dark.border, dark.text, dark.text_muted, dark.accent, dark.meter_track, dark.meter_ok, dark.meter_warn, dark.meter_hot, dark.clip, dark.error] {
+        for token in [
+            dark.bg,
+            dark.surface,
+            dark.surface_raised,
+            dark.border,
+            dark.text,
+            dark.text_muted,
+            dark.accent,
+            dark.meter_track,
+            dark.meter_ok,
+            dark.meter_warn,
+            dark.meter_hot,
+            dark.clip,
+            dark.error,
+        ] {
             assert_eq!(token >> 24, 0xff);
         }
     }
@@ -354,10 +378,9 @@ mod tests {
 
     #[test]
     fn custom_palette_overrides_only_the_listed_tokens() {
-        let palette = parse_palette(
-            "bg = \"#010203\"\naccent = \"#aabbcc\"\nmeter_hot = \"#01020304\"\n",
-        )
-        .expect("palette");
+        let palette =
+            parse_palette("bg = \"#010203\"\naccent = \"#aabbcc\"\nmeter_hot = \"#01020304\"\n")
+                .expect("palette");
         assert_eq!(palette.bg, 0xff010203);
         assert_eq!(palette.accent, 0xffaabbcc);
         assert_eq!(palette.meter_hot, 0x01020304);
@@ -365,7 +388,8 @@ mod tests {
         assert_eq!(palette.surface, ThemePalette::dark().surface);
         assert_eq!(palette.error, ThemePalette::dark().error);
         // An invalid colour literal keeps the default for that token only.
-        let partial = parse_palette("bg = \"not-a-colour\"\ntext = \"#ffffff\"\n").expect("palette");
+        let partial =
+            parse_palette("bg = \"not-a-colour\"\ntext = \"#ffffff\"\n").expect("palette");
         assert_eq!(partial.bg, ThemePalette::dark().bg);
         assert_eq!(partial.text, 0xffffffff);
         // Broken TOML is an error.
@@ -393,8 +417,11 @@ mod tests {
                 .map_or(0, |d| d.as_nanos())
         ));
         std::fs::create_dir_all(&root).expect("temp dir");
-        std::fs::write(root.join("ocean.toml"), "bg = \"#001122\"\naccent = \"#00ffaa\"\n")
-            .expect("write palette");
+        std::fs::write(
+            root.join("ocean.toml"),
+            "bg = \"#001122\"\naccent = \"#00ffaa\"\n",
+        )
+        .expect("write palette");
         let custom = resolve_palette(
             &UiTheme::Custom {
                 palette_toml_path: "ocean.toml".to_owned(),
@@ -411,7 +438,10 @@ mod tests {
             &root,
         );
         assert_eq!(missing, ThemePalette::dark());
-        assert_eq!(load_custom_palette(&root.join("missing.toml")), ThemePalette::dark());
+        assert_eq!(
+            load_custom_palette(&root.join("missing.toml")),
+            ThemePalette::dark()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -437,7 +467,10 @@ mod tests {
         );
         if !cfg!(windows) {
             // Non-Windows hosts cannot read the registry: documented dark.
-            assert_eq!(rm_audio::system_theme_preference(), rm_audio::SystemTheme::Unknown);
+            assert_eq!(
+                rm_audio::system_theme_preference(),
+                rm_audio::SystemTheme::Unknown
+            );
             assert_eq!(
                 resolve_palette(&UiTheme::System, Path::new("/tmp/rm-theme-unused")),
                 ThemePalette::dark()

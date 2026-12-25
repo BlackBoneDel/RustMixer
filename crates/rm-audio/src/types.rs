@@ -154,7 +154,8 @@ impl ChannelState {
     /// Call from UI thread when the user moves the fader.
     #[inline]
     pub fn write_fader(&self, v: f32) {
-        self.fader_volume.store(v.clamp(0.0, 1.0), Ordering::Release);
+        self.fader_volume
+            .store(v.clamp(0.0, 1.0), Ordering::Release);
     }
 
     /// Returns true if this channel is muted. `Acquire` ordering.
@@ -507,11 +508,25 @@ mod tests {
             "",
             BusKind::Monitor,
         );
-        assert_eq!(state.fader_volume.load(std::sync::atomic::Ordering::Acquire), 1.0);
+        assert_eq!(
+            state
+                .fader_volume
+                .load(std::sync::atomic::Ordering::Acquire),
+            1.0
+        );
         assert_eq!(state.muted.load(std::sync::atomic::Ordering::Acquire), 0);
-        assert_eq!(state.clip_flag.load(std::sync::atomic::Ordering::Acquire), 0);
-        assert_eq!(state.vu_peak_l.load(std::sync::atomic::Ordering::Acquire), 0.0);
-        assert_eq!(state.vu_peak_r.load(std::sync::atomic::Ordering::Acquire), 0.0);
+        assert_eq!(
+            state.clip_flag.load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        assert_eq!(
+            state.vu_peak_l.load(std::sync::atomic::Ordering::Acquire),
+            0.0
+        );
+        assert_eq!(
+            state.vu_peak_r.load(std::sync::atomic::Ordering::Acquire),
+            0.0
+        );
         assert_eq!(state.visible.load(std::sync::atomic::Ordering::Acquire), 1);
     }
 }

@@ -70,7 +70,10 @@ impl OutputControl {
     /// changes arriving before the loop notices cause one re-open.
     #[must_use]
     pub fn request_restart(&self) -> u32 {
-        let next = self.restart_generation.load(Ordering::Acquire).wrapping_add(1);
+        let next = self
+            .restart_generation
+            .load(Ordering::Acquire)
+            .wrapping_add(1);
         self.restart_generation.store(next, Ordering::Release);
         next
     }
@@ -206,7 +209,7 @@ pub fn run_output_loop<O: OutputOpener, S: crate::wasapi::render::RenderSource>(
                 );
                 sleep(Duration::from_millis(REOPEN_RETRY_DELAY_MS));
                 continue;
-            }
+            },
         };
         control.note_opened(generation);
 
@@ -299,14 +302,14 @@ mod tests {
                         self.rendered.fetch_add(1, Ordering::AcqRel);
                     }
                     Err(AudioError::RenderClient(0x8889_0004))
-                }
+                },
                 Behaviour::RunUntilStopped => {
                     while !should_stop() {
                         source.render_block(&mut out, 2);
                         self.rendered.fetch_add(1, Ordering::AcqRel);
                     }
                     Ok(())
-                }
+                },
             }
         }
     }
@@ -402,7 +405,14 @@ mod tests {
         let opener = ScriptedOpener::new(vec![]);
         let mut source = CountingSource::default();
         let control = OutputControl::new();
-        run_output_loop(&opener, &mut source, &String::new, &control, &|| true, &no_sleep());
+        run_output_loop(
+            &opener,
+            &mut source,
+            &String::new,
+            &control,
+            &|| true,
+            &no_sleep(),
+        );
         assert!(opener.opened_devices().is_empty());
         assert_eq!(source.blocks.load(Ordering::Acquire), 0);
         assert_eq!(control.open_count(), 0);
@@ -436,7 +446,10 @@ mod tests {
         );
         // Every open asked for the default endpoint (empty id).
         assert_eq!(opener_for_hook.opened_devices().len(), 4);
-        assert!(opener_for_hook.opened_devices().iter().all(String::is_empty));
+        assert!(opener_for_hook
+            .opened_devices()
+            .iter()
+            .all(String::is_empty));
         assert_eq!(control.open_count(), 4);
         // The two periods of the second endpoint reached the same mix.
         assert_eq!(source.blocks.load(Ordering::Acquire), 4);
@@ -566,7 +579,10 @@ mod tests {
     fn the_poll_and_retry_periods_follow_the_spec() {
         assert_eq!(OUTPUT_POLL_MS, 10);
         assert_eq!(REOPEN_RETRY_DELAY_MS, 1_000);
-        assert_eq!(REOPEN_RETRY_DELAY_MS, crate::wasapi::render::RENDER_RETRY_DELAY_MS);
+        assert_eq!(
+            REOPEN_RETRY_DELAY_MS,
+            crate::wasapi::render::RENDER_RETRY_DELAY_MS
+        );
     }
 
     /// Records the delays the loop asks for and the device ids it opened.
@@ -642,7 +658,14 @@ mod tests {
             &no_sleep(),
         );
         let ids = devices.lock().expect("devices").clone();
-        assert_eq!(ids, vec!["device-0".to_owned(), "device-1".to_owned(), "device-2".to_owned()]);
+        assert_eq!(
+            ids,
+            vec![
+                "device-0".to_owned(),
+                "device-1".to_owned(),
+                "device-2".to_owned()
+            ]
+        );
     }
 
     #[test]
@@ -664,9 +687,10 @@ mod tests {
             &control,
             &move || stop_counter.load(Ordering::Acquire) >= 4,
             &move |duration| {
-                log_for_sleep
-                    .total_ms
-                    .fetch_add(usize::try_from(duration.as_millis()).unwrap_or(0), Ordering::AcqRel);
+                log_for_sleep.total_ms.fetch_add(
+                    usize::try_from(duration.as_millis()).unwrap_or(0),
+                    Ordering::AcqRel,
+                );
                 log_for_sleep.calls.fetch_add(1, Ordering::AcqRel);
             },
         );

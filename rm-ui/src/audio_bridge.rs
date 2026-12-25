@@ -70,9 +70,7 @@ pub fn mirror_fader(state: &ChannelState, volume: f32) {
 
 /// Mirrors a UI mute toggle into the engine's shared channel state (`1` = muted).
 pub fn mirror_mute(state: &ChannelState, muted: bool) {
-    state
-        .muted
-        .store(u32::from(muted), Ordering::Release);
+    state.muted.store(u32::from(muted), Ordering::Release);
 }
 
 /// Mirrors a UI visibility toggle into the engine's shared channel state
@@ -142,8 +140,8 @@ mod tests {
     #[test]
     fn fader_and_mute_writes_are_clamped_and_visible_to_the_audio_thread() {
         use super::{is_visible, mirror_fader, mirror_mute};
-        use std::sync::atomic::Ordering;
         use rm_audio::types::ChannelState;
+        use std::sync::atomic::Ordering;
 
         let state = ChannelState::new(
             SessionId::from_guid_str("g"),

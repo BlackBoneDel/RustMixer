@@ -47,11 +47,13 @@ impl PruneReport {
 #[must_use]
 // Calendar arithmetic on a value derived from the system clock is bounded by
 // the range of `SystemTime`; the division/modulo chain below cannot overflow.
-#[allow(clippy::arithmetic_side_effects, clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation
+)]
 pub fn format_timestamp(time: SystemTime) -> String {
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let seconds = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
     let secs_of_day = seconds % 86_400;
     let (year, month, day) = civil_from_days(days);
@@ -66,7 +68,11 @@ pub fn format_timestamp(time: SystemTime) -> String {
 ///
 /// All arithmetic below is bounded: the input is a day count derived from a
 /// `SystemTime`, so every intermediate value fits in `i64`/`u64`.
-#[allow(clippy::arithmetic_side_effects, clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation
+)]
 fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let z = days_since_epoch + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -102,7 +108,7 @@ fn list_files_oldest_first(dir: &Path) -> Result<Vec<BackupFile>, ConfigError> {
                 path: dir.display().to_string(),
                 source,
             });
-        }
+        },
     };
 
     let mut files = Vec::new();
@@ -112,7 +118,7 @@ fn list_files_oldest_first(dir: &Path) -> Result<Vec<BackupFile>, ConfigError> {
             Err(source) => {
                 tracing::warn!(error = %source, dir = %dir.display(), "skipping unreadable backup entry");
                 continue;
-            }
+            },
         };
         let path = entry.path();
         // Only regular files are pruned; directories are left alone.
@@ -122,7 +128,7 @@ fn list_files_oldest_first(dir: &Path) -> Result<Vec<BackupFile>, ConfigError> {
             Err(source) => {
                 tracing::warn!(error = %source, path = %path.display(), "skipping backup entry without metadata");
                 continue;
-            }
+            },
         };
         let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
         files.push(BackupFile { path, modified });
@@ -147,7 +153,11 @@ fn list_files_oldest_first(dir: &Path) -> Result<Vec<BackupFile>, ConfigError> {
 ///
 /// - [`ConfigError::BackupRead`] when the directory exists but cannot be read.
 /// - [`ConfigError::BackupRemove`] when a file cannot be removed.
-pub fn prune_dir(dir: &Path, cfg: &BackupConfig, now: SystemTime) -> Result<PruneReport, ConfigError> {
+pub fn prune_dir(
+    dir: &Path,
+    cfg: &BackupConfig,
+    now: SystemTime,
+) -> Result<PruneReport, ConfigError> {
     let max_age = Duration::from_secs(u64::from(cfg.max_age_days).saturating_mul(SECONDS_PER_DAY));
     let files = list_files_oldest_first(dir)?;
 
@@ -159,9 +169,7 @@ pub fn prune_dir(dir: &Path, cfg: &BackupConfig, now: SystemTime) -> Result<Prun
 
     let mut kept: Vec<BackupFile> = Vec::with_capacity(files.len());
     for file in files {
-        let age = now
-            .duration_since(file.modified)
-            .unwrap_or(Duration::ZERO);
+        let age = now.duration_since(file.modified).unwrap_or(Duration::ZERO);
         if age > max_age {
             remove_backup_file(&file.path)?;
             report.removed_old = report.removed_old.saturating_add(1);
@@ -193,7 +201,10 @@ fn remove_backup_file(path: &Path) -> Result<(), ConfigError> {
 /// # Errors
 ///
 /// Same as [`prune_dir`].
-pub fn prune_sessions(paths: &RustMixerPaths, cfg: &BackupConfig) -> Result<PruneReport, ConfigError> {
+pub fn prune_sessions(
+    paths: &RustMixerPaths,
+    cfg: &BackupConfig,
+) -> Result<PruneReport, ConfigError> {
     prune_dir(&paths.backup_sessions, cfg, SystemTime::now())
 }
 
@@ -221,7 +232,7 @@ pub fn prune_on_startup(paths: &RustMixerPaths, cfg: &BackupConfig) {
                 removed = report.total_removed(),
                 "session backups pruned"
             );
-        }
+        },
         Err(error) => tracing::warn!(%error, "session backup pruning failed"),
     }
     match prune_crash_dumps(paths, cfg) {
@@ -231,7 +242,7 @@ pub fn prune_on_startup(paths: &RustMixerPaths, cfg: &BackupConfig) {
                 removed = report.total_removed(),
                 "crash dumps pruned"
             );
-        }
+        },
         Err(error) => tracing::warn!(%error, "crash dump pruning failed"),
     }
 }
@@ -254,11 +265,9 @@ pub fn backup_profile_on_close(
 ) -> Result<PathBuf, ConfigError> {
     // Snapshots are written to `backups\sessions\` (not `profiles\`) so they
     // never show up in the profile list and are only pruned by [`prune_sessions`].
-    fs::create_dir_all(&paths.backup_sessions).map_err(|source| {
-        ConfigError::DirectoryCreate {
-            path: paths.backup_sessions.display().to_string(),
-            source,
-        }
+    fs::create_dir_all(&paths.backup_sessions).map_err(|source| ConfigError::DirectoryCreate {
+        path: paths.backup_sessions.display().to_string(),
+        source,
     })?;
 
     let safe_name = if crate::profile::validate_profile_name(&profile.name).is_ok() {
@@ -345,7 +354,7 @@ fn json_escape(value: &str) -> String {
             '\t' => out.push_str("\\t"),
             other if u32::from(other) < 0x20 => {
                 out.push_str(&format!("\\u{:04x}", u32::from(other)));
-            }
+            },
             other => out.push(other),
         }
     }
@@ -388,7 +397,6 @@ pub fn append_crash_recovery_log(
         })?;
     Ok(path)
 }
-
 
 // =============================================================================
 // CRASH LOG ROTATION (§4.7)
@@ -477,7 +485,7 @@ pub fn rotate_crash_log(logs_dir: &Path, now: SystemTime) -> Result<PathBuf, Con
                 path: logs_dir.display().to_string(),
                 source,
             });
-        }
+        },
     };
     let mut files: Vec<(String, SystemTime)> = Vec::new();
     for entry in entries.flatten() {
@@ -522,10 +530,10 @@ mod tests {
     use super::{
         backup_profile_on_close, format_timestamp, prune_dir, write_crash_dump, PruneReport,
     };
+    use crate::error::ConfigError;
     use crate::types::{AppProfile, BackupConfig, RustMixerPaths};
     use std::fs;
     use std::path::PathBuf;
-    use crate::error::ConfigError;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     /// A fresh, unique scratch directory under the system temp directory.
@@ -564,17 +572,23 @@ mod tests {
         assert_eq!(format_timestamp(UNIX_EPOCH), "19700101-000000");
         // 2026-12-17 13:22:00 UTC
         let ts = 1_797_513_720;
-        assert_eq!(format_timestamp(UNIX_EPOCH + Duration::from_secs(ts)), "20261217-132200");
+        assert_eq!(
+            format_timestamp(UNIX_EPOCH + Duration::from_secs(ts)),
+            "20261217-132200"
+        );
         // Leap day: 2024-02-29 00:00:00 UTC
-        assert_eq!(format_timestamp(UNIX_EPOCH + Duration::from_secs(1_709_164_800)), "20240229-000000");
+        assert_eq!(
+            format_timestamp(UNIX_EPOCH + Duration::from_secs(1_709_164_800)),
+            "20240229-000000"
+        );
     }
 
     #[test]
     fn missing_directory_yields_empty_report() {
         let root = temp_root("missing");
         let missing = root.join("does-not-exist");
-        let report =
-            prune_dir(&missing, &BackupConfig::default(), SystemTime::now()).expect("prune missing");
+        let report = prune_dir(&missing, &BackupConfig::default(), SystemTime::now())
+            .expect("prune missing");
         assert_eq!(report, PruneReport::default());
         let _ = fs::remove_dir_all(&root);
     }
@@ -711,7 +725,8 @@ mod tests {
         };
         // Everything is older than 1 day: the age rule removes all four and the
         // count rule has nothing left to do.
-        let report = prune_dir(&root, &cfg, mtime + Duration::from_secs(2 * 86_400)).expect("prune");
+        let report =
+            prune_dir(&root, &cfg, mtime + Duration::from_secs(2 * 86_400)).expect("prune");
         assert_eq!(report.removed_old, 4);
         assert_eq!(report.removed_excess, 0);
         assert_eq!(fs::read_dir(&root).expect("read_dir").count(), 0);
@@ -743,7 +758,10 @@ mod tests {
         let now = UNIX_EPOCH + Duration::from_secs(1_797_513_720);
 
         let path = backup_profile_on_close(&paths, &profile, now).expect("backup");
-        assert_eq!(path, paths.backup_sessions.join("Default-20261217-132200.toml"));
+        assert_eq!(
+            path,
+            paths.backup_sessions.join("Default-20261217-132200.toml")
+        );
         let contents = fs::read_to_string(&path).expect("read snapshot");
         assert!(contents.contains("name = \"Default\""));
         assert!(contents.contains("format_version = 1"));
@@ -770,11 +788,15 @@ mod tests {
 
     #[test]
     fn rotated_log_names_are_recognised_and_everything_else_is_not() {
-        assert!(super::is_rotated_crash_log_name("crash-20261223-101500.log"));
+        assert!(super::is_rotated_crash_log_name(
+            "crash-20261223-101500.log"
+        ));
         assert!(super::is_rotated_crash_log_name("crash-a.log"));
         assert!(!super::is_rotated_crash_log_name("crash.log"));
         assert!(!super::is_rotated_crash_log_name("runtime.marker"));
-        assert!(!super::is_rotated_crash_log_name("crash-20261223-101500.json"));
+        assert!(!super::is_rotated_crash_log_name(
+            "crash-20261223-101500.json"
+        ));
         assert!(!super::is_rotated_crash_log_name("profile.log"));
         assert!(!super::is_rotated_crash_log_name("crash-.toml.log.txt"));
     }
@@ -783,7 +805,12 @@ mod tests {
     fn crash_logs_to_prune_removes_the_oldest_beyond_the_limit_only() {
         let base = UNIX_EPOCH + Duration::from_secs(1_000_000);
         let files: Vec<(String, SystemTime)> = (0..12)
-            .map(|i| (format!("crash-{i:02}.log"), base + Duration::from_secs(i * 10)))
+            .map(|i| {
+                (
+                    format!("crash-{i:02}.log"),
+                    base + Duration::from_secs(i * 10),
+                )
+            })
             .chain([
                 ("crash.log".to_owned(), base),
                 ("runtime.marker".to_owned(), base),
@@ -792,7 +819,10 @@ mod tests {
             .collect();
         let mut doomed = super::crash_logs_to_prune(files.clone(), 10);
         doomed.sort();
-        assert_eq!(doomed, vec!["crash-00.log".to_owned(), "crash-01.log".to_owned()]);
+        assert_eq!(
+            doomed,
+            vec!["crash-00.log".to_owned(), "crash-01.log".to_owned()]
+        );
         // Under the limit nothing is removed; keep = 0 removes every rotated log.
         assert!(super::crash_logs_to_prune(files.clone(), 12).is_empty());
         assert_eq!(super::crash_logs_to_prune(files.clone(), 0).len(), 12);
@@ -801,7 +831,10 @@ mod tests {
             ("crash-b.log".to_owned(), base),
             ("crash-a.log".to_owned(), base),
         ];
-        assert_eq!(super::crash_logs_to_prune(tied, 1), vec!["crash-a.log".to_owned()]);
+        assert_eq!(
+            super::crash_logs_to_prune(tied, 1),
+            vec!["crash-a.log".to_owned()]
+        );
     }
 
     #[test]
@@ -839,7 +872,12 @@ mod tests {
         let names: Vec<String> = super::list_files_oldest_first(&logs)
             .expect("list")
             .into_iter()
-            .filter_map(|f| f.path.file_name().and_then(std::ffi::OsStr::to_str).map(str::to_owned))
+            .filter_map(|f| {
+                f.path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .map(str::to_owned)
+            })
             .collect();
         let rotated: Vec<&String> = names
             .iter()
@@ -851,7 +889,10 @@ mod tests {
         assert_eq!(rotated.len(), 10, "{names:?}");
         assert_eq!(rotated.len(), super::MAX_CRASH_LOG_FILES, "{names:?}");
         assert!(names.iter().any(|n| n == "runtime.marker"));
-        assert!(logs.join("crash.log").exists(), "the current run's log survives");
+        assert!(
+            logs.join("crash.log").exists(),
+            "the current run's log survives"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -898,17 +939,26 @@ mod tests {
             now,
         );
         let expected_reason = [
-            "\"reason\":\"bad ", "\\\"", "quote", "\\\"", " and back", "\\\\", "slash",
-            "\\n", "line", "\\t", "break", "\\u0001", "\"",
+            "\"reason\":\"bad ",
+            "\\\"",
+            "quote",
+            "\\\"",
+            " and back",
+            "\\\\",
+            "slash",
+            "\\n",
+            "line",
+            "\\t",
+            "break",
+            "\\u0001",
+            "\"",
         ]
         .concat();
         assert!(line.contains(&expected_reason), "{line}");
         // The stored path has its quotes and separators escaped for JSON.
         let stored = preserved.display().to_string();
-        let expected_preserved = format!(
-            "\"preserved_profile\":\"{}\"",
-            super::json_escape(&stored)
-        );
+        let expected_preserved =
+            format!("\"preserved_profile\":\"{}\"", super::json_escape(&stored));
         assert!(line.contains(&expected_preserved), "{line}");
         // The stored value itself still carries the platform separator.
         assert!(stored.contains(std::path::MAIN_SEPARATOR));
@@ -935,8 +985,14 @@ mod tests {
 
         let contents = fs::read_to_string(&first).expect("read log");
         assert_eq!(contents.lines().count(), 2);
-        assert!(contents.lines().next().is_some_and(|l| l.ends_with("\"n\":1}")));
-        assert!(contents.lines().nth(1).is_some_and(|l| l.ends_with("\"n\":2}")));
+        assert!(contents
+            .lines()
+            .next()
+            .is_some_and(|l| l.ends_with("\"n\":1}")));
+        assert!(contents
+            .lines()
+            .nth(1)
+            .is_some_and(|l| l.ends_with("\"n\":2}")));
         let _ = fs::remove_dir_all(&root);
     }
 

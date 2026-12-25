@@ -18,7 +18,8 @@
 //! caller falls back to the documented `Dark` palette.
 
 /// Registry key that stores the per-user personalization settings.
-pub const PERSONALIZE_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+pub const PERSONALIZE_KEY_PATH: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
 /// Registry value that reports whether applications use the light theme.
 pub const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
@@ -229,14 +230,8 @@ mod tests {
 
     #[test]
     fn preference_maps_to_the_three_variants() {
-        assert_eq!(
-            system_theme_from_preference(Some(true)),
-            SystemTheme::Light
-        );
-        assert_eq!(
-            system_theme_from_preference(Some(false)),
-            SystemTheme::Dark
-        );
+        assert_eq!(system_theme_from_preference(Some(true)), SystemTheme::Light);
+        assert_eq!(system_theme_from_preference(Some(false)), SystemTheme::Dark);
         assert_eq!(system_theme_from_preference(None), SystemTheme::Unknown);
         // The live function agrees with the mapping on this host.
         assert_eq!(

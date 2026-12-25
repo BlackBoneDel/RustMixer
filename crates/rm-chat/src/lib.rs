@@ -27,7 +27,12 @@
 //! refuses anonymous sessions. The default configuration is anonymous and
 //! read-only.
 
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 #![warn(missing_docs)]
 // §6.2 policy note (deviation 50 in docs/implementation-notes.md): `clippy::pedantic`
 // used to be enabled here as a warning. With `-D warnings` in the CI it turned

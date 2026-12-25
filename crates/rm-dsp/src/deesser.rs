@@ -226,7 +226,13 @@ impl DeEsser {
         let sin_w0 = w0.sin();
         let alpha = sin_w0 / (2.0 * DETECTOR_Q);
         let a0 = 1.0 + alpha;
-        (alpha / a0, 0.0, -alpha / a0, -2.0 * cos_w0 / a0, (1.0 - alpha) / a0)
+        (
+            alpha / a0,
+            0.0,
+            -alpha / a0,
+            -2.0 * cos_w0 / a0,
+            (1.0 - alpha) / a0,
+        )
     }
 
     /// Exponential smoothing coefficient for a time constant in milliseconds.
@@ -294,7 +300,11 @@ mod tests {
         let mut output = input.clone();
         deesser.process_interleaved(&mut output);
 
-        assert!(deesser.current_gain_db() < -3.0, "gain {}", deesser.current_gain_db());
+        assert!(
+            deesser.current_gain_db() < -3.0,
+            "gain {}",
+            deesser.current_gain_db()
+        );
         let before = rms_tail(&input, 2_400);
         let after = rms_tail(&output, 2_400);
         assert!(after < before * 0.85, "before {before} after {after}");
@@ -313,7 +323,8 @@ mod tests {
         let gain = deesser.current_gain_db();
         assert!(
             gain < -(super::MAX_REDUCTION_DB * 0.8),
-            "sibilant reduction only {gain} dB of max -{}", super::MAX_REDUCTION_DB
+            "sibilant reduction only {gain} dB of max -{}",
+            super::MAX_REDUCTION_DB
         );
     }
 

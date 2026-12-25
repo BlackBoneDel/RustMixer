@@ -108,10 +108,10 @@ mod windows_impl {
             let coinit = match mode {
                 ComApartmentMode::SingleThreaded => {
                     windows::Win32::System::Com::COINIT_APARTMENTTHREADED
-                }
+                },
                 ComApartmentMode::MultiThreaded => {
                     windows::Win32::System::Com::COINIT_MULTITHREADED
-                }
+                },
             };
 
             // SAFETY: `CoInitializeEx` is the documented COM entry point. The

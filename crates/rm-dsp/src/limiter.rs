@@ -68,7 +68,11 @@ impl Limiter {
         let ceiling = Self::linear_from_db(cfg.limiter_ceiling_db)?;
         #[allow(clippy::cast_precision_loss)]
         let frames = (sample_rate_hz as f32) * RELEASE_MS / 1_000.0;
-        let release_coeff = if frames > 0.0 { (-1.0 / frames).exp() } else { 0.0 };
+        let release_coeff = if frames > 0.0 {
+            (-1.0 / frames).exp()
+        } else {
+            0.0
+        };
 
         Ok(Self {
             ceiling,
@@ -192,7 +196,10 @@ mod tests {
         limiter.process_interleaved(&mut buffer);
         let ceiling = limiter.ceiling_linear();
         for sample in &buffer {
-            assert!(sample.abs() <= ceiling + 1e-6, "sample {sample} above ceiling");
+            assert!(
+                sample.abs() <= ceiling + 1e-6,
+                "sample {sample} above ceiling"
+            );
         }
     }
 
@@ -214,7 +221,11 @@ mod tests {
 
         let mut quiet = stereo(480 * 4, 0.01);
         limiter.process_interleaved(&mut quiet);
-        assert!(limiter.current_gain() > 0.9, "gain did not release: {}", limiter.current_gain());
+        assert!(
+            limiter.current_gain() > 0.9,
+            "gain did not release: {}",
+            limiter.current_gain()
+        );
     }
 
     #[test]
@@ -229,7 +240,11 @@ mod tests {
         let mut buffer = stereo(1, 1.0);
         limiter.process_interleaved(&mut buffer);
         let ceiling = limiter.ceiling_linear();
-        assert!(buffer[0].abs() <= ceiling + 1e-6, "first frame {} above {ceiling}", buffer[0]);
+        assert!(
+            buffer[0].abs() <= ceiling + 1e-6,
+            "first frame {} above {ceiling}",
+            buffer[0]
+        );
         assert!((limiter.current_gain() - ceiling).abs() < 1e-4);
     }
 

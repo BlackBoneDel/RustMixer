@@ -2,3 +2,11 @@
 *.pdb
 *.pdb.tmp
 # Do NOT ignore Cargo.lock — it is a binary project and must be versioned.
+
+# Logs the Windows CI writes while compiling (published as issues instead).
+/check.log
+/test.log
+/build.log
+/fmt.log
+/clippy.log
+/wix.log

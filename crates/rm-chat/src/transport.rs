@@ -139,7 +139,10 @@ mod tests {
     fn memory_transport_queues_and_records_lines() {
         let mut transport = MemoryTransport::new();
         transport.push_incoming(&["PING :x", "PRIVMSG #c :hi"]);
-        assert_eq!(transport.read_line().expect("read"), LineRead::Line("PING :x".to_owned()));
+        assert_eq!(
+            transport.read_line().expect("read"),
+            LineRead::Line("PING :x".to_owned())
+        );
         assert_eq!(
             transport.read_line().expect("read"),
             LineRead::Line("PRIVMSG #c :hi".to_owned())

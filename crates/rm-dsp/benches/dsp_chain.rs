@@ -20,9 +20,7 @@ const CHANNELS: usize = 2;
 /// Exercises the gain stage over one 10 ms stereo buffer.
 fn bench_gain_stage(c: &mut Criterion) {
     let mut group = c.benchmark_group("rm_dsp/gain");
-    group.throughput(Throughput::Elements(
-        (BUFFER_FRAMES * CHANNELS) as u64,
-    ));
+    group.throughput(Throughput::Elements((BUFFER_FRAMES * CHANNELS) as u64));
 
     let cfg = DspConfig::default();
     let mut gain = match Gain::from_config(&cfg, SAMPLE_RATE_HZ) {
@@ -65,11 +63,15 @@ fn bench_full_chain(c: &mut Criterion) {
     };
     let mut buffer = vec![0.25_f32; BUFFER_FRAMES * CHANNELS];
 
-    group.bench_with_input(BenchmarkId::new("all_stages", BUFFER_FRAMES), &(), |b, ()| {
-        b.iter(|| {
-            chain.process_interleaved(black_box(&mut buffer), false);
-        });
-    });
+    group.bench_with_input(
+        BenchmarkId::new("all_stages", BUFFER_FRAMES),
+        &(),
+        |b, ()| {
+            b.iter(|| {
+                chain.process_interleaved(black_box(&mut buffer), false);
+            });
+        },
+    );
 
     group.finish();
 }

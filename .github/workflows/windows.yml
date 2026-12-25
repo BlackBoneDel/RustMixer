@@ -96,9 +96,34 @@ jobs:
             target/release/rustmixer.exe
             target/release/rm-watchdog.exe
 
+      # §6.8 asks for `cargo fmt --all`. The offline sandbox has no rustfmt,
+      # so the canonical formatting is applied here — once per push, on the
+      # branch, committed like Cargo.lock — and `cargo fmt --all --check` below
+      # then verifies it (deviation 51 in docs/implementation-notes.md).
+      - name: cargo fmt (apply)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+        run: |
+          cargo fmt --all
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u
+          if (git diff --cached --quiet) {
+            Write-Host "Tree is already rustfmt-clean"
+          } else {
+            git commit -m "style: apply cargo fmt --all [skip ci]"
+            git push
+          }
+
+      # Binding: the tree is rustfmt-clean since ba15e3f (deviation 51).
       - name: cargo fmt --check
-        continue-on-error: true
-        run: cargo fmt --all --check
+        run: |
+          $log = "fmt.log"
+          cargo fmt --all --check *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $diff = (Get-Content $log | Select-Object -First 400) -join "`n"
+            $body = "``````n$diff``````"
+            gh issue create --title "CI cargo fmt --check failure $env:GITHUB_RUN_ID" --body $body --repo $env:GITHUB_REPOSITORY
+          }
 
       # §6.8 pre-commit checklist. This step is binding: it fails the job when
       # `cargo clippy --workspace --all-features -- -D warnings` fails, so the

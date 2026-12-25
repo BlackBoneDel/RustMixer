@@ -140,7 +140,10 @@ pub fn clamp_volume(volume: f32) -> Option<f32> {
 /// The returned [`IpcResponse::Error`] describes the first invalid field.
 pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
     match command {
-        IpcCommand::SetVolume { session_guid, volume } => {
+        IpcCommand::SetVolume {
+            session_guid,
+            volume,
+        } => {
             if session_guid.is_empty() {
                 return Err(IpcResponse::Error {
                     message: "session_guid must not be empty".to_owned(),
@@ -152,7 +155,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
                 });
             }
             Ok(())
-        }
+        },
         IpcCommand::SetBusDevice { bus, .. } => {
             if !bus.eq_ignore_ascii_case("monitor") && !bus.eq_ignore_ascii_case("stream") {
                 return Err(IpcResponse::Error {
@@ -160,7 +163,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
                 });
             }
             Ok(())
-        }
+        },
         IpcCommand::DeleteProfile { name } => {
             if crate::validators::valid_profile_name(name) {
                 Ok(())
@@ -169,7 +172,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
                     message: "invalid profile name".to_owned(),
                 })
             }
-        }
+        },
         IpcCommand::ExportProfile { path } => {
             if path.trim().is_empty() {
                 return Err(IpcResponse::Error {
@@ -177,7 +180,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
                 });
             }
             Ok(())
-        }
+        },
         IpcCommand::SetChannelVisible { session_guid, .. } => {
             if session_guid.is_empty() {
                 return Err(IpcResponse::Error {
@@ -185,7 +188,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
                 });
             }
             Ok(())
-        }
+        },
         IpcCommand::MuteSession { session_guid, .. } => {
             if session_guid.is_empty() {
                 return Err(IpcResponse::Error {
@@ -193,7 +196,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
                 });
             }
             Ok(())
-        }
+        },
         IpcCommand::SetMasterVol { bus, volume } => {
             if !bus.eq_ignore_ascii_case("monitor") && !bus.eq_ignore_ascii_case("stream") {
                 return Err(IpcResponse::Error {
@@ -206,7 +209,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
                 });
             }
             Ok(())
-        }
+        },
         IpcCommand::TriggerSoundboard { clip, bus, volume } => {
             if clip.is_empty() {
                 return Err(IpcResponse::Error {
@@ -224,7 +227,7 @@ pub fn validate_command(command: &IpcCommand) -> Result<(), IpcResponse> {
                 });
             }
             Ok(())
-        }
+        },
         IpcCommand::StopSoundboard
         | IpcCommand::SetExclusiveMode { .. }
         | IpcCommand::SetChatChannel { .. }
@@ -280,7 +283,7 @@ impl IpcServer {
             Ok(Err(error)) => {
                 let _ = handle.join();
                 Err(error)
-            }
+            },
             Err(_) => Err(IpcError::PipeCreate {
                 reason: "accept thread exited before reporting readiness".to_owned(),
             }),
@@ -301,8 +304,7 @@ impl IpcServer {
 
     /// Requests the accept thread to stop.
     pub fn request_stop(&self) {
-        self.stop
-            .store(1, std::sync::atomic::Ordering::Release);
+        self.stop.store(1, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -345,7 +347,7 @@ mod pipe_loop {
                         let _ = ready.send(Ok(()));
                     }
                     serve_client(pipe, &requests, &stop);
-                }
+                },
                 Err(error) => {
                     if !notified {
                         // `notified` is not set here: the thread returns on the
@@ -355,7 +357,7 @@ mod pipe_loop {
                     }
                     tracing::warn!(%error, "named pipe instance creation failed; retrying");
                     std::thread::sleep(Duration::from_millis(250));
-                }
+                },
             }
         }
     }
@@ -417,8 +419,7 @@ mod pipe_loop {
         // this function is its only owner until it is wrapped.
         let connected = unsafe { ConnectNamedPipe(handle, None) };
         let last_error = std::io::Error::last_os_error();
-        let already_connected =
-            connected.is_ok() || last_error.raw_os_error() == Some(535);
+        let already_connected = connected.is_ok() || last_error.raw_os_error() == Some(535);
         if !already_connected {
             // SAFETY: (1) `handle` is still valid, owned and unwrapped here.
             // (2) The compiler cannot prove it was not closed earlier, but this
@@ -448,7 +449,7 @@ mod pipe_loop {
             Err(error) => {
                 tracing::warn!(%error, "failed to clone named pipe handle");
                 return;
-            }
+            },
         };
         let mut reader = BufReader::new(reader_source);
         let mut writer = pipe.file;
@@ -460,11 +461,11 @@ mod pipe_loop {
             let mut line = String::new();
             match reader.read_line(&mut line) {
                 Ok(0) => return, // client disconnected
-                Ok(_) => {}
+                Ok(_) => {},
                 Err(error) => {
                     tracing::warn!(%error, "named pipe read failed");
                     return;
-                }
+                },
             }
 
             let response = match decode_command(&line) {
@@ -480,10 +481,7 @@ mod pipe_loop {
     }
 
     /// Hands a command to the UI thread and waits (bounded) for its response.
-    fn dispatch(
-        command: crate::types::IpcCommand,
-        requests: &Sender<IpcRequest>,
-    ) -> IpcResponse {
+    fn dispatch(command: crate::types::IpcCommand, requests: &Sender<IpcRequest>) -> IpcResponse {
         let (reply_tx, reply_rx) = crossbeam_channel::bounded(1);
         if requests
             .try_send(IpcRequest {
@@ -713,7 +711,10 @@ mod tests {
             session_guid: String::new(),
         })
         .expect("serialize set_exclusive_mode empty");
-        assert_eq!(empty, "{\"command\":\"set_exclusive_mode\",\"session_guid\":\"\"}");
+        assert_eq!(
+            empty,
+            "{\"command\":\"set_exclusive_mode\",\"session_guid\":\"\"}"
+        );
     }
 
     #[test]
@@ -788,7 +789,7 @@ mod tests {
             Err(crate::IpcError::MessageTooLarge { size, max }) => {
                 assert_eq!(size, MAX_MESSAGE_BYTES + 1);
                 assert_eq!(max, MAX_MESSAGE_BYTES);
-            }
+            },
             other => panic!("unexpected result: {other:?}"),
         }
     }
@@ -897,10 +898,7 @@ mod tests {
         let body = "{\"status\":\"ok\"}";
         let padded = format!("{body}{}", " ".repeat(MAX_MESSAGE_BYTES - body.len()));
         assert_eq!(padded.len(), MAX_MESSAGE_BYTES);
-        assert!(matches!(
-            decode_response(&padded),
-            Ok(IpcResponse::Ok)
-        ));
+        assert!(matches!(decode_response(&padded), Ok(IpcResponse::Ok)));
     }
 
     #[test]
@@ -977,7 +975,9 @@ mod tests {
 
     #[test]
     fn set_bus_device_accepts_monitor_and_stream_in_any_case() {
-        for bus in ["Monitor", "monitor", "MONITOR", "Stream", "stream", "StReAm"] {
+        for bus in [
+            "Monitor", "monitor", "MONITOR", "Stream", "stream", "StReAm",
+        ] {
             for device_id in ["{0.0.0.00000000}.{speakers}", ""] {
                 let command = IpcCommand::SetBusDevice {
                     bus: bus.to_owned(),
@@ -993,7 +993,7 @@ mod tests {
         match validate_command(&unknown) {
             Err(IpcResponse::Error { message }) => {
                 assert!(message.contains("Headphones"), "{message}");
-            }
+            },
             other => panic!("expected an error, got {other:?}"),
         }
         let empty_bus = IpcCommand::SetBusDevice {

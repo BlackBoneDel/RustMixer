@@ -67,14 +67,15 @@ mod windows_impl {
     use crate::types::{BUFFER_FRAMES, CHANNELS, SAMPLE_RATE_HZ};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Media::Audio::{
-        eConsole, eRender, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
+        eConsole, eRender, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator,
+        MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        WAVEFORMATEX,
     };
     use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
     use windows::Win32::System::Threading::{
         AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
     };
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
     /// Builds the canonical 48 kHz / stereo / f32 `WAVEFORMATEX` that
@@ -143,12 +144,14 @@ mod windows_impl {
             // SAFETY: `enumerator` is a live COM object. The call returns an
             // owned `IMMDevice` reference that is dropped (released) when the
             // local goes out of scope on any error path below.
-            let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
-                .map_err(|e| AudioError::DeviceNotFound {
-                    device_id: format!(
-                        "default console render device (HRESULT {:#010x})",
-                        e.code().0
-                    ),
+            let device =
+                unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.map_err(|e| {
+                    AudioError::DeviceNotFound {
+                        device_id: format!(
+                            "default console render device (HRESULT {:#010x})",
+                            e.code().0
+                        ),
+                    }
                 })?;
 
             // SAFETY: `device` is live; `Activate` returns an owned
@@ -172,7 +175,9 @@ mod windows_impl {
                         &format,
                         None,
                     )
-                    .map_err(|e| AudioError::FormatNotSupported(format!("HRESULT {:#010x}", e.code().0)))?;
+                    .map_err(|e| {
+                        AudioError::FormatNotSupported(format!("HRESULT {:#010x}", e.code().0))
+                    })?;
             }
 
             // SAFETY: `client` is live and initialized. `GetBufferSize` returns
@@ -299,7 +304,9 @@ mod windows_impl {
             // `task_index` is a local of the exact expected type. The returned
             // handle is owned by the caller and reverted with
             // `AvRevertMmThreadCharacteristics`.
-            let handle = unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Audio"), &mut task_index) };
+            let handle = unsafe {
+                AvSetMmThreadCharacteristicsW(windows::core::w!("Audio"), &mut task_index)
+            };
             if handle.is_ok() {
                 handle.ok()
             } else {
@@ -494,11 +501,9 @@ mod windows_impl {
                         if consecutive_failures > MAX_RENDER_RETRIES {
                             return Err(AudioError::RenderClient(error.code().0 as u32));
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(
-                            RENDER_RETRY_DELAY_MS,
-                        ));
+                        std::thread::sleep(std::time::Duration::from_millis(RENDER_RETRY_DELAY_MS));
                         continue;
-                    }
+                    },
                 };
                 let available = self.buffer_frames.saturating_sub(padding);
                 let frames = available.min(RENDER_BUFFER_FRAMES);
@@ -513,10 +518,8 @@ mod windows_impl {
                         if consecutive_failures > MAX_RENDER_RETRIES {
                             return Err(error);
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(
-                            RENDER_RETRY_DELAY_MS,
-                        ));
-                    }
+                        std::thread::sleep(std::time::Duration::from_millis(RENDER_RETRY_DELAY_MS));
+                    },
                 }
             }
             let _ = self.stop();
@@ -546,10 +549,10 @@ mod windows_impl {
     }
 }
 
-#[cfg(windows)]
-pub use windows_impl::RenderClient;
 #[cfg(not(windows))]
 pub use non_windows::RenderClient;
+#[cfg(windows)]
+pub use windows_impl::RenderClient;
 
 /// The exact 48 kHz stereo f32 format requested from WASAPI, exposed on all
 /// hosts for documentation and tests.
@@ -627,7 +630,11 @@ mod non_windows {
         /// # Errors
         ///
         /// Never fails.
-        pub fn render_once(&self, _source: &mut dyn RenderSource, _frames: u32) -> Result<u32, AudioError> {
+        pub fn render_once(
+            &self,
+            _source: &mut dyn RenderSource,
+            _frames: u32,
+        ) -> Result<u32, AudioError> {
             Ok(0)
         }
 
@@ -642,7 +649,11 @@ mod non_windows {
         /// # Errors
         ///
         /// Never fails.
-        pub fn run(&self, _source: &mut dyn RenderSource, _should_stop: impl Fn() -> bool) -> Result<(), AudioError> {
+        pub fn run(
+            &self,
+            _source: &mut dyn RenderSource,
+            _should_stop: impl Fn() -> bool,
+        ) -> Result<(), AudioError> {
             Ok(())
         }
 
@@ -688,7 +699,6 @@ mod non_windows {
         }
     }
 }
-
 
 /// `WAVE_FORMAT_EXTENSIBLE` helper: returns the 16-byte channel mask suffix
 /// used for a stereo pair (front left + front right).

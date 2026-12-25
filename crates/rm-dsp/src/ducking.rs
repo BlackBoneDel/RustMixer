@@ -450,7 +450,11 @@ mod tests {
         // release (500 ms) = 700 ms, so after 1 s the target is back at unity.
         let mut tail = loud_buffer(1.0, 48_000);
         target.process_interleaved(&mut tail, false);
-        assert!((target.current_gain() - 1.0).abs() < 1e-3, "gain {}", target.current_gain());
+        assert!(
+            (target.current_gain() - 1.0).abs() < 1e-3,
+            "gain {}",
+            target.current_gain()
+        );
         assert!(!target.is_ducked());
     }
 

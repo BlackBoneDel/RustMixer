@@ -66,8 +66,16 @@ pub const HOTKEY_VOLUME_DOWN_MONITOR: &str = "volume_down_monitor";
 
 /// Editable hotkey rows in panel order: `(map key, i18n key, English fallback)`.
 pub const HOTKEY_ROWS: [(&str, &str, &str); 5] = [
-    (HOTKEY_MUTE_MONITOR, "settings.hotkey-mute-monitor", "Mute monitor"),
-    (HOTKEY_MUTE_STREAM, "settings.hotkey-mute-stream", "Mute stream"),
+    (
+        HOTKEY_MUTE_MONITOR,
+        "settings.hotkey-mute-monitor",
+        "Mute monitor",
+    ),
+    (
+        HOTKEY_MUTE_STREAM,
+        "settings.hotkey-mute-stream",
+        "Mute stream",
+    ),
     (
         HOTKEY_TOGGLE_MINI_MODE,
         "settings.hotkey-toggle-mini-mode",
@@ -316,12 +324,12 @@ pub fn profile_entries(names: &[String], active: &str) -> Vec<ProfileEntryModel>
 )]
 mod tests {
     use super::{
-        hidden_channel_rows, hidden_channels_label, hotkey_binding, hotkey_rows, parse_theme_choice,
-        parse_view_mode, profile_entries, set_hotkey_binding, settings_labels, stepped_u32,
-        theme_label, theme_path,
-        view_mode_name, BACKUP_DAYS_MAX, BACKUP_DAYS_MIN, BACKUP_FILES_MAX, BACKUP_FILES_MIN,
-        HOTKEY_MUTE_MONITOR, HOTKEY_ROWS, HOTKEY_VOLUME_DOWN_MONITOR, MAX_VISIBLE_HIDDEN_CHANNELS,
-        MAX_VISIBLE_PROFILES, THEME_CHOICES, VIEW_COMPACT, VIEW_FULL, VIEW_MINI,
+        hidden_channel_rows, hidden_channels_label, hotkey_binding, hotkey_rows,
+        parse_theme_choice, parse_view_mode, profile_entries, set_hotkey_binding, settings_labels,
+        stepped_u32, theme_label, theme_path, view_mode_name, BACKUP_DAYS_MAX, BACKUP_DAYS_MIN,
+        BACKUP_FILES_MAX, BACKUP_FILES_MIN, HOTKEY_MUTE_MONITOR, HOTKEY_ROWS,
+        HOTKEY_VOLUME_DOWN_MONITOR, MAX_VISIBLE_HIDDEN_CHANNELS, MAX_VISIBLE_PROFILES,
+        THEME_CHOICES, VIEW_COMPACT, VIEW_FULL, VIEW_MINI,
     };
     use rm_config::types::{HotkeyMap, UiTheme, UiViewMode};
 
@@ -331,17 +339,29 @@ mod tests {
         assert_eq!(theme_label(&UiTheme::Dark), "Dark");
         assert_eq!(theme_label(&UiTheme::Light), "Light");
         assert_eq!(theme_label(&UiTheme::System), "System");
-        assert_eq!(theme_label(&UiTheme::Custom { palette_toml_path: "x.toml".to_owned() }), "Custom");
+        assert_eq!(
+            theme_label(&UiTheme::Custom {
+                palette_toml_path: "x.toml".to_owned()
+            }),
+            "Custom"
+        );
         for label in THEME_CHOICES {
             let parsed = parse_theme_choice(label, "ocean.toml").expect("choice");
             assert_eq!(theme_label(&parsed), label);
         }
         assert_eq!(
             parse_theme_choice("Custom", "ocean.toml"),
-            Some(UiTheme::Custom { palette_toml_path: "ocean.toml".to_owned() })
+            Some(UiTheme::Custom {
+                palette_toml_path: "ocean.toml".to_owned()
+            })
         );
         assert_eq!(parse_theme_choice("Neon", "x"), None);
-        assert_eq!(theme_path(&UiTheme::Custom { palette_toml_path: "ocean.toml".to_owned() }), "ocean.toml");
+        assert_eq!(
+            theme_path(&UiTheme::Custom {
+                palette_toml_path: "ocean.toml".to_owned()
+            }),
+            "ocean.toml"
+        );
         assert_eq!(theme_path(&UiTheme::Dark), "");
     }
 
@@ -362,10 +382,22 @@ mod tests {
     fn stepped_values_clamp_to_the_backup_bounds() {
         assert_eq!(stepped_u32(30, 1, BACKUP_DAYS_MIN, BACKUP_DAYS_MAX), 31);
         assert_eq!(stepped_u32(30, -1, BACKUP_DAYS_MIN, BACKUP_DAYS_MAX), 29);
-        assert_eq!(stepped_u32(BACKUP_DAYS_MIN, -1, BACKUP_DAYS_MIN, BACKUP_DAYS_MAX), BACKUP_DAYS_MIN);
-        assert_eq!(stepped_u32(BACKUP_DAYS_MAX, 5, BACKUP_DAYS_MIN, BACKUP_DAYS_MAX), BACKUP_DAYS_MAX);
-        assert_eq!(stepped_u32(BACKUP_FILES_MIN, -7, BACKUP_FILES_MIN, BACKUP_FILES_MAX), BACKUP_FILES_MIN);
-        assert_eq!(stepped_u32(BACKUP_FILES_MAX, 7, BACKUP_FILES_MIN, BACKUP_FILES_MAX), BACKUP_FILES_MAX);
+        assert_eq!(
+            stepped_u32(BACKUP_DAYS_MIN, -1, BACKUP_DAYS_MIN, BACKUP_DAYS_MAX),
+            BACKUP_DAYS_MIN
+        );
+        assert_eq!(
+            stepped_u32(BACKUP_DAYS_MAX, 5, BACKUP_DAYS_MIN, BACKUP_DAYS_MAX),
+            BACKUP_DAYS_MAX
+        );
+        assert_eq!(
+            stepped_u32(BACKUP_FILES_MIN, -7, BACKUP_FILES_MIN, BACKUP_FILES_MAX),
+            BACKUP_FILES_MIN
+        );
+        assert_eq!(
+            stepped_u32(BACKUP_FILES_MAX, 7, BACKUP_FILES_MIN, BACKUP_FILES_MAX),
+            BACKUP_FILES_MAX
+        );
         // Bounds are the documented defaults in ascending order.
         assert!(BACKUP_DAYS_MIN < BACKUP_DAYS_MAX);
         assert!(BACKUP_FILES_MIN < BACKUP_FILES_MAX);
@@ -375,7 +407,11 @@ mod tests {
     fn hotkey_bindings_read_write_and_clear() {
         let mut map = HotkeyMap::default();
         assert_eq!(hotkey_binding(&map, HOTKEY_MUTE_MONITOR), "");
-        assert!(set_hotkey_binding(&mut map, HOTKEY_MUTE_MONITOR, " Ctrl+Shift+M "));
+        assert!(set_hotkey_binding(
+            &mut map,
+            HOTKEY_MUTE_MONITOR,
+            " Ctrl+Shift+M "
+        ));
         assert_eq!(map.mute_monitor.as_deref(), Some("Ctrl+Shift+M"));
         assert_eq!(hotkey_binding(&map, HOTKEY_MUTE_MONITOR), "Ctrl+Shift+M");
         assert!(!set_hotkey_binding(&mut map, "bogus", "Ctrl+A"));
@@ -430,7 +466,10 @@ mod tests {
         assert_eq!(entries.iter().filter(|e| e.active).count(), 1);
         // The remaining slots keep the store's (sorted) order.
         let rest: Vec<String> = entries[1..].iter().map(|e| e.name.to_string()).collect();
-        assert_eq!(rest, vec!["P0".to_owned(), "P1".to_owned(), "P2".to_owned()]);
+        assert_eq!(
+            rest,
+            vec!["P0".to_owned(), "P1".to_owned(), "P2".to_owned()]
+        );
 
         // An active profile that is not stored yet is simply absent.
         let entries = profile_entries(&names, "Missing");
@@ -470,7 +509,8 @@ mod tests {
         let many: Vec<(usize, String, bool)> =
             (0..40).map(|i| (i, format!("App{i}"), false)).collect();
         let rows = hidden_channel_rows(
-            many.iter().map(|(index, name, visible)| (*index, name.as_str(), *visible)),
+            many.iter()
+                .map(|(index, name, visible)| (*index, name.as_str(), *visible)),
         );
         assert_eq!(rows.len(), MAX_VISIBLE_HIDDEN_CHANNELS);
         assert_eq!(rows[0].index, 0);
@@ -502,7 +542,10 @@ mod tests {
     #[test]
     fn the_hidden_channels_label_counts_the_channels_it_could_not_list() {
         // Nothing is cut short up to the cap, so the label is untouched.
-        assert_eq!(hidden_channels_label("Hidden channels", 0), "Hidden channels");
+        assert_eq!(
+            hidden_channels_label("Hidden channels", 0),
+            "Hidden channels"
+        );
         assert_eq!(
             hidden_channels_label("Hidden channels", MAX_VISIBLE_HIDDEN_CHANNELS),
             "Hidden channels"

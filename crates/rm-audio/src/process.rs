@@ -81,9 +81,7 @@ mod windows_impl {
 
         // SAFETY: `OpenProcess` takes only scalar parameters. The returned
         // handle is owned by us and closed below by the RAII guard.
-        let process = match unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-        } {
+        let process = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
             Ok(handle) => handle,
             Err(_) => return String::new(),
         };
@@ -136,13 +134,14 @@ mod windows_impl {
     clippy::unwrap_used
 )]
 mod tests {
-    use super::{
-        display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of,
-    };
+    use super::{display_name_from_path, executable_path_for_pid, file_name_of, file_stem_of};
 
     #[test]
     fn display_name_is_the_file_stem() {
-        assert_eq!(display_name_from_path(r"C:\Program Files\Spotify\Spotify.exe"), "Spotify");
+        assert_eq!(
+            display_name_from_path(r"C:\Program Files\Spotify\Spotify.exe"),
+            "Spotify"
+        );
         assert_eq!(display_name_from_path("/usr/bin/vlc"), "vlc");
         assert_eq!(display_name_from_path(""), "Unknown");
         assert_eq!(display_name_from_path(".."), "Unknown");

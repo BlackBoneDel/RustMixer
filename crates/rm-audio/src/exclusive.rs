@@ -135,9 +135,7 @@ impl ExclusiveMode {
     /// Returns the display label of the active owner (empty when inactive).
     #[must_use]
     pub fn owner_label(&self) -> String {
-        self.owner()
-            .map(|owner| owner.label)
-            .unwrap_or_default()
+        self.owner().map(|owner| owner.label).unwrap_or_default()
     }
 }
 
@@ -166,7 +164,10 @@ mod tests {
         assert_eq!(mode.owner_id_of(), None);
         assert_eq!(mode.owner_label(), "");
         assert!(!mode.owns(id("spotify")));
-        assert!(!mode.leave(), "leaving an inactive handle reports no change");
+        assert!(
+            !mode.leave(),
+            "leaving an inactive handle reports no change"
+        );
     }
 
     #[test]

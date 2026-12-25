@@ -20,13 +20,13 @@
     clippy::missing_docs_in_private_items,
     clippy::must_use_candidate,
     clippy::missing_errors_doc,
-    clippy::missing_panics_doc,
+    clippy::missing_panics_doc
 )]
 #![warn(
     clippy::todo,
     clippy::dbg_macro,
     clippy::print_stdout,
-    clippy::print_stderr,
+    clippy::print_stderr
 )]
 // §6.2 policy note (deviation 50 in docs/implementation-notes.md): the canonical
 // document asks for `cargo clippy --workspace --all-features -- -D warnings`,
@@ -85,31 +85,31 @@ mod ui {
 
 mod app;
 mod audio_bridge;
-mod cli;
 #[cfg(feature = "chat")]
 mod chat;
+mod cli;
 mod config_bridge;
 mod dsp_editor;
 mod hotkeys;
 mod i18n;
 mod settings;
-mod theme;
-mod watchdog_launcher;
 #[cfg(feature = "soundboard")]
 mod soundboard;
+mod theme;
+mod watchdog_launcher;
 
 #[cfg(test)]
 mod test_platform;
 
 use crate::app::ChannelsRefresh;
 use crate::ui::{MainWindow, TrayIcon};
-use slint::ComponentHandle;
 use anyhow::Context;
-use std::sync::OnceLock;
 use parking_lot::Mutex;
 use rm_audio::types::WindowsCapabilities;
 use rm_audio::{detect_windows_capabilities, AudioEngine};
+use slint::ComponentHandle;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Windows capabilities detected once at startup (§0.3).
@@ -196,16 +196,14 @@ fn main() -> anyhow::Result<()> {
     // Thread #2 of §0.5: COM/MTA session discovery on the default render
     // endpoint. Session discovery is degradable: when the thread cannot start
     // the mixer stays usable with the profile's channels only.
-    let session_thread = match rm_audio::session::SessionThread::spawn(
-        session_tx,
-        engine.registry(),
-    ) {
-        Ok(thread) => Some(thread),
-        Err(error) => {
-            tracing::warn!(%error, "session discovery thread unavailable");
-            None
-        }
-    };
+    let session_thread =
+        match rm_audio::session::SessionThread::spawn(session_tx, engine.registry()) {
+            Ok(thread) => Some(thread),
+            Err(error) => {
+                tracing::warn!(%error, "session discovery thread unavailable");
+                None
+            },
+        };
 
     {
         let mut state_guard = state.lock();
@@ -229,7 +227,8 @@ fn main() -> anyhow::Result<()> {
     // §0.9 crash recovery: a leftover run marker means the previous process
     // died without a clean close. The watchdog restored the session volumes;
     // the UI reports `CrashRecovered` on the status line.
-    let (watchdog_state, recovered_from_crash) = match rm_config::types::RustMixerPaths::from_env() {
+    let (watchdog_state, recovered_from_crash) = match rm_config::types::RustMixerPaths::from_env()
+    {
         Ok(paths) => rm_audio::WatchdogState::begin(&paths.logs, std::process::id()),
         Err(_) => (rm_audio::WatchdogState::disabled(), false),
     };
@@ -242,10 +241,10 @@ fn main() -> anyhow::Result<()> {
         match state_guard.record_crash_recovery(std::time::SystemTime::now()) {
             Ok(path) => {
                 tracing::info!(path = %path.display(), "crash recovery written to crash.log");
-            }
+            },
             Err(error) => {
                 tracing::warn!(%error, "crash recovery entry was not written to crash.log");
-            }
+            },
         }
         let _ = state_guard.apply_session_event(&rm_audio::types::SessionEvent::CrashRecovered);
     }
@@ -304,11 +303,11 @@ fn main() -> anyhow::Result<()> {
         Ok(server) => {
             tracing::info!("IPC named pipe server started");
             Some(Arc::new(server))
-        }
+        },
         Err(error) => {
             tracing::warn!(%error, "IPC named pipe unavailable; continuing without it");
             None
-        }
+        },
     };
 
     // §0.9: the crash watchdog (`rm-watchdog.exe`) is a companion binary next
@@ -329,7 +328,9 @@ fn main() -> anyhow::Result<()> {
     // without the timer having to diff the whole list on every tick.
     let channels_dirty = Arc::new(Mutex::new(ChannelsRefresh::idle()));
     // Sessions whose DSP config has already been published to the engine.
-    let synced_dsp = Arc::new(Mutex::new(std::collections::HashSet::<rm_audio::types::SessionId>::new()));
+    let synced_dsp = Arc::new(Mutex::new(std::collections::HashSet::<
+        rm_audio::types::SessionId,
+    >::new()));
     let refresh_timer = slint::Timer::default();
     {
         let state = Arc::clone(&state);
@@ -475,11 +476,11 @@ fn main() -> anyhow::Result<()> {
             });
             tracing::info!("system tray icon created");
             Some(tray)
-        }
+        },
         Err(error) => {
             tracing::warn!(%error, "system tray unavailable; continuing without it");
             None
-        }
+        },
     };
 
     // Step 9: global hotkeys. Absent or invalid bindings are logged and skipped;
@@ -488,11 +489,11 @@ fn main() -> anyhow::Result<()> {
         Ok(manager) => {
             tracing::info!(count = manager.len(), "global hotkeys registered");
             Some(manager)
-        }
+        },
         Err(error) => {
             tracing::warn!(%error, "global hotkeys unavailable");
             None
-        }
+        },
     };
 
     // Hotkey polling happens on the UI thread; `global-hotkey` requires the
@@ -539,7 +540,6 @@ fn main() -> anyhow::Result<()> {
         ui.run().context("running the Slint event loop")?;
     }
 
-
     // Clean close (§0.9): keep the volumes as they are and persist the profile.
     if let Err(error) = state.lock().save_on_close() {
         tracing::error!(%error, "failed to save the profile on clean close");
@@ -575,7 +575,10 @@ fn main() -> anyhow::Result<()> {
 /// Builds without the feature answer `IpcResponse::Error` so automation sees
 /// that the command did nothing.
 #[cfg(feature = "ipc-api")]
-fn handle_exclusive_command(state: &mut app::AppState, session_guid: &str) -> rm_ipc::types::IpcResponse {
+fn handle_exclusive_command(
+    state: &mut app::AppState,
+    session_guid: &str,
+) -> rm_ipc::types::IpcResponse {
     use rm_ipc::types::IpcResponse;
     #[cfg(feature = "exclusive-mode")]
     {
@@ -761,10 +764,8 @@ fn handle_ipc_request(
         },
         IpcCommand::SetExclusiveMode { session_guid } => {
             handle_exclusive_command(state, session_guid.as_str())
-        }
-        IpcCommand::SetChatChannel { channel } => {
-            handle_chat_command(state, channel.as_str())
-        }
+        },
+        IpcCommand::SetChatChannel { channel } => handle_chat_command(state, channel.as_str()),
         IpcCommand::SetChannelPlugin {
             session_guid,
             plugin_id,
@@ -790,7 +791,7 @@ fn handle_ipc_request(
                     message: "channel index rejected".to_owned(),
                 }
             }
-        }
+        },
         IpcCommand::SetBusDevice { bus, device_id } => {
             // `AppState` stores the id in the profile, saves it and forwards
             // it to the engine (Monitor render client restart §3.1 / Stream
@@ -800,16 +801,16 @@ fn handle_ipc_request(
                 "monitor" => {
                     state.set_monitor_device(device_id.as_str());
                     IpcResponse::Ok
-                }
+                },
                 "stream" => {
                     state.set_stream_device(device_id.as_str());
                     IpcResponse::Ok
-                }
+                },
                 _ => IpcResponse::Error {
                     message: format!("unknown bus '{bus}'"),
                 },
             }
-        }
+        },
         IpcCommand::DeleteProfile { name } => match state.delete_profile_named(name.as_str()) {
             Ok(_) => IpcResponse::Ok,
             Err(error) => IpcResponse::Error {
@@ -828,7 +829,7 @@ fn handle_ipc_request(
                     message: error.to_string(),
                 },
             }
-        }
+        },
         IpcCommand::Ping => IpcResponse::Pong,
         IpcCommand::GetState => IpcResponse::StateSnapshot {
             json: serde_json::json!({
@@ -862,7 +863,7 @@ fn handle_ipc_request(
                     message: format!("unknown bus '{bus}'"),
                 }
             }
-        }
+        },
         IpcCommand::SetVolume {
             session_guid,
             volume,
@@ -888,7 +889,7 @@ fn handle_ipc_request(
                     message: "channel index rejected".to_owned(),
                 }
             }
-        }
+        },
         IpcCommand::MuteSession {
             session_guid,
             muted,
@@ -914,7 +915,7 @@ fn handle_ipc_request(
                 state.toggle_channel_mute(index);
             }
             IpcResponse::Ok
-        }
+        },
     }
 }
 
@@ -950,7 +951,7 @@ fn handle_ipc_request_with_soundboard(
                     message: bridge.status().to_owned(),
                 }
             }
-        }
+        },
         IpcCommand::StopSoundboard => {
             let mut bridge = bridge.lock();
             if bridge.stop_all() {
@@ -960,7 +961,7 @@ fn handle_ipc_request_with_soundboard(
                     message: bridge.status().to_owned(),
                 }
             }
-        }
+        },
         other => handle_ipc_request(state, other),
     }
 }
@@ -1006,13 +1007,13 @@ fn init_tracing() -> anyhow::Result<()> {
                 .with_current_span(false)
                 .with_writer(std::sync::Mutex::new(file))
                 .init();
-        }
+        },
         None => {
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_ansi(false)
                 .init();
-        }
+        },
     }
     Ok(())
 }
@@ -1064,7 +1065,9 @@ mod ipc_tests {
         let profile = ChannelProfile::for_session(SessionGuid("g-1".to_owned()));
         state
             .channels
-            .push(crate::app::ChannelViewModel::from_profile(&profile, "Spotify"));
+            .push(crate::app::ChannelViewModel::from_profile(
+                &profile, "Spotify",
+            ));
         state.channels[0].session_guid = Some("g-1".to_owned());
         state.profile.channels.insert("g-1".to_owned(), profile);
         state
@@ -1073,14 +1076,19 @@ mod ipc_tests {
     #[test]
     fn ping_answers_pong_and_get_state_reports_the_live_values() {
         let mut state = state_with_channel("ping");
-        assert_eq!(handle_ipc_request(&mut state, IpcCommand::Ping), IpcResponse::Pong);
+        assert_eq!(
+            handle_ipc_request(&mut state, IpcCommand::Ping),
+            IpcResponse::Pong
+        );
 
         state.set_master_volume("Monitor", 0.4);
         state.set_master_volume("Stream", 0.6);
         match handle_ipc_request(&mut state, IpcCommand::GetState) {
             IpcResponse::StateSnapshot { json } => {
                 let value: serde_json::Value = serde_json::from_str(&json).expect("json");
-                let monitor = value["master_monitor_vol"].as_f64().expect("monitor volume");
+                let monitor = value["master_monitor_vol"]
+                    .as_f64()
+                    .expect("monitor volume");
                 let stream = value["master_stream_vol"].as_f64().expect("stream volume");
                 assert!((monitor - 0.4).abs() < 1e-6, "monitor {monitor}");
                 assert!((stream - 0.6).abs() < 1e-6, "stream {stream}");
@@ -1088,7 +1096,7 @@ mod ipc_tests {
                 assert_eq!(channels.len(), 1);
                 assert_eq!(channels[0]["session"], "g-1");
                 assert_eq!(channels[0]["bus"], "Monitor");
-            }
+            },
             other => panic!("unexpected response: {other:?}"),
         }
     }
@@ -1147,14 +1155,19 @@ mod ipc_tests {
         let second = ChannelProfile::for_session(SessionGuid("g-2".to_owned()));
         state
             .channels
-            .push(crate::app::ChannelViewModel::from_profile(&second, "Discord"));
+            .push(crate::app::ChannelViewModel::from_profile(
+                &second, "Discord",
+            ));
         state.channels[1].session_guid = Some("g-2".to_owned());
         state.profile.channels.insert("g-2".to_owned(), second);
         let target_second = IpcCommand::SetVolume {
             session_guid: "g-2".to_owned(),
             volume: 0.75,
         };
-        assert_eq!(handle_ipc_request(&mut state, target_second), IpcResponse::Ok);
+        assert_eq!(
+            handle_ipc_request(&mut state, target_second),
+            IpcResponse::Ok
+        );
         assert!((state.channels[1].volume - 0.75).abs() < 1e-6);
         assert!((state.channels[0].volume - 0.25).abs() < 1e-6);
     }
@@ -1162,7 +1175,9 @@ mod ipc_tests {
     /// Builds a state with one live channel (`g-1`, session id derived from it)
     /// and an attached exclusive-mode handle.
     #[cfg(feature = "exclusive-mode")]
-    fn state_with_exclusive(tag: &str) -> (AppState, std::sync::Arc<rm_audio::exclusive::ExclusiveMode>) {
+    fn state_with_exclusive(
+        tag: &str,
+    ) -> (AppState, std::sync::Arc<rm_audio::exclusive::ExclusiveMode>) {
         let mut state = state_with_channel(tag);
         state.channels[0].session_id = Some(rm_audio::types::SessionId::from_guid_str("g-1"));
         let mode = std::sync::Arc::new(rm_audio::exclusive::ExclusiveMode::new());
@@ -1235,14 +1250,18 @@ mod ipc_tests {
             session_guid: "g-1".to_owned(),
         };
         match handle_ipc_request(&mut state, enter) {
-            IpcResponse::Error { message } => assert!(message.contains("exclusive-mode"), "{message}"),
+            IpcResponse::Error { message } => {
+                assert!(message.contains("exclusive-mode"), "{message}")
+            },
             other => panic!("expected error, got {other:?}"),
         }
         let leave = IpcCommand::SetExclusiveMode {
             session_guid: String::new(),
         };
         match handle_ipc_request(&mut state, leave) {
-            IpcResponse::Error { message } => assert!(message.contains("exclusive-mode"), "{message}"),
+            IpcResponse::Error { message } => {
+                assert!(message.contains("exclusive-mode"), "{message}")
+            },
             other => panic!("expected error, got {other:?}"),
         }
     }
@@ -1374,7 +1393,7 @@ mod ipc_tests {
                 assert_eq!(value["monitor_device"], "headset");
                 assert_eq!(value["stream_device"], "(not configured)");
                 assert_eq!(value["channels"][0]["visible"], false);
-            }
+            },
             other => panic!("unexpected response: {other:?}"),
         }
     }
@@ -1404,8 +1423,11 @@ mod ipc_tests {
             },
         ) {
             IpcResponse::Error { message } => {
-                assert!(message.contains("active profile cannot be deleted"), "{message}");
-            }
+                assert!(
+                    message.contains("active profile cannot be deleted"),
+                    "{message}"
+                );
+            },
             other => panic!("expected an error, got {other:?}"),
         }
         assert!(state.paths.profiles.join("Default.toml").exists());
@@ -1431,7 +1453,12 @@ mod ipc_tests {
 
         // An empty path and an unwritable target are errors (§4.5).
         assert!(matches!(
-            handle_ipc_request(&mut state, IpcCommand::ExportProfile { path: String::new() }),
+            handle_ipc_request(
+                &mut state,
+                IpcCommand::ExportProfile {
+                    path: String::new()
+                }
+            ),
             IpcResponse::Error { .. }
         ));
         let blocker = state.paths.base.join("blocker");
@@ -1492,7 +1519,7 @@ mod ipc_tests {
         match handle_ipc_request(&mut state, connect) {
             IpcResponse::Error { message } => {
                 assert!(message.contains("chat feature is disabled"), "{message}");
-            }
+            },
             other => panic!("expected error, got {other:?}"),
         }
         let stop = IpcCommand::SetChatChannel {
@@ -1501,7 +1528,7 @@ mod ipc_tests {
         match handle_ipc_request(&mut state, stop) {
             IpcResponse::Error { message } => {
                 assert!(message.contains("chat feature is disabled"), "{message}");
-            }
+            },
             other => panic!("expected error, got {other:?}"),
         }
     }
@@ -1535,7 +1562,7 @@ mod ipc_tests {
         match handle_ipc_request(&mut state, bad) {
             IpcResponse::Error { message } => {
                 assert!(message.contains("invalid channel"), "{message}");
-            }
+            },
             other => panic!("expected error, got {other:?}"),
         }
         assert!(!bridge.lock().is_running());
@@ -1547,7 +1574,10 @@ mod ipc_tests {
         assert_eq!(handle_ipc_request(&mut state, good), IpcResponse::Ok);
         assert_eq!(bridge.lock().channel(), Some("#mychannel"));
         assert_eq!(bridge.lock().status(), "chat connecting: #mychannel");
-        assert!(bridge.lock().is_running(), "connecting must actually start the runtime");
+        assert!(
+            bridge.lock().is_running(),
+            "connecting must actually start the runtime"
+        );
 
         // Disconnecting a running session answers Ok and clears the channel
         // state to disconnected, stopping the runtime.
@@ -1571,8 +1601,11 @@ mod ipc_tests {
         };
         match handle_ipc_request(&mut state, set) {
             IpcResponse::Error { message } => {
-                assert!(message.contains("clap-plugins feature is disabled"), "{message}");
-            }
+                assert!(
+                    message.contains("clap-plugins feature is disabled"),
+                    "{message}"
+                );
+            },
             other => panic!("expected error, got {other:?}"),
         }
     }
@@ -1592,7 +1625,9 @@ mod ipc_tests {
             bypassed: false,
         };
         match handle_ipc_request(&mut state, unknown) {
-            IpcResponse::Error { message } => assert!(message.contains("unknown session"), "{message}"),
+            IpcResponse::Error { message } => {
+                assert!(message.contains("unknown session"), "{message}")
+            },
             other => panic!("expected error, got {other:?}"),
         }
 
@@ -1603,7 +1638,9 @@ mod ipc_tests {
             bypassed: false,
         };
         match handle_ipc_request(&mut state, bad) {
-            IpcResponse::Error { message } => assert!(message.contains("unknown plugin"), "{message}"),
+            IpcResponse::Error { message } => {
+                assert!(message.contains("unknown plugin"), "{message}")
+            },
             other => panic!("expected error, got {other:?}"),
         }
         assert!(state.channels[0].plugin_id.is_empty());
@@ -1615,7 +1652,10 @@ mod ipc_tests {
             bypassed: false,
         };
         assert_eq!(handle_ipc_request(&mut state, select), IpcResponse::Ok);
-        assert_eq!(state.channels[0].plugin_id, rm_audio::plugins::NATIVE_GAIN_ID);
+        assert_eq!(
+            state.channels[0].plugin_id,
+            rm_audio::plugins::NATIVE_GAIN_ID
+        );
         assert!(!state.channels[0].plugin_bypassed);
         match handle_ipc_request(&mut state, IpcCommand::GetState) {
             IpcResponse::StateSnapshot { json } => {
@@ -1624,8 +1664,11 @@ mod ipc_tests {
                     value["channels"][0]["plugin"].as_str(),
                     Some(rm_audio::plugins::NATIVE_GAIN_ID)
                 );
-                assert_eq!(value["channels"][0]["plugin_bypassed"].as_bool(), Some(false));
-            }
+                assert_eq!(
+                    value["channels"][0]["plugin_bypassed"].as_bool(),
+                    Some(false)
+                );
+            },
             other => panic!("expected snapshot, got {other:?}"),
         }
 
@@ -1635,7 +1678,10 @@ mod ipc_tests {
             plugin_id: rm_audio::plugins::NATIVE_PASSTHROUGH_ID.to_owned(),
             bypassed: true,
         };
-        assert_eq!(handle_ipc_request(&mut state, select_bypassed), IpcResponse::Ok);
+        assert_eq!(
+            handle_ipc_request(&mut state, select_bypassed),
+            IpcResponse::Ok
+        );
         assert_eq!(
             state.channels[0].plugin_id,
             rm_audio::plugins::NATIVE_PASSTHROUGH_ID
@@ -1652,7 +1698,8 @@ mod ipc_tests {
         assert!(state.channels[0].plugin_id.is_empty());
         assert!(!state.channels[0].plugin_bypassed);
         assert!(!manager.has_plugin(rm_audio::types::SessionId::from_guid_str("g-1")));
-    }}
+    }
+}
 
 #[cfg(test)]
 // Test code relaxes the production lint policy for readability (§6.2 allows
@@ -1668,9 +1715,9 @@ mod ipc_tests {
 mod ui_tests {
     use crate::app::{AppState, ChannelViewModel, DEFAULT_PROFILE_NAME};
     // `ModelRc::iter()` / `row_count()` come from the `Model` trait in Slint.
-    use slint::Model;
     use parking_lot::Mutex;
     use rm_config::types::{ChannelProfile, RustMixerPaths, SessionGuid};
+    use slint::Model;
     use std::sync::Arc;
 
     fn temp_state(tag: &str) -> AppState {
@@ -1705,9 +1752,7 @@ mod ui_tests {
         state.profile.stream_device_id = None;
         let config = super::engine_config_for(&paths, &state.profile);
         assert_eq!(config.monitor_device_id, "");
-        let engine = std::sync::Arc::new(
-            rm_audio::AudioEngine::new(config).expect("engine"),
-        );
+        let engine = std::sync::Arc::new(rm_audio::AudioEngine::new(config).expect("engine"));
         super::attach_engine_handles(&mut state, &engine);
 
         // A default-device change restarts the Monitor render client (§3.1).
@@ -1716,7 +1761,11 @@ mod ui_tests {
             new_device_id: "speakers-x".to_owned(),
         });
         assert!(engine.render_restart_pending());
-        assert!(state.status_text.contains("render client restarted"), "{}", state.status_text);
+        assert!(
+            state.status_text.contains("render client restarted"),
+            "{}",
+            state.status_text
+        );
         // No explicit Monitor device is configured, so the engine keeps
         // following the system default instead of pinning the new id.
         assert_eq!(engine.monitor_device(), "");
@@ -1771,7 +1820,10 @@ mod ui_tests {
         let _ = state.apply_session_event(&rm_audio::types::SessionEvent::CrashRecovered);
         let ui = crate::test_platform::new_window();
         state.sync_to_window(&ui);
-        assert!(ui.get_status_text().as_str().starts_with("recovered from crash"));
+        assert!(ui
+            .get_status_text()
+            .as_str()
+            .starts_with("recovered from crash"));
         assert!(ui.get_status_text().as_str().contains("crash.log"));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1906,11 +1958,11 @@ mod ipc_soundboard_tests {
     use super::handle_ipc_request_with_soundboard;
     use crate::app::{AppState, DEFAULT_PROFILE_NAME};
     use crate::soundboard::SoundboardBridge;
-    use slint::Model;
     use parking_lot::Mutex;
     use rm_audio::{encode_wav_pcm16, Soundboard, SoundboardPlayer};
     use rm_config::types::RustMixerPaths;
     use rm_ipc::types::{IpcCommand, IpcResponse};
+    use slint::Model;
     use std::sync::Arc;
 
     /// Builds a state + soundboard bridge with one clip (`airhorn`) and a
@@ -1938,8 +1990,8 @@ mod ipc_soundboard_tests {
         let bytes = encode_wav_pcm16(&[0.5_f32; 4800], 2);
         std::fs::write(clip_dir.join("airhorn.wav"), bytes).expect("clip file");
 
-        let state = AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true)
-            .expect("state");
+        let state =
+            AppState::new(RustMixerPaths::under(&root), DEFAULT_PROFILE_NAME, true).expect("state");
         let mut bridge = SoundboardBridge::for_base_path(&root);
         let handle = Arc::new(Soundboard::new());
         let player = SoundboardPlayer::new(Arc::clone(&handle));
@@ -1991,11 +2043,7 @@ mod ipc_soundboard_tests {
         assert_eq!(player.active_voices(), 1);
 
         assert_eq!(
-            handle_ipc_request_with_soundboard(
-                &mut state,
-                &bridge,
-                IpcCommand::StopSoundboard
-            ),
+            handle_ipc_request_with_soundboard(&mut state, &bridge, IpcCommand::StopSoundboard),
             IpcResponse::Ok
         );
         monitor.fill(0.0);
@@ -2042,7 +2090,10 @@ mod ipc_soundboard_tests {
         monitor.fill(0.0);
         stream.fill(0.0);
         player.mix(&mut monitor, &mut stream, 480);
-        assert!(monitor.iter().any(|sample| *sample > 0.45), "clamped to full scale");
+        assert!(
+            monitor.iter().any(|sample| *sample > 0.45),
+            "clamped to full scale"
+        );
         assert!(monitor.iter().all(|sample| *sample <= 1.0));
         // Non-soundboard commands still reach the normal handler.
         assert_eq!(
@@ -2059,9 +2110,29 @@ mod ipc_soundboard_tests {
         crate::app::wire_soundboard_callbacks(&ui, Arc::clone(&bridge));
         assert!(ui.get_soundboard_enabled());
         assert_eq!(ui.get_soundboard_clips().row_count(), 1);
-        assert_eq!(ui.get_soundboard_clips().row_data(0).expect("clip 0").id.as_str(), "airhorn");
-        assert!(ui.get_soundboard_clips().row_data(0).expect("clip 0").label.as_str().contains("airhorn"));
-        assert_eq!(ui.get_soundboard_clips().row_data(0).expect("clip 0").bus.as_str(), "Monitor");
+        assert_eq!(
+            ui.get_soundboard_clips()
+                .row_data(0)
+                .expect("clip 0")
+                .id
+                .as_str(),
+            "airhorn"
+        );
+        assert!(ui
+            .get_soundboard_clips()
+            .row_data(0)
+            .expect("clip 0")
+            .label
+            .as_str()
+            .contains("airhorn"));
+        assert_eq!(
+            ui.get_soundboard_clips()
+                .row_data(0)
+                .expect("clip 0")
+                .bus
+                .as_str(),
+            "Monitor"
+        );
 
         ui.invoke_soundboard_triggered("airhorn".into());
         assert_eq!(ui.get_soundboard_status().as_str(), "playing 'airhorn'");
@@ -2081,7 +2152,6 @@ mod ipc_soundboard_tests {
         assert_eq!(player.active_voices(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
-
 }
 
 #[cfg(test)]

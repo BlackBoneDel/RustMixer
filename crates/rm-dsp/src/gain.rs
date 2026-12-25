@@ -65,8 +65,7 @@ impl Gain {
 
         // Ramp length in frames, computed in integer arithmetic to keep the
         // conversion exact: sample_rate_hz * DEFAULT_RAMP_MS / 1000.
-        let frames =
-            u64::from(sample_rate_hz) * u64::from(DEFAULT_RAMP_MS) / 1_000;
+        let frames = u64::from(sample_rate_hz) * u64::from(DEFAULT_RAMP_MS) / 1_000;
         let ramp_frames = u32::try_from(frames).unwrap_or(u32::MAX).max(1);
 
         Ok(Self {
@@ -332,15 +331,24 @@ mod tests {
     fn invalid_dsp_values_are_rejected() {
         assert!(matches!(
             Gain::linear_from_db(f32::NAN),
-            Err(DspError::InvalidParameter { field: "gain_db", .. })
+            Err(DspError::InvalidParameter {
+                field: "gain_db",
+                ..
+            })
         ));
         assert!(matches!(
             Gain::linear_from_db(MAX_GAIN_DB + 0.5),
-            Err(DspError::InvalidParameter { field: "gain_db", .. })
+            Err(DspError::InvalidParameter {
+                field: "gain_db",
+                ..
+            })
         ));
         assert!(matches!(
             Gain::linear_from_db(f32::INFINITY),
-            Err(DspError::InvalidParameter { field: "gain_db", .. })
+            Err(DspError::InvalidParameter {
+                field: "gain_db",
+                ..
+            })
         ));
     }
 
@@ -348,15 +356,24 @@ mod tests {
     fn invalid_sample_rates_are_rejected() {
         assert!(matches!(
             Gain::new(0),
-            Err(DspError::InvalidParameter { field: "sample_rate_hz", .. })
+            Err(DspError::InvalidParameter {
+                field: "sample_rate_hz",
+                ..
+            })
         ));
         assert!(matches!(
             Gain::new(MIN_SAMPLE_RATE_HZ - 1),
-            Err(DspError::InvalidParameter { field: "sample_rate_hz", .. })
+            Err(DspError::InvalidParameter {
+                field: "sample_rate_hz",
+                ..
+            })
         ));
         assert!(matches!(
             Gain::new(MAX_SAMPLE_RATE_HZ + 1),
-            Err(DspError::InvalidParameter { field: "sample_rate_hz", .. })
+            Err(DspError::InvalidParameter {
+                field: "sample_rate_hz",
+                ..
+            })
         ));
     }
 
@@ -395,7 +412,10 @@ mod tests {
         };
         assert!(matches!(
             Gain::from_config(&cfg, SR),
-            Err(DspError::InvalidParameter { field: "gain_db", .. })
+            Err(DspError::InvalidParameter {
+                field: "gain_db",
+                ..
+            })
         ));
     }
 
@@ -405,7 +425,10 @@ mod tests {
         let result = gain.set_target_db(MAX_GAIN_DB + 1.0);
         assert!(matches!(
             result,
-            Err(DspError::InvalidParameter { field: "gain_db", .. })
+            Err(DspError::InvalidParameter {
+                field: "gain_db",
+                ..
+            })
         ));
         assert_eq!(gain.target_linear(), 1.0);
         assert!(!gain.is_ramping());

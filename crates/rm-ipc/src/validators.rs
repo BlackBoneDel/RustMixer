@@ -23,7 +23,9 @@ pub fn valid_profile_name(name: &str) -> bool {
         return false;
     }
     if name.chars().any(char::is_control)
-        || name.chars().any(|c| FORBIDDEN_PROFILE_NAME_CHARS.contains(&c))
+        || name
+            .chars()
+            .any(|c| FORBIDDEN_PROFILE_NAME_CHARS.contains(&c))
     {
         return false;
     }

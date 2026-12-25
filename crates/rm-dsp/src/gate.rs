@@ -98,7 +98,8 @@ impl Gate {
     /// Returns [`DspError::InvalidParameter`] when `threshold_db` is NaN,
     /// `+inf` or outside `-96.0..=0.0 dBFS`.
     pub fn linear_from_db(threshold_db: f32) -> Result<f32, DspError> {
-        if !threshold_db.is_finite() || !(MIN_THRESHOLD_DB..=MAX_THRESHOLD_DB).contains(&threshold_db)
+        if !threshold_db.is_finite()
+            || !(MIN_THRESHOLD_DB..=MAX_THRESHOLD_DB).contains(&threshold_db)
         {
             return Err(DspError::InvalidParameter {
                 field: "gate_threshold_db",
