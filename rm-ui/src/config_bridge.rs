@@ -30,12 +30,18 @@ pub fn effective_language(profile: &AppProfile) -> &'static str {
 }
 
 /// Returns the theme selected in `profile`.
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 #[must_use]
 pub fn effective_theme(profile: &AppProfile) -> &UiTheme {
     &profile.ui_theme
 }
 
 /// Returns the view mode selected in `profile`.
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 #[must_use]
 pub fn effective_view_mode(profile: &AppProfile) -> &UiViewMode {
     &profile.ui_view_mode
@@ -59,6 +65,9 @@ pub fn available_profiles(paths: &RustMixerPaths) -> Vec<String> {
 /// # Errors
 ///
 /// Returns [`ConfigError`] when the profile exists but cannot be parsed.
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 pub fn load_profile_or_default(paths: &RustMixerPaths, name: &str) -> Result<AppProfile, ConfigError> {
     load_or_default(paths, name)
 }

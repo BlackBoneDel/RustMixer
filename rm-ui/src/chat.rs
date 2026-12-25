@@ -63,6 +63,10 @@ impl Default for ChatBridge {
     }
 }
 
+// §6.2 exception: several of these methods are called by the unit
+// tests and by the Slint handlers only, which `cargo clippy` does not
+// analyse (no `--all-targets`).
+#[allow(dead_code)]
 impl ChatBridge {
     /// Creates a disconnected bridge with the `chat off` status.
     #[must_use]

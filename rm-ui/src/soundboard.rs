@@ -26,7 +26,10 @@ pub struct ClipFile {
     /// Decoded 48 kHz stereo clip.
     pub clip: SoundboardClip,
     /// Full path the clip was read from.
-    pub path: PathBuf,
+    // §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
+pub path: PathBuf,
 }
 
 /// One clip known to the soundboard.
@@ -57,6 +60,10 @@ pub struct SoundboardBridge {
     status: String,
 }
 
+// §6.2 exception: several of these methods are called by the unit
+// tests and by the Slint handlers only, which `cargo clippy` does not
+// analyse (no `--all-targets`).
+#[allow(dead_code)]
 impl SoundboardBridge {
     /// Creates an empty bridge bound to `dir`.
     #[must_use]

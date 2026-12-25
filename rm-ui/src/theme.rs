@@ -103,8 +103,9 @@ impl ThemePalette {
 }
 
 /// Wire format of `palette.toml` (all keys optional; missing keys keep the
-/// dark palette value).
-#[derive(Debug, Deserialize)]
+/// dark palette value). Every field is an `Option`, so [`Default`] is the empty
+/// file.
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct PaletteFile {
     /// Window background (`#rrggbb` or `#aarrggbb`).
@@ -133,26 +134,6 @@ struct PaletteFile {
     clip: Option<String>,
     /// Error colour.
     error: Option<String>,
-}
-
-impl Default for PaletteFile {
-    fn default() -> Self {
-        Self {
-            bg: None,
-            surface: None,
-            surface_raised: None,
-            border: None,
-            text: None,
-            text_muted: None,
-            accent: None,
-            meter_track: None,
-            meter_ok: None,
-            meter_warn: None,
-            meter_hot: None,
-            clip: None,
-            error: None,
-        }
-    }
 }
 
 /// Parses a `#rrggbb` or `#aarrggbb` colour literal into `0xAARRGGBB`.
@@ -314,6 +295,9 @@ pub fn view_mode_layout(mode: &UiViewMode) -> ViewModeLayout {
 }
 
 /// Returns the next view mode in the cycle `FullColumn → Compact → Mini → FullColumn`.
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 #[must_use]
 pub fn next_view_mode(mode: &UiViewMode) -> UiViewMode {
     match mode {

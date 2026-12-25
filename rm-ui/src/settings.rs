@@ -32,6 +32,9 @@ pub const THEME_SYSTEM: &str = "System";
 pub const THEME_CUSTOM: &str = "Custom";
 
 /// The four theme choices in panel order.
+// §6.2 exception: read by the unit tests and by the Slint handlers,
+// which `cargo clippy` does not analyse.
+#[allow(dead_code)]
 pub const THEME_CHOICES: [&str; 4] = [THEME_DARK, THEME_LIGHT, THEME_SYSTEM, THEME_CUSTOM];
 
 /// Choice name of [`UiViewMode::FullColumn`].
