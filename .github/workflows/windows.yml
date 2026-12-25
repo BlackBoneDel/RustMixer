@@ -96,9 +96,20 @@ jobs:
             target/release/rustmixer.exe
             target/release/rm-watchdog.exe
 
+      # §6.8 asks for `cargo fmt --all --check`. It is still advisory until
+      # the tree is confirmed clean (deviation 51): the check prints a unified
+      # diff of everything rustfmt would rewrite, and this step publishes it as
+      # an issue, because the offline sandbox has no rustfmt and cannot run it.
       - name: cargo fmt --check
         continue-on-error: true
-        run: cargo fmt --all --check
+        run: |
+          $log = "fmt.log"
+          cargo fmt --all --check *>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) {
+            $diff = (Get-Content $log | Select-Object -First 400) -join "`n"
+            $body = "``````n$diff``````"
+            gh issue create --title "CI cargo fmt --check failure $env:GITHUB_RUN_ID" --body $body --repo $env:GITHUB_REPOSITORY
+          }
 
       # §6.8 pre-commit checklist. This step is binding: it fails the job when
       # `cargo clippy --workspace --all-features -- -D warnings` fails, so the
