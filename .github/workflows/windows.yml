@@ -150,6 +150,12 @@ jobs:
     permissions:
       contents: write
       issues: write
+    env:
+      # Optional Authenticode signing: empty unless the repository secrets
+      # are configured (deviation 53). The step `if:` conditions test these
+      # env values because the `secrets` context is unavailable there.
+      CODESIGN_PFX_B64: ${{ secrets.WINDOWS_CODESIGN_PFX }}
+      CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -160,10 +166,8 @@ jobs:
           path: dist
 
       - name: Prepare code signing (optional, needs WINDOWS_CODESIGN_PFX secret)
-        if: ${{ secrets.WINDOWS_CODESIGN_PFX != '' }}
+        if: ${{ env.CODESIGN_PFX_B64 != '' }}
         shell: pwsh
-        env:
-          CODESIGN_PFX_B64: ${{ secrets.WINDOWS_CODESIGN_PFX }}
         run: |
           # Authenticode signing is optional: without the secret the release
           # ships unsigned (SmartScreen shows a warning; see
@@ -182,10 +186,8 @@ jobs:
           "SIGNTOOL_PATH=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
       - name: Sign executables (Authenticode)
-        if: ${{ secrets.WINDOWS_CODESIGN_PFX != '' }}
+        if: ${{ env.CODESIGN_PFX_B64 != '' }}
         shell: pwsh
-        env:
-          CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
         run: |
           foreach ($file in @("dist\rustmixer.exe", "dist\rm-watchdog.exe")) {
             & $env:SIGNTOOL_PATH sign /fd SHA256 /f $env:CODESIGN_PFX_PATH /p $env:CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $file
@@ -264,10 +266,8 @@ jobs:
           if (-not $ok) { exit 1 }
 
       - name: Sign installer (Authenticode)
-        if: ${{ secrets.WINDOWS_CODESIGN_PFX != '' }}
+        if: ${{ env.CODESIGN_PFX_B64 != '' }}
         shell: pwsh
-        env:
-          CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
         run: |
           $msi = Get-ChildItem dist -Filter "RustMixer-*-x64.msi" | Select-Object -First 1
           if (-not $msi) { throw "MSI not found in dist" }
