@@ -83,6 +83,7 @@ pub use types::{
 };
 
 pub mod autostart;
+pub mod beta;
 pub mod capture;
 pub mod diagnostics;
 pub mod drift;

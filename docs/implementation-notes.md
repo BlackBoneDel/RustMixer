@@ -921,6 +921,45 @@ Todas están justificadas y son reversibles en una línea:
     texto exacto). Se reescribieron con el formato nuevo y se volvió a pasar la
     batería completa: 430/430 mutantes muertos, sin `MISS`.
 
+52. **Sección Beta Test: la app genera sola el informe de soporte (§9.3):** la
+    validación en Windows real sólo puede hacerla quien tiene la máquina, así
+    que la aplicación incorpora su propio instrumento de medida. Un botón
+    **Beta Test** en el panel de Ajustes (junto al interruptor de WAV de
+    diagnóstico) escribe `<logs>/beta-report-<timestamp>.md` y deja el aviso
+    en la línea de estado; el mismo informe se obtiene sin abrir la ventana
+    con `rustmixer.exe --beta-report[=RUTA]` o `RUSTMIXER_BETA_REPORT=<ruta|1>`.
+    El archivo se manda tal cual: no hay que copiar valores a mano ni adjuntar
+    capturas.
+
+    El informe (en español, con veredictos `[OK]`/`[AVISO]`/`[FALLO]`/`[INFO]`
+    y un resumen final contado) mide:
+
+    - **Audio:** apertura real del endpoint de render por defecto y longitud
+      de su buffer (`rm_audio::beta::probe_default_render_endpoint`), build de
+      Windows y soporte de *process loopback* (≥ 20348, §0.5), dispositivos de
+      Monitor/Stream del perfil, si el handler de `DefaultDeviceChanged` está
+      registrado (§3.1), si el motor está adjunto a la UI y las
+      sesiones/canales que la UI conoce en ese momento.
+    - **DSP:** autoprueba sintética de la rampa de ataque del *ducking* con la
+      configuración por defecto: ganancia a mitad del ataque, ganancia final,
+      objetivo y número de sobrepicos. Es la regresión de la desviación 50
+      convertida en medida visible para el tester, y da el mismo resultado en
+      cualquier host.
+    - **Rendimiento:** latencia teórica por bloque (480 frames a 48 kHz =
+      10 ms, objetivo §9.3 <30 ms) y CPU del proceso desde el arranque
+      (`GetProcessTimes` en Windows, `/proc/self/stat` en Linux).
+    - **Perfiles y logs:** que el perfil activo se parsea, cuántos perfiles hay
+      en disco, existencia del directorio de logs y estado de la rotación de
+      `crash.log` (últimos 10, §4.7) con los que se podarían en el próximo
+      arranque.
+    - **Distribución:** presencia de `rm-watchdog(.exe)` junto al ejecutable,
+      modo portable y *Stream Bus* habilitado, y las features compiladas.
+
+    El workspace sube a **0.3.0** y esta desviación se publica como release
+    `v0.3.0`. Con esto, la checklist de validación en Windows real se reduce a
+    «pulsa Beta Test y envía el `.md`»: las líneas `[FALLO]`/`[AVISO]` son las
+    que hay que mirar primero.
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -990,7 +1029,7 @@ Todas están justificadas y son reversibles en una línea:
 
 ---
 
-## 5. Cierre del proyecto (hitos M1–M18)
+## 5. Cierre del proyecto (hitos M1–M19)
 
 Los hitos de Products 1–3, los ajustes posteriores y el cierre de huecos
 respecto al documento canónico se completaron en la rama
@@ -1016,17 +1055,18 @@ mutantes muertos y notas actualizadas:
 | M15 | `dc191c6` | `SessionEvent::DefaultDeviceChanged` real (§3.1): `session::default_device_changed_event` + `IMMNotificationClient` (`DefaultDeviceSink`) registrado en `ComSessionManager`, UI actualiza etiqueta del Monitor y estado | 19 ejecuciones / 1438 tests | 358/358 |
 | M16 | `c2e84f9` (PR #27) | Cierre de huecos respecto al documento canónico: §3.1 cliente de render con reintento y reinicio en caliente (41), Stream Bus intercambiable con deriva conmutada en vivo (42), §3.3 dispositivos del perfil, canales ocultos, borrar/exportar perfil y los comandos IPC asociados (43–44), compatibilidad con perfiles v0.2.0 (45), registro de recuperación en `logs/crash.log` con rotación a 10 (46), panel de Ajustes sin solapes y con topes (47) y §6.5 aplicado a `rm-ipc`/`rm-chat` (48) y lo que sólo el CI de Windows detectó (49) | 19 ejecuciones / 2024 tests | 430/430 |
 | M17 | `aef90a7` (PR #42) | §6.8 hecho vinculante: la política de lints se ejecuta de verdad en el CI de Windows (50), se corrigen sus violaciones —entre ellas un bug real en la rampa de ataque del *ducking*— y `cargo clippy -- -D warnings` pasa limpio y deja de ser `continue-on-error` | 19 ejecuciones / 2025 tests | 430/430 |
-| M18 | este commit | `cargo fmt --all --check` también vinculante (51): el runner de Windows aplica el formato canónico y lo versiona, el árbol queda rustfmt-limpio en 61 archivos y se reescriben los 22 patrones de mutantes que el formateo movió | 19 ejecuciones / 2025 tests | 430/430 |
+| M18 | `5111619` | `cargo fmt --all --check` también vinculante (51): el runner de Windows aplica el formato canónico y lo versiona, el árbol queda rustfmt-limpio en 61 archivos y se reescriben los 22 patrones de mutantes que el formateo movió | 19 ejecuciones / 2025 tests | 430/430 |
+| M19 | este commit | Sección **Beta Test** (52): informe Markdown de autodiagnóstico con mediciones reales (endpoint, loopback, handler de cambio de dispositivo, sesiones, rampa de ducking, latencia, CPU, perfiles, rotación de `crash.log`, watchdog) desde Ajustes o `--beta-report`; workspace 0.3.0 y release `v0.3.0` | 19 ejecuciones / 2124 tests | 430/430 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2025 tests, todas
-  verdes**: rm-dsp 64; rm-audio 158, 173 con `clap-plugins` y 158 con
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2124 tests, todas
+  verdes**: rm-dsp 64; rm-audio 161, 176 con `clap-plugins` y 161 con
   `diagnostics`; rm-config 55; rm-ipc 33; rm-chat 2 sin feature y 36 con
-  `chat`; rm-watchdog 3; rm-ui 123 base, 136 con `ipc-api`, 127 con
-  `soundboard`, 143 con `soundboard,ipc-api`, 123 con `exclusive-mode`, 137 con
-  `exclusive-mode,ipc-api`, 138 con `chat`, 151 con `chat,ipc-api`, 126 con
-  `clap-plugins` y 139 con `clap-plugins,ipc-api`.
+  `chat`; rm-watchdog 3; rm-ui 132 base, 145 con `ipc-api`, 136 con
+  `soundboard`, 152 con `soundboard,ipc-api`, 132 con `exclusive-mode`, 146 con
+  `exclusive-mode,ipc-api`, 147 con `chat`, 160 con `chat,ipc-api`, 135 con
+  `clap-plugins` y 148 con `clap-plugins,ipc-api`.
 - `python3 tools/linux-verify/mutate.py` → **430/430 mutantes muertos**, sin patrones
   perdidos (`MISS`) ni supervivientes. Los 30 mutantes de la tanda m400–m430
   cubren lo añadido en esta ronda: política de reintento del cliente de

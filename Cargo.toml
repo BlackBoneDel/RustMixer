@@ -37,7 +37,7 @@ default-members = ["rm-ui"]
 #   rust-version.workspace = true
 # ==============================================================================
 [workspace.package]
-version      = "0.1.0"
+version      = "0.3.0"
 edition      = "2021"
 authors      = ["RustMixer Contributors"]
 # The repository ships an MIT LICENSE; the manifest must agree with it.

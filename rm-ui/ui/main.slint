@@ -192,6 +192,7 @@ export component MainWindow inherits Window {
     callback settings-profile-delete-requested(int);
     callback settings-export-path-changed(string);
     callback settings-profile-export-requested();
+    callback settings-beta-test-requested();
     callback notice-dismissed();
     callback channel-visibility-toggled(int);
 
@@ -560,6 +561,7 @@ export component MainWindow inherits Window {
             profile-delete-requested(index) => { root.settings-profile-delete-requested(index); }
             export-path-changed(path) => { root.settings-export-path-changed(path); }
             profile-export-requested => { root.settings-profile-export-requested(); }
+            beta-test-requested => { root.settings-beta-test-requested(); }
         }
     }
 }

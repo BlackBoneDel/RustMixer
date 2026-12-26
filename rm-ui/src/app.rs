@@ -914,6 +914,65 @@ impl AppState {
         self.notice.take().is_some()
     }
 
+    /// Gathers the inputs of the Beta Test report from the live state
+    /// (Settings → "Beta Test").
+    #[must_use]
+    pub fn beta_context(&self) -> crate::beta_report::BetaContext {
+        let mut features: Vec<String> = Vec::new();
+        if cfg!(feature = "process-loopback") {
+            features.push("process-loopback".to_owned());
+        }
+        if cfg!(feature = "ipc-api") {
+            features.push("ipc-api".to_owned());
+        }
+        if cfg!(feature = "chat") {
+            features.push("chat".to_owned());
+        }
+        if cfg!(feature = "soundboard") {
+            features.push("soundboard".to_owned());
+        }
+        if cfg!(feature = "exclusive-mode") {
+            features.push("exclusive-mode".to_owned());
+        }
+        if cfg!(feature = "clap-plugins") {
+            features.push("clap-plugins".to_owned());
+        }
+        if cfg!(feature = "diagnostics") {
+            features.push("diagnostics".to_owned());
+        }
+        crate::beta_report::BetaContext {
+            paths: self.paths.clone(),
+            profile_name: self.profile.name.clone(),
+            language: self.language().to_owned(),
+            portable: std::env::var(crate::cli::PORTABLE_ENV)
+                .is_ok_and(|value| crate::cli::env_enables_portable(&value)),
+            stream_bus_enabled: self.stream_bus_enabled,
+            engine_attached: self.live_registry.is_some(),
+            default_device_handler_registered: self.device_restart_sink.is_some(),
+            monitor_device_label: self.monitor_device_label(),
+            stream_device_label: self.stream_device_label(),
+            channel_names: self.channels.iter().map(|c| c.name.clone()).collect(),
+            features,
+        }
+    }
+
+    /// Runs the Beta Test: writes the Markdown report to the logs folder and
+    /// points the Settings status line at it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` with a human-readable message when the report cannot be
+    /// written.
+    pub fn run_beta_test(&mut self) -> Result<std::path::PathBuf, String> {
+        let context = self.beta_context();
+        let written = crate::beta_report::write_beta_report(&context, None)?;
+        self.settings_status = self.translate(
+            "settings.beta-test-done",
+            "Beta Test report written to the logs folder",
+        );
+        Ok(written)
+    }
+
     /// Returns the current notice text, if any.
     #[must_use]
     pub fn notice_text(&self) -> Option<&str> {
@@ -3412,6 +3471,19 @@ pub fn wire_settings_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
             )));
             state.publish_settings(&ui);
         }
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_beta = Arc::clone(&state);
+    ui.on_settings_beta_test_requested(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_beta.lock();
+        if let Err(error) = state.run_beta_test() {
+            state.settings_status = format!("Beta Test: {error}");
+        }
+        state.publish_settings(&ui);
     });
 }
 
@@ -5927,6 +5999,17 @@ mod tests {
         assert_eq!(state.stream_device_label(), "(not configured)");
         // The explicit choices never went through the default-device handler.
         assert_eq!(defaults.load(Ordering::Acquire), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn beta_test_writes_a_report_and_updates_the_status_line() {
+        let (mut state, root) = state_with_channels("beta-test", 1);
+        let written = state.run_beta_test().expect("beta report");
+        assert!(written.is_file(), "{}", written.display());
+        let text = std::fs::read_to_string(&written).expect("report readable");
+        assert!(text.contains("Informe Beta Test"), "{text}");
+        assert!(!state.settings_status.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

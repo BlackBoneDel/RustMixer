@@ -3932,9 +3932,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "1963008aae6e8f70ab88410a96388f7c8b11b0e49e6bc8f346fbb2fb4f25985c"
 dependencies = [
  "unicode-ident",
 ]
@@ -4267,7 +4267,7 @@ dependencies = [
 
 [[package]]
 name = "rm-audio"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "atomic_float",
  "criterion",
@@ -4285,7 +4285,7 @@ dependencies = [
 
 [[package]]
 name = "rm-chat"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "thiserror 2.0.24",
  "tokio",
@@ -4294,7 +4294,7 @@ dependencies = [
 
 [[package]]
 name = "rm-config"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "rm-audio",
@@ -4308,7 +4308,7 @@ dependencies = [
 
 [[package]]
 name = "rm-dsp"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "criterion",
  "serde",
@@ -4317,7 +4317,7 @@ dependencies = [
 
 [[package]]
 name = "rm-ipc"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "crossbeam-channel",
  "serde",
@@ -4329,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "rm-ui"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "atomic_float",
@@ -4355,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "rm-watchdog"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "rm-ipc",

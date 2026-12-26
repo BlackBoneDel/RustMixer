@@ -61,6 +61,7 @@ export component SettingsPanel inherits Rectangle {
     callback profile-delete-requested(int);
     callback export-path-changed(string);
     callback profile-export-requested();
+    callback beta-test-requested();
 
     // Fixed size of the panel. The main window grows to at least this height
     // while the overlay is open, so nothing is clipped by the window edge. The
@@ -639,6 +640,31 @@ export component SettingsPanel inherits Rectangle {
 
         TouchArea {
             clicked => { root.diagnostic-wav-toggled(); }
+        }
+    }
+
+    // Beta Test: writes the Markdown diagnostics report to <logs>/ and points
+    // the status line at it, so a tester only has to send that one file back.
+    Rectangle {
+        x: 360px;
+        y: 190px;
+        width: 118px;
+        height: 22px;
+        background: root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Beta Test";
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.beta-test-requested(); }
         }
     }
 
