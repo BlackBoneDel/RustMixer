@@ -960,6 +960,75 @@ Todas están justificadas y son reversibles en una línea:
     «pulsa Beta Test y envía el `.md`»: las líneas `[FALLO]`/`[AVISO]` son las
     que hay que mirar primero.
 
+53. **Arranque visible, instancia única, actualizaciones y firma (§0.11):**
+    en Windows 11 la app instalada arrancaba como un proceso sin ventana
+    (captura del administrador de tareas: «RustMixer Native Windows Au…»,
+    0 % de CPU, sin ventana). Causas, todas del arranque: el binario es de
+    subsistema GUI (sin consola), la ventana se creaba y mostraba al final
+    de `run_app` —después del motor de audio, el hilo de sesiones COM, el
+    servidor IPC, el watchdog, la bandeja y los atajos— y cualquier fallo
+    previo moría en silencio (`panic = "abort"` y trazas a un `stderr`
+    inexistente). Además, `--minimized` ocultaba la ventana aunque la
+    bandeja hubiera fallado, y no había protección de instancia única:
+    relanzar el acceso directo con la app ya en bandeja no mostraba nada.
+
+    Correcciones (degradables §4.5, sin dependencias nuevas):
+
+    - **Ventana primero:** `ui.show()` explícito justo tras crear y cablear
+      la ventana; el hilo de sesiones COM y el arranque del loop de render
+      se movieron detrás. Un endpoint lento o ausente ya no puede esconder
+      la app: la ventana aparece y el audio se degrada con aviso en el log.
+    - **Instancia única** (`rm-ui/src/single_instance.rs`): mutex con nombre
+      `Local\RustMixerSingleInstance`; el segundo lanzamiento restaura y
+      enfoca la ventana existente (búsqueda por el título `RustMixer`) y
+      sale. El guard se adquiere *después* del modo `--beta-report`, que
+      debe poder correr con la app abierta.
+    - **Fallo de arranque visible:** `main` envuelve el arranque en
+      `run_app() -> Result`; ante un error fatal escribe `FATAL …` en
+      `<logs>/startup.log` y muestra un `MessageBoxW`. `startup_checkpoint`
+      deja migas en ese mismo archivo (`process entered`,
+      `profile loaded`, `main window shown`, …) para diagnosticar un
+      arranque roto sin consola: el tester adjunta el `startup.log` junto
+      al informe Beta Test.
+    - **`--minimized` honesto:** la ventana sólo arranca oculta si el icono
+      de bandeja se creó de verdad (`should_start_hidden`); sin bandeja se
+      muestra, porque una ventana oculta sin bandeja es inalcanzable.
+    - **Actualizaciones** (`rm-ui/src/updater.rs` + botón **Update** en
+      Ajustes, junto a Beta Test): al arrancar se pregunta en segundo plano
+      a la API de GitHub por la última release (hilo que usa el `curl.exe`
+      que trae Windows 10 1803+/11, con `CREATE_NO_WINDOW`; el resultado
+      llega por un canal `crossbeam` que drena el temporizador de UI). Si
+      hay versión más nueva, el aviso de la ventana la anuncia y el botón
+      abre la página de la release en el navegador. La instalación sigue
+      siendo el MSI de un clic —el prompting de UAC no se rodea nunca— y
+      `MajorUpgrade` actualiza en el sitio sin duplicar la entrada en
+      «Programas y características».
+    - **VERSIONINFO sincronizada:** `rustmixer.rc` arrastraba 0.1.0.0 desde
+      el primer commit; ahora coincide con la versión del workspace.
+    - **Firma Authenticode preparada, no fingida:** el job `release` firma
+      `rustmixer.exe`, `rm-watchdog.exe` y el MSI con `signtool` (SHA-256,
+      timestamp de DigiCert y verificación `signtool verify /pa`
+      obligatoria) **sólo si** existen los secrets `WINDOWS_CODESIGN_PFX`
+      (el `.pfx` en base64) y `WINDOWS_CODESIGN_PASSWORD`. Una firma «de
+      Microsoft» sin un certificado OV/EV real comprado a una CA es
+      imposible de fabricar: sin certificado, SmartScreen muestra su aviso
+      en la primera ejecución de cada binario (y deja de mostrarlo en
+      cuanto la reputación crece). El pipeline ya no es el cuello de
+      botella: basta adquirir el certificado y cargar los dos secrets.
+    - **Desinstalador:** el MSI ya era el desinstalador estándar de Windows
+      (archivos, acceso directo del menú Inicio y clave `HKLM`, con la
+      entrada en «Programas y características»). Lo único que no puede
+      retirar es el valor `RustMixer` en
+      `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`: el
+      instalador per-machine no toca el `HKCU` del usuario y la propia app
+      es la dueña de esa clave (§0.11), así que se limpia con
+      `rustmixer.exe --disable-autostart` antes de desinstalar (o borrando
+      el valor a mano). Una entrada muerta es inofensiva, pero queda
+      documentado en el README.
+
+    El workspace sube a **0.3.1** y esta desviación se publica como release
+    `v0.3.1`.
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -1029,7 +1098,7 @@ Todas están justificadas y son reversibles en una línea:
 
 ---
 
-## 5. Cierre del proyecto (hitos M1–M19)
+## 5. Cierre del proyecto (hitos M1–M20)
 
 Los hitos de Products 1–3, los ajustes posteriores y el cierre de huecos
 respecto al documento canónico se completaron en la rama
@@ -1057,16 +1126,18 @@ mutantes muertos y notas actualizadas:
 | M17 | `aef90a7` (PR #42) | §6.8 hecho vinculante: la política de lints se ejecuta de verdad en el CI de Windows (50), se corrigen sus violaciones —entre ellas un bug real en la rampa de ataque del *ducking*— y `cargo clippy -- -D warnings` pasa limpio y deja de ser `continue-on-error` | 19 ejecuciones / 2025 tests | 430/430 |
 | M18 | `5111619` | `cargo fmt --all --check` también vinculante (51): el runner de Windows aplica el formato canónico y lo versiona, el árbol queda rustfmt-limpio en 61 archivos y se reescriben los 22 patrones de mutantes que el formateo movió | 19 ejecuciones / 2025 tests | 430/430 |
 | M19 | este commit | Sección **Beta Test** (52): informe Markdown de autodiagnóstico con mediciones reales (endpoint, loopback, handler de cambio de dispositivo, sesiones, rampa de ducking, latencia, CPU, perfiles, rotación de `crash.log`, watchdog) desde Ajustes o `--beta-report`; workspace 0.3.0 y release `v0.3.0` | 19 ejecuciones / 2124 tests | 430/430 |
+| M20 | este commit | Arranque visible e instancia única en Windows (53): ventana mostrada antes de arrancar el audio, mutex de instancia única que activa la ventana existente, `startup.log` + `MessageBoxW` ante fallo fatal, `--minimized` honesto sin bandeja; botón **Update** con chequeo en segundo plano contra GitHub Releases e instalación por el MSI (`MajorUpgrade`); firma Authenticode en CI condicionada a los secrets del certificado; VERSIONINFO sincronizada; workspace 0.3.1 y release `v0.3.1` | 19 ejecuciones / 2164 tests | 430/430 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2124 tests, todas
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2164 tests, todas
   verdes**: rm-dsp 64; rm-audio 161, 176 con `clap-plugins` y 161 con
   `diagnostics`; rm-config 55; rm-ipc 33; rm-chat 2 sin feature y 36 con
-  `chat`; rm-watchdog 3; rm-ui 132 base, 145 con `ipc-api`, 136 con
-  `soundboard`, 152 con `soundboard,ipc-api`, 132 con `exclusive-mode`, 146 con
-  `exclusive-mode,ipc-api`, 147 con `chat`, 160 con `chat,ipc-api`, 135 con
-  `clap-plugins` y 148 con `clap-plugins,ipc-api`.
+  `chat`; rm-watchdog 3; rm-ui 136 base, 149 con `ipc-api`, 140 con
+  `soundboard`, 156 con `soundboard,ipc-api`, 136 con `exclusive-mode`, 150 con
+  `exclusive-mode,ipc-api`, 151 con `chat`, 164 con `chat,ipc-api`, 139 con
+  `clap-plugins` y 152 con `clap-plugins,ipc-api` (cuatro tests nuevos: versión
+  del actualizador y ventana oculta sólo con bandeja).
 - `python3 tools/linux-verify/mutate.py` → **430/430 mutantes muertos**, sin patrones
   perdidos (`MISS`) ni supervivientes. Los 30 mutantes de la tanda m400–m430
   cubren lo añadido en esta ronda: política de reintento del cliente de

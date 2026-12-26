@@ -193,6 +193,7 @@ export component MainWindow inherits Window {
     callback settings-export-path-changed(string);
     callback settings-profile-export-requested();
     callback settings-beta-test-requested();
+    callback settings-update-requested();
     callback notice-dismissed();
     callback channel-visibility-toggled(int);
 
@@ -562,6 +563,7 @@ export component MainWindow inherits Window {
             export-path-changed(path) => { root.settings-export-path-changed(path); }
             profile-export-requested => { root.settings-profile-export-requested(); }
             beta-test-requested => { root.settings-beta-test-requested(); }
+            update-requested => { root.settings-update-requested(); }
         }
     }
 }

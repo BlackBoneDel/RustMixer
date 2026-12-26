@@ -395,6 +395,16 @@ pub struct AppState {
     /// Engine hook that restarts the Monitor render client when the default
     /// output device changes (`None` until [`AppState::attach_device_restart_sink`]).
     device_restart_sink: Option<DeviceRestartSink>,
+    /// Sender for background update-check threads (Settings → Update).
+    update_tx: Option<
+        crossbeam_channel::Sender<Result<Option<crate::updater::UpdateInfo>, String>>,
+    >,
+    /// Receiver drained by the UI timer for finished update checks.
+    update_rx: Option<
+        crossbeam_channel::Receiver<Result<Option<crate::updater::UpdateInfo>, String>>,
+    >,
+    /// Newer release found by the background check, when any.
+    available_update: Option<crate::updater::UpdateInfo>,
     /// Product 3 chat bridge (feature `chat`; `None` in default builds).
     #[cfg(feature = "chat")]
     chat_bridge: Option<Arc<Mutex<crate::chat::ChatBridge>>>,
@@ -562,6 +572,9 @@ impl AppState {
             exclusive_owner: None,
             monitor_device_changed_to: None,
             device_restart_sink: None,
+            update_tx: None,
+            update_rx: None,
+            available_update: None,
             #[cfg(feature = "clap-plugins")]
             live_plugins: None,
             #[cfg(feature = "chat")]
@@ -971,6 +984,98 @@ impl AppState {
             "Beta Test report written to the logs folder",
         );
         Ok(written)
+    }
+
+    /// Wires the background update-check channel (created by `main` right
+    /// after the window is shown).
+    pub fn attach_update_channel(
+        &mut self,
+        tx: crossbeam_channel::Sender<Result<Option<crate::updater::UpdateInfo>, String>>,
+        rx: crossbeam_channel::Receiver<Result<Option<crate::updater::UpdateInfo>, String>>,
+    ) {
+        self.update_tx = Some(tx);
+        self.update_rx = Some(rx);
+    }
+
+    /// Takes a finished background update check, if one has landed.
+    #[must_use]
+    pub fn take_update_result(
+        &mut self,
+    ) -> Option<Result<Option<crate::updater::UpdateInfo>, String>> {
+        let rx = self.update_rx.as_ref()?;
+        rx.try_recv().ok()
+    }
+
+    /// Applies a finished update check: a newer release raises the notice
+    /// banner and arms the Update button; every outcome updates the Settings
+    /// status line.
+    pub fn apply_update_result(
+        &mut self,
+        result: Result<Option<crate::updater::UpdateInfo>, String>,
+    ) {
+        match result {
+            Ok(Some(info)) => {
+                self.settings_status = self.translate(
+                    "settings.update-available",
+                    "A new version is available — press Update",
+                );
+                self.notice = Some(format!(
+                    "{}: {}",
+                    self.translate(
+                        "settings.update-available",
+                        "A new version is available — press Update",
+                    ),
+                    info.version
+                ));
+                self.available_update = Some(info);
+            },
+            Ok(None) => {
+                self.settings_status =
+                    self.translate("settings.update-current", "You are on the latest version");
+            },
+            Err(_) => {
+                self.settings_status = self.translate(
+                    "settings.update-failed",
+                    "Update check failed (offline?)",
+                );
+            },
+        }
+    }
+
+    /// Settings → Update: opens the release page when a newer version is
+    /// already known, otherwise starts a background check whose result the
+    /// UI timer applies.
+    pub fn request_update_check(&mut self) {
+        if let Some(info) = &self.available_update {
+            match crate::updater::open_release_page(&info.url) {
+                Ok(()) => {
+                    self.settings_status = self.translate(
+                        "settings.update-opening",
+                        "Opening the download page…",
+                    );
+                },
+                Err(_) => {
+                    self.settings_status = self.translate(
+                        "settings.update-failed",
+                        "Update check failed (offline?)",
+                    );
+                },
+            }
+            return;
+        }
+        let Some(tx) = self.update_tx.clone() else {
+            self.settings_status = self.translate(
+                "settings.update-failed",
+                "Update check failed (offline?)",
+            );
+            return;
+        };
+        self.settings_status =
+            self.translate("settings.update-checking", "Checking for updates…");
+        let current = env!("CARGO_PKG_VERSION").to_owned();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::updater::check_for_update(&current));
+        });
     }
 
     /// Returns the current notice text, if any.
@@ -3483,6 +3588,17 @@ pub fn wire_settings_callbacks(ui: &MainWindow, state: Arc<Mutex<AppState>>) {
         if let Err(error) = state.run_beta_test() {
             state.settings_status = format!("Beta Test: {error}");
         }
+        state.publish_settings(&ui);
+    });
+
+    let weak_ui = ui.as_weak();
+    let state_for_update = Arc::clone(&state);
+    ui.on_settings_update_requested(move || {
+        let Some(ui) = weak_ui.upgrade() else {
+            return;
+        };
+        let mut state = state_for_update.lock();
+        state.request_update_check();
         state.publish_settings(&ui);
     });
 }
