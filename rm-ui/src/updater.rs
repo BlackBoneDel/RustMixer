@@ -45,14 +45,15 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     }
     let latest_parts = parts(latest);
     let current_parts = parts(current);
-    let len = latest_parts.len().min(current_parts.len());
-    for index in 0..len {
-        let (left, right) = (latest_parts[index], current_parts[index]);
+    for (left, right) in latest_parts.iter().zip(current_parts.iter()) {
         if left != right {
             return left > right;
         }
     }
-    latest_parts.len() > current_parts.len() && latest_parts[len..].iter().any(|part| *part > 0)
+    latest_parts
+        .iter()
+        .skip(current_parts.len())
+        .any(|part| *part > 0)
 }
 
 /// Queries GitHub for the latest release and compares it with `current`.

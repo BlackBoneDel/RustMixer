@@ -138,6 +138,8 @@ fn main() {
     }
 }
 
+/// Builds and runs the application (engine, window, event loop, clean
+/// shutdown); `main` wraps it so a fatal error here is visible to the user.
 fn run_app() -> anyhow::Result<()> {
     startup_checkpoint("process entered");
     init_tracing()?;
