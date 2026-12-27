@@ -50,9 +50,9 @@ impl Drop for SingleInstanceGuard {
 /// Windows implementation based on a named mutex.
 #[cfg(windows)]
 fn platform_acquire() -> Option<SingleInstanceGuard> {
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, ERROR_ALREADY_EXISTS};
-    use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows::Win32::System::Threading::CreateMutexW;
 
     let name: Vec<u16> = "Local\\RustMixerSingleInstance\0".encode_utf16().collect();
     // SAFETY: `name` is NUL-terminated and outlives the call; no security
@@ -81,10 +81,10 @@ fn platform_acquire() -> Option<SingleInstanceGuard> {
 /// Restores and foregrounds the already-running main window, if found.
 #[cfg(windows)]
 fn activate_main_window() {
+    use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
-    use windows::core::PCWSTR;
 
     let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain([0]).collect();
     // SAFETY: a null class name matches any class; `title` is NUL-terminated

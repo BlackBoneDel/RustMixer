@@ -708,8 +708,8 @@ fn startup_checkpoint(stage: &str) {
 /// Shows a fatal startup error where a GUI user will actually see it.
 #[cfg(windows)]
 fn show_startup_error(message: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
     use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
     let text: Vec<u16> = format!(
         "RustMixer no pudo iniciarse:\n\n{message}\n\nSe escribió el detalle en logs\\startup.log. Si el problema sigue, ejecuta rustmixer.exe --beta-report y envía el informe."

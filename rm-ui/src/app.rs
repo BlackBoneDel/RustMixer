@@ -396,13 +396,11 @@ pub struct AppState {
     /// output device changes (`None` until [`AppState::attach_device_restart_sink`]).
     device_restart_sink: Option<DeviceRestartSink>,
     /// Sender for background update-check threads (Settings → Update).
-    update_tx: Option<
-        crossbeam_channel::Sender<Result<Option<crate::updater::UpdateInfo>, String>>,
-    >,
+    update_tx:
+        Option<crossbeam_channel::Sender<Result<Option<crate::updater::UpdateInfo>, String>>>,
     /// Receiver drained by the UI timer for finished update checks.
-    update_rx: Option<
-        crossbeam_channel::Receiver<Result<Option<crate::updater::UpdateInfo>, String>>,
-    >,
+    update_rx:
+        Option<crossbeam_channel::Receiver<Result<Option<crate::updater::UpdateInfo>, String>>>,
     /// Newer release found by the background check, when any.
     available_update: Option<crate::updater::UpdateInfo>,
     /// Product 3 chat bridge (feature `chat`; `None` in default builds).
@@ -1034,10 +1032,8 @@ impl AppState {
                     self.translate("settings.update-current", "You are on the latest version");
             },
             Err(_) => {
-                self.settings_status = self.translate(
-                    "settings.update-failed",
-                    "Update check failed (offline?)",
-                );
+                self.settings_status =
+                    self.translate("settings.update-failed", "Update check failed (offline?)");
             },
         }
     }
@@ -1049,29 +1045,22 @@ impl AppState {
         if let Some(info) = &self.available_update {
             match crate::updater::open_release_page(&info.url) {
                 Ok(()) => {
-                    self.settings_status = self.translate(
-                        "settings.update-opening",
-                        "Opening the download page…",
-                    );
+                    self.settings_status =
+                        self.translate("settings.update-opening", "Opening the download page…");
                 },
                 Err(_) => {
-                    self.settings_status = self.translate(
-                        "settings.update-failed",
-                        "Update check failed (offline?)",
-                    );
+                    self.settings_status =
+                        self.translate("settings.update-failed", "Update check failed (offline?)");
                 },
             }
             return;
         }
         let Some(tx) = self.update_tx.clone() else {
-            self.settings_status = self.translate(
-                "settings.update-failed",
-                "Update check failed (offline?)",
-            );
+            self.settings_status =
+                self.translate("settings.update-failed", "Update check failed (offline?)");
             return;
         };
-        self.settings_status =
-            self.translate("settings.update-checking", "Checking for updates…");
+        self.settings_status = self.translate("settings.update-checking", "Checking for updates…");
         let current = env!("CARGO_PKG_VERSION").to_owned();
         std::thread::spawn(move || {
             let _ = tx.send(crate::updater::check_for_update(&current));
