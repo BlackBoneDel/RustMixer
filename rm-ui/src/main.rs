@@ -94,9 +94,11 @@ mod dsp_editor;
 mod hotkeys;
 mod i18n;
 mod settings;
+mod single_instance;
 #[cfg(feature = "soundboard")]
 mod soundboard;
 mod theme;
+mod updater;
 mod watchdog_launcher;
 
 #[cfg(test)]
@@ -123,8 +125,25 @@ static WIN_CAPS: OnceLock<WindowsCapabilities> = OnceLock::new();
 /// and cheap enough to keep idle CPU under the §9.3 budget).
 const UI_REFRESH_MS: u64 = 50;
 
-fn main() -> anyhow::Result<()> {
+/// Process entry point. The binary is a GUI-subsystem executable (no
+/// console), so a startup error returned from `run_app` would otherwise be
+/// completely silent — the process would just not open. Fatal errors are
+/// therefore recorded in `logs/startup.log` and shown in a message box.
+fn main() {
+    if let Err(error) = run_app() {
+        let message = format!("{error:#}");
+        startup_checkpoint(&format!("FATAL {message}"));
+        show_startup_error(&message);
+        std::process::exit(1);
+    }
+}
+
+/// Builds and runs the application (engine, window, event loop, clean
+/// shutdown); `main` wraps it so a fatal error here is visible to the user.
+fn run_app() -> anyhow::Result<()> {
+    startup_checkpoint("process entered");
     init_tracing()?;
+    startup_checkpoint("tracing initialised");
 
     // §0.11 command line: `--minimized` is what the Windows startup entry
     // passes; the autostart flags are a maintenance entry point and exit
@@ -150,6 +169,8 @@ fn main() -> anyhow::Result<()> {
         "Windows capabilities detected"
     );
 
+    startup_checkpoint("windows capabilities detected");
+
     // §11.11: `process-loopback` stays compiled in by default during Product 1
     // but is only enabled at runtime when the OS build supports it. §0.7: the
     // portable `.zip` ships no `RustMixer Stream` virtual device, so
@@ -167,6 +188,8 @@ fn main() -> anyhow::Result<()> {
         app::AppState::new(paths, app::DEFAULT_PROFILE_NAME, stream_bus_enabled)
             .context("loading the active profile")?,
     ));
+
+    startup_checkpoint("profile loaded");
 
     // Beta Test headless mode (`--beta-report[=PATH]` /
     // `RUSTMIXER_BETA_REPORT`): write the Markdown report and exit
@@ -189,6 +212,17 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Single instance (§0.11 startup experience): a second launch reveals
+    // the running instance (tray-minimized apps are otherwise impossible to
+    // reopen by double-clicking) instead of competing with it.
+    let _single_instance = match crate::single_instance::acquire() {
+        Some(guard) => guard,
+        None => {
+            startup_checkpoint("second instance: existing window activated, exiting");
+            return Ok(());
+        },
+    };
+
     // The engine validates the configuration on construction and is kept alive
     // for the whole run. Its master fader/mute handles are attached to the UI
     // state so user writes reach the audio thread through `Release`/`Acquire`
@@ -208,24 +242,13 @@ fn main() -> anyhow::Result<()> {
         engine
     });
     tracing::debug!(config = ?engine.config(), "audio engine handle created");
+    startup_checkpoint("audio engine created");
 
     // Session event channel: `bounded(64)` + `try_send` (§3.1, §0.5). The COM
     // thread will emit on the sender; the UI drains the receiver on its timer.
     let (session_tx, session_rx) =
         crossbeam_channel::bounded(rm_audio::session::SESSION_EVENT_CHANNEL_CAPACITY);
     engine.set_session_event_sender(session_tx.clone());
-
-    // Thread #2 of §0.5: COM/MTA session discovery on the default render
-    // endpoint. Session discovery is degradable: when the thread cannot start
-    // the mixer stays usable with the profile's channels only.
-    let session_thread =
-        match rm_audio::session::SessionThread::spawn(session_tx, engine.registry()) {
-            Ok(thread) => Some(thread),
-            Err(error) => {
-                tracing::warn!(%error, "session discovery thread unavailable");
-                None
-            },
-        };
 
     {
         let mut state_guard = state.lock();
@@ -238,12 +261,6 @@ fn main() -> anyhow::Result<()> {
         // channel mailboxes through the engine's shared manager.
         #[cfg(feature = "clap-plugins")]
         state_guard.attach_plugin_manager(engine.plugin_manager());
-    }
-
-    // Starting the render loop is degradable (§9.2): a missing endpoint is
-    // logged and the UI keeps running with silent output.
-    if let Err(error) = engine.start() {
-        tracing::warn!(%error, "audio engine did not start; continuing silently");
     }
 
     // §0.9 crash recovery: a leftover run marker means the previous process
@@ -309,6 +326,49 @@ fn main() -> anyhow::Result<()> {
     app::wire_soundboard_callbacks(&ui, Arc::clone(&soundboard_bridge));
     #[cfg(feature = "chat")]
     app::wire_chat_callbacks(&ui, Arc::clone(&state), Arc::clone(&chat_bridge));
+
+    // Show the window as soon as it exists and is wired. Everything audio
+    // below (COM session thread, render loop) is degradable and must never
+    // be able to hide the app: a slow or failing endpoint still leaves a
+    // visible, closable window instead of a silent background process.
+    if !options.minimized {
+        match ui.show() {
+            Ok(()) => startup_checkpoint("main window shown"),
+            Err(error) => {
+                tracing::warn!(%error, "could not show the main window explicitly");
+            },
+        }
+    }
+
+    // Background update check (Settings → Update): the result lands through
+    // this channel and the UI timer applies it (notice banner + status).
+    {
+        let (update_tx, update_rx) = crossbeam_channel::bounded(1);
+        let mut guard = state.lock();
+        guard.attach_update_channel(update_tx, update_rx);
+        guard.request_update_check();
+        startup_checkpoint("background update check started");
+    }
+
+    // Thread #2 of §0.5: COM/MTA session discovery on the default render
+    // endpoint. Session discovery is degradable: when the thread cannot start
+    // the mixer stays usable with the profile's channels only.
+    let session_thread =
+        match rm_audio::session::SessionThread::spawn(session_tx, engine.registry()) {
+            Ok(thread) => Some(thread),
+            Err(error) => {
+                tracing::warn!(%error, "session discovery thread unavailable");
+                None
+            },
+        };
+
+    // Starting the render loop is degradable (§9.2): a missing endpoint is
+    // logged and the UI keeps running with silent output.
+    if let Err(error) = engine.start() {
+        tracing::warn!(%error, "audio engine did not start; continuing silently");
+    }
+
+    startup_checkpoint("audio engine start attempted");
 
     // Product 2 capture controller (thread #5 supervisor): keeps one process
     // loopback worker per live session, gated on the Windows build (§11.11).
@@ -460,6 +520,11 @@ fn main() -> anyhow::Result<()> {
                         app::refresh_chat_window(&ui, &chat_bridge.lock());
                     }
                 }
+                if let Some(result) = state.take_update_result() {
+                    state.apply_update_result(result);
+                    state.publish_settings(&ui);
+                    state.publish_notice(&ui);
+                }
                 state.refresh_engine_meters();
                 state.refresh_meters(&ui, refresh_channels);
             },
@@ -550,17 +615,21 @@ fn main() -> anyhow::Result<()> {
         );
     }
 
+    startup_checkpoint("entering event loop");
+
     // §0.11: a startup entry passes `--minimized`; the window stays hidden
     // (the visible tray icon keeps the event loop alive) and the tray menu
     // "Show RustMixer" reveals it. `ui.run()` always calls `show()` first, so
     // the minimized path drives the event loop directly.
-    if options.minimized {
+    if should_start_hidden(options.minimized, tray.is_some()) {
         tracing::info!("starting minimized (window hidden, tray active)");
         let _ = ui.hide();
         slint::run_event_loop().context("running the Slint event loop")?;
     } else {
         ui.run().context("running the Slint event loop")?;
     }
+
+    startup_checkpoint("event loop exited");
 
     // Clean close (§0.9): keep the volumes as they are and persist the profile.
     if let Err(error) = state.lock().save_on_close() {
@@ -588,6 +657,87 @@ fn main() -> anyhow::Result<()> {
     drop(watchdog_child);
     watchdog_state.finish_clean();
     Ok(())
+}
+
+/// Whether the app must start with the window hidden: only when the user
+/// asked for `--minimized` *and* a tray icon was really created. A hidden
+/// window without a tray would be unreachable (nothing to click to reveal
+/// it), so the window is shown instead.
+fn should_start_hidden(minimized: bool, tray_available: bool) -> bool {
+    minimized && tray_available
+}
+
+/// Directory that receives `startup.log` (the configured logs directory,
+/// falling back to a temp folder when the paths cannot be resolved).
+fn startup_log_dir() -> std::path::PathBuf {
+    match rm_config::types::RustMixerPaths::from_env() {
+        Ok(paths) => paths.logs,
+        Err(_) => std::env::temp_dir().join("RustMixer").join("logs"),
+    }
+}
+
+/// Appends one startup breadcrumb to `logs/startup.log` (best effort).
+///
+/// The GUI-subsystem binary has no console, so this file (in the same logs
+/// folder as the Beta Test report, to be attached together with it) is how a
+/// tester can see exactly how far the startup got when the window does not
+/// appear.
+fn startup_checkpoint(stage: &str) {
+    use std::io::Write;
+    let dir = startup_log_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let line = format!(
+        "{} pid={} {stage}\n",
+        crate::beta_report::format_timestamp_utc(secs),
+        std::process::id()
+    );
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("startup.log"))
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+/// Shows a fatal startup error where a GUI user will actually see it.
+#[cfg(windows)]
+fn show_startup_error(message: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+    let text: Vec<u16> = format!(
+        "RustMixer no pudo iniciarse:\n\n{message}\n\nSe escribió el detalle en logs\\startup.log. Si el problema sigue, ejecuta rustmixer.exe --beta-report y envía el informe."
+    )
+    .encode_utf16()
+    .chain(std::iter::once(0))
+    .collect();
+    let caption: Vec<u16> = "RustMixer"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: no owner window; `text` and `caption` are NUL-terminated and
+    // outlive the call, which blocks until the user dismisses it.
+    let _ = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            PCWSTR(caption.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        )
+    };
+}
+
+/// Non-Windows fallback: there is no GUI box to show, so log the error where
+/// the terminal user can read it (the checkpoint above already persisted it).
+#[cfg(not(windows))]
+fn show_startup_error(message: &str) {
+    tracing::error!(message, "fatal startup error (see logs/startup.log)");
 }
 
 /// Applies an `IpcCommand::SetExclusiveMode` request.
@@ -2206,5 +2356,18 @@ mod settings_wiring_tests {
         assert!(ui.get_settings_open());
         assert_eq!(ui.get_settings_labels().close.as_str(), "Close");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod startup_visibility_tests {
+    use super::should_start_hidden;
+
+    #[test]
+    fn hidden_start_requires_minimized_and_a_tray() {
+        assert!(should_start_hidden(true, true));
+        assert!(!should_start_hidden(true, false));
+        assert!(!should_start_hidden(false, true));
+        assert!(!should_start_hidden(false, false));
     }
 }

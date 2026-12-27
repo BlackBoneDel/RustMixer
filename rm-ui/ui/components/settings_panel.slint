@@ -62,6 +62,7 @@ export component SettingsPanel inherits Rectangle {
     callback export-path-changed(string);
     callback profile-export-requested();
     callback beta-test-requested();
+    callback update-requested();
 
     // Fixed size of the panel. The main window grows to at least this height
     // while the overlay is open, so nothing is clipped by the window edge. The
@@ -665,6 +666,31 @@ export component SettingsPanel inherits Rectangle {
 
         TouchArea {
             clicked => { root.beta-test-requested(); }
+        }
+    }
+
+    // Update: checks GitHub Releases in the background and, when a newer
+    // version exists, opens its page (the MSI upgrades in place).
+    Rectangle {
+        x: 486px;
+        y: 190px;
+        width: 118px;
+        height: 22px;
+        background: root.border;
+        border-radius: 4px;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "Update";
+            color: root.text;
+            font-size: 10px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        TouchArea {
+            clicked => { root.update-requested(); }
         }
     }
 

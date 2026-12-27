@@ -71,6 +71,26 @@ Every line is tagged `[OK]`/`[AVISO]`/`[FALLO]`/`[INFO]` with a counted
 summary at the end, so a beta tester only has to send that one file back
 (deviation 52 in `docs/implementation-notes.md`).
 
+### Updates, uninstall and startup troubleshooting
+
+- **Updates:** at startup RustMixer checks GitHub Releases for a newer
+  version in the background (and on demand via **Settings → Update**). When
+  one exists, the notice banner says so and the Update button opens the
+  release page; the `.msi` there upgrades the installation in place
+  (Windows `MajorUpgrade`). There is no silent self-install: the UAC prompt
+  of the installer is never bypassed.
+- **Uninstall:** use *Settings → Apps → RustMixer → Uninstall* — the MSI
+  removes the binaries, the Start Menu shortcut and its registry marker.
+  If you enabled autostart with `rustmixer.exe --enable-autostart`, run
+  `rustmixer.exe --disable-autostart` first so the `Run` entry is removed
+  too (the per-machine installer cannot delete values from your `HKCU`).
+- **Startup problems:** every launch appends breadcrumbs to
+  `<logs>/startup.log`; a fatal startup error raises a message box and is
+  recorded there as `FATAL …`. Attach that file (together with the Beta
+  Test report) when asking for help. Launching the app while it already
+  runs minimized in the tray brings the existing window to the front
+  instead of starting a second copy.
+
 ### Offline verification harness (Linux)
 
 ```bash

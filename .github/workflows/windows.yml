@@ -150,6 +150,12 @@ jobs:
     permissions:
       contents: write
       issues: write
+    env:
+      # Optional Authenticode signing: empty unless the repository secrets
+      # are configured (deviation 53). The step `if:` conditions test these
+      # env values because the `secrets` context is unavailable there.
+      CODESIGN_PFX_B64: ${{ secrets.WINDOWS_CODESIGN_PFX }}
+      CODESIGN_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -158,6 +164,38 @@ jobs:
         with:
           name: rustmixer-windows
           path: dist
+
+      - name: Prepare code signing (optional, needs WINDOWS_CODESIGN_PFX secret)
+        if: ${{ env.CODESIGN_PFX_B64 != '' }}
+        shell: pwsh
+        run: |
+          # Authenticode signing is optional: without the secret the release
+          # ships unsigned (SmartScreen shows a warning; see
+          # docs/implementation-notes.md, deviation 53). With it, the
+          # certificate must be a real OV/EV code-signing certificate bought
+          # from a CA — a Microsoft signature cannot be faked.
+          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_B64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" |
+            Where-Object { $_.FullName -like "*\x64\*" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found on this runner" }
+          Write-Host "signtool: $signtool"
+          "CODESIGN_PFX_PATH=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+          "SIGNTOOL_PATH=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Sign executables (Authenticode)
+        if: ${{ env.CODESIGN_PFX_B64 != '' }}
+        shell: pwsh
+        run: |
+          foreach ($file in @("dist\rustmixer.exe", "dist\rm-watchdog.exe")) {
+            & $env:SIGNTOOL_PATH sign /fd SHA256 /f $env:CODESIGN_PFX_PATH /p $env:CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $file
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for ${file}: $LASTEXITCODE" }
+            & $env:SIGNTOOL_PATH verify /pa $file
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for ${file}: $LASTEXITCODE" }
+            Write-Host "signed: $file"
+          }
 
       - name: Package portable zip (§0.7)
         shell: pwsh
@@ -226,6 +264,19 @@ jobs:
             gh issue create --title "CI WiX packaging failure $env:GITHUB_RUN_ID" --body-file issue-body.md --repo $env:GITHUB_REPOSITORY
           }
           if (-not $ok) { exit 1 }
+
+      - name: Sign installer (Authenticode)
+        if: ${{ env.CODESIGN_PFX_B64 != '' }}
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem dist -Filter "RustMixer-*-x64.msi" | Select-Object -First 1
+          if (-not $msi) { throw "MSI not found in dist" }
+          & $env:SIGNTOOL_PATH sign /fd SHA256 /f $env:CODESIGN_PFX_PATH /p $env:CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $msi.FullName
+          if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for the MSI: $LASTEXITCODE" }
+          & $env:SIGNTOOL_PATH verify /pa $msi.FullName
+          if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for the MSI: $LASTEXITCODE" }
+          Remove-Item $env:CODESIGN_PFX_PATH -ErrorAction SilentlyContinue
+          Write-Host "signed: $($msi.Name)"
 
       - name: Publish release
         shell: pwsh
