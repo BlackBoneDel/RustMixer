@@ -1029,6 +1029,61 @@ Todas están justificadas y son reversibles en una línea:
     El workspace sube a **0.3.1** y esta desviación se publica como release
     `v0.3.1`.
 
+54. **La ventana va primera de verdad, Setup de Inno y CRT estático:** tras
+    publicar v0.3.1, la app siguió sin abrir ventana en Windows 11 (el
+    administrador de tareas mostraba el mismo proceso zombi de 2,2 MB / 0 %
+    que en v0.3.0). Sin el `startup.log` del usuario en la mano hay dos
+    sospechosos compatibles con esa evidencia, y la corrección cubre ambos
+    sin necesidad de adivinar cuál fue:
+
+    - **Un zombi de v0.3.0 bloqueando la actualización:** el `MajorUpgrade`
+      del MSI no puede reemplazar un `rustmixer.exe` en uso; la instalación
+      deja el binario viejo en disco y el acceso directo sigue lanzando el
+      código viejo, que es el que llega a mostrar la ventana tarde o nunca.
+      Ningún arreglo en el binario nuevo sirve si el nuevo no llega a disco.
+    - **Bloqueo antes de `show()`:** en v0.3.1 la ventana se mostraba tras
+      detectar capacidades, cargar perfil y estado, construir el motor y
+      escanear el soundboard; cualquier paso lento dejaba al usuario sin
+      ventana (y el `engine.start()` síncrono de builds viejos, más aún).
+
+    Correcciones:
+
+    - **Ventana lo primero:** `MainWindow::new()` + `ui.show()` justo tras
+      el mutex de instancia única (que nunca bloquea) y antes de perfil,
+      motor, escaneos e hilos. En Windows la ventana nativa es visible de
+      forma síncrona en `show()`, sin esperar al event loop: aunque un paso
+      posterior se cuelgue para siempre, la ventana está ahí, se puede
+      cerrar y `startup.log` dice exactamente dónde se paró. El estado se
+      publica encima con `sync_to_window` en cuanto existe. El modo
+      `--beta-report` conserva su camino mínimo anterior a la ventana y
+      ahora **incrusta la cola de `startup.log`** en el informe, así el
+      tester envía un solo archivo aunque la GUI no llegue a abrir.
+    - **`engine.start()` en su propio hilo** (y el probe del endpoint del
+      informe Beta con timeout de 5 s): construir la mezcla y hablar con el
+      servicio de audio ya no puede congelar la ventana; con audiosrv
+      colgado, la UI sigue respondiendo en silencio.
+    - **Setup con Inno Setup** (`packaging/inno/RustMixer.iss`, artefacto
+      `RustMixer-Setup-<versión>-x64.exe`): cierra cualquier instancia
+      viva (`taskkill` a `rustmixer.exe`/`rm-watchdog.exe`) antes de
+      instalar y antes de desinstalar —incluido el zombi—, instala en
+      `Program Files\RustMixer` con acceso directo (menú Inicio y
+      escritorio opcional) y su propio desinstalador. El MSI se mantiene
+      para despliegues gestionados; el Setup es la descarga recomendada y
+      la que encabeza las notas de la release.
+    - **CRT estático en el build de release**
+      (`-C target-feature=+crt-static`): los ejecutables ya no dependen del
+      redistribuible de VC++, así que el Setup no tiene prerrequisitos.
+    - **Smoke test en el job `release`:** el binario publicado ejecuta
+      `--beta-report` headless en el runner y debe salir con código 0 y
+      escribir el informe. La GUI no se puede ejercitar sin un escritorio
+      interactivo; ésta es la comprobación automática honesta de que el
+      binario arranca en una máquina limpia.
+
+    El workspace sube a **0.3.2** y esta desviación se publica como release
+    `v0.3.2`, cuyas notas ordenan las descargas por sistema y tipo de
+    archivo (Setup → MSI → ZIP → ejecutables → fuentes; Linux/macOS sin
+    build, porque WASAPI es exclusivo de Windows).
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -1098,7 +1153,7 @@ Todas están justificadas y son reversibles en una línea:
 
 ---
 
-## 5. Cierre del proyecto (hitos M1–M20)
+## 5. Cierre del proyecto (hitos M1–M21)
 
 Los hitos de Products 1–3, los ajustes posteriores y el cierre de huecos
 respecto al documento canónico se completaron en la rama
@@ -1127,17 +1182,18 @@ mutantes muertos y notas actualizadas:
 | M18 | `5111619` | `cargo fmt --all --check` también vinculante (51): el runner de Windows aplica el formato canónico y lo versiona, el árbol queda rustfmt-limpio en 61 archivos y se reescriben los 22 patrones de mutantes que el formateo movió | 19 ejecuciones / 2025 tests | 430/430 |
 | M19 | este commit | Sección **Beta Test** (52): informe Markdown de autodiagnóstico con mediciones reales (endpoint, loopback, handler de cambio de dispositivo, sesiones, rampa de ducking, latencia, CPU, perfiles, rotación de `crash.log`, watchdog) desde Ajustes o `--beta-report`; workspace 0.3.0 y release `v0.3.0` | 19 ejecuciones / 2124 tests | 430/430 |
 | M20 | este commit | Arranque visible e instancia única en Windows (53): ventana mostrada antes de arrancar el audio, mutex de instancia única que activa la ventana existente, `startup.log` + `MessageBoxW` ante fallo fatal, `--minimized` honesto sin bandeja; botón **Update** con chequeo en segundo plano contra GitHub Releases e instalación por el MSI (`MajorUpgrade`); firma Authenticode en CI condicionada a los secrets del certificado; VERSIONINFO sincronizada; workspace 0.3.1 y release `v0.3.1` | 19 ejecuciones / 2164 tests | 430/430 |
+| M21 | este commit | Ventana primero de verdad + Setup de Inno (54): la ventana se muestra antes de perfil/motor/hilos y `engine.start()` corre en su propio hilo, así ningún cuelgue de audio puede esconder la app; el informe Beta incrusta la cola de `startup.log` y el probe del endpoint lleva timeout; nuevo instalador `RustMixer-Setup-<versión>-x64.exe` (Inno) que cierra instancias vivas antes de instalar/desinstalar; CRT estático (sin prerrequisitos); smoke test `--beta-report` en CI; workspace 0.3.2 y release `v0.3.2` | 19 ejecuciones / 2174 tests | 430/430 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2164 tests, todas
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2174 tests, todas
   verdes**: rm-dsp 64; rm-audio 161, 176 con `clap-plugins` y 161 con
   `diagnostics`; rm-config 55; rm-ipc 33; rm-chat 2 sin feature y 36 con
-  `chat`; rm-watchdog 3; rm-ui 136 base, 149 con `ipc-api`, 140 con
-  `soundboard`, 156 con `soundboard,ipc-api`, 136 con `exclusive-mode`, 150 con
-  `exclusive-mode,ipc-api`, 151 con `chat`, 164 con `chat,ipc-api`, 139 con
-  `clap-plugins` y 152 con `clap-plugins,ipc-api` (cuatro tests nuevos: versión
-  del actualizador y ventana oculta sólo con bandeja).
+  `chat`; rm-watchdog 3; rm-ui 137 base, 150 con `ipc-api`, 141 con
+  `soundboard`, 157 con `soundboard,ipc-api`, 137 con `exclusive-mode`, 151 con
+  `exclusive-mode,ipc-api`, 152 con `chat`, 165 con `chat,ipc-api`, 140 con
+  `clap-plugins` y 153 con `clap-plugins,ipc-api` (un test nuevo sobre los 2164
+  de la desviación 53: la cola de `startup.log` del informe Beta).
 - `python3 tools/linux-verify/mutate.py` → **430/430 mutantes muertos**, sin patrones
   perdidos (`MISS`) ni supervivientes. Los 30 mutantes de la tanda m400–m430
   cubren lo añadido en esta ronda: política de reintento del cliente de

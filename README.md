@@ -79,17 +79,25 @@ summary at the end, so a beta tester only has to send that one file back
   release page; the `.msi` there upgrades the installation in place
   (Windows `MajorUpgrade`). There is no silent self-install: the UAC prompt
   of the installer is never bypassed.
-- **Uninstall:** use *Settings → Apps → RustMixer → Uninstall* — the MSI
-  removes the binaries, the Start Menu shortcut and its registry marker.
-  If you enabled autostart with `rustmixer.exe --enable-autostart`, run
+- **Install:** use `RustMixer-Setup-<version>-x64.exe` (recommended): it
+  closes any running instance first, so upgrading always replaces the
+  binaries, and it needs no prerequisites (static CRT). The `.msi` does
+  the same job for managed deployments but cannot replace an exe that is
+  currently running.
+- **Uninstall:** *Settings → Apps → RustMixer → Uninstall* (either
+  installer). If you enabled autostart with
+  `rustmixer.exe --enable-autostart`, run
   `rustmixer.exe --disable-autostart` first so the `Run` entry is removed
-  too (the per-machine installer cannot delete values from your `HKCU`).
-- **Startup problems:** every launch appends breadcrumbs to
-  `<logs>/startup.log`; a fatal startup error raises a message box and is
-  recorded there as `FATAL …`. Attach that file (together with the Beta
-  Test report) when asking for help. Launching the app while it already
-  runs minimized in the tray brings the existing window to the front
-  instead of starting a second copy.
+  too (the per-machine installers cannot delete values from your `HKCU`).
+- **Startup problems:** the window is shown before anything else can
+  block, and every launch appends breadcrumbs to `<logs>/startup.log`
+  (a fatal error also raises a message box). The Beta Test report embeds
+  the tail of that log — send the report file when asking for help. If
+  you upgrade from 0.3.0/0.3.1 with the app stuck, end its task in Task
+  Manager once (`RustMixer Native Windows Au…`); the new Setup handles
+  leftovers automatically from then on. Launching the app while it
+  already runs minimized in the tray brings the existing window to the
+  front instead of starting a second copy.
 
 ### Offline verification harness (Linux)
 

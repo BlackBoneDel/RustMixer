@@ -8,8 +8,9 @@
 //! synthetic ducking-ramp self-test (the attack must be gradual — regression
 //! of the overshoot-guard bug fixed in deviation 50), theoretical block
 //! latency, process CPU since start, profile loadability, `crash.log`
-//! rotation state and the presence of `rm-watchdog.exe` next to the
-//! executable.
+//! rotation state, the presence of `rm-watchdog.exe` next to the executable
+//! and the tail of `startup.log` (how far the last GUI startup got — the
+//! section that explains a window that never appeared).
 //!
 //! The report is written to `<logs>/beta-report-<timestamp>.md` (or to the
 //! path given by `--beta-report[=PATH]` / `RUSTMIXER_BETA_REPORT`) so the
@@ -55,6 +56,14 @@ pub struct BetaContext {
     /// Cargo features compiled into this binary (e.g. `"chat"`, `"soundboard"`).
     pub features: Vec<String>,
 }
+
+/// How long the endpoint probe may take before the report gives up on it:
+/// a wedged audio service must not hang the diagnostic report itself.
+const ENDPOINT_PROBE_TIMEOUT_MS: u64 = 5_000;
+
+/// Number of `startup.log` lines embedded in the report (the tail that
+/// shows how far the last startup got).
+const STARTUP_TAIL_LINES: usize = 20;
 
 /// Measured attack ramp of the ducking processor (synthetic self-test).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,6 +121,9 @@ pub struct BetaReport {
     pub crash_logs_pending_prune: usize,
     /// Whether the logs directory exists.
     pub logs_dir_exists: bool,
+    /// Last lines of `<logs>/startup.log` (startup breadcrumbs written by
+    /// `main::startup_checkpoint`; empty when the file does not exist yet).
+    pub startup_log_tail: Vec<String>,
     /// Whether the watchdog executable sits next to the main executable.
     pub watchdog_present: bool,
     /// Ducking attack self-test measurement.
@@ -219,6 +231,42 @@ fn count_profile_files(dir: &Path) -> usize {
 }
 
 /// Returns `(rotated count, pending prune count)` for the logs directory.
+/// Opens the default render endpoint on a helper thread with a hard
+/// timeout, returning its buffer length in frames.
+///
+/// The probe talks to the Windows audio service; on a wedged driver it can
+/// block indefinitely, which must not hang the diagnostic report itself.
+fn probe_endpoint_buffer() -> Result<u32, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = rm_audio::beta::probe_default_render_endpoint()
+            .map(|summary| summary.buffer_frames)
+            .map_err(|error| error.to_string());
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(ENDPOINT_PROBE_TIMEOUT_MS)) {
+        Ok(result) => result,
+        Err(_) => Err(
+            "sin respuesta tras 5 s: el servicio de audio puede estar colgado".to_owned(),
+        ),
+    }
+}
+
+/// Reads the last [`STARTUP_TAIL_LINES`] lines of `<logs_dir>/startup.log`
+/// (the breadcrumbs written by `main::startup_checkpoint`); returns an
+/// empty vec when the file does not exist or cannot be read.
+fn read_startup_tail(logs_dir: &Path) -> Vec<String> {
+    let Ok(content) = std::fs::read_to_string(logs_dir.join("startup.log")) else {
+        return Vec::new();
+    };
+    let total = content.lines().count();
+    content
+        .lines()
+        .skip(total.saturating_sub(STARTUP_TAIL_LINES))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
 fn crash_log_state(logs_dir: &Path) -> (usize, usize) {
     let Ok(entries) = std::fs::read_dir(logs_dir) else {
         return (0, 0);
@@ -265,11 +313,11 @@ pub fn collect(context: BetaContext) -> BetaReport {
     let epoch_secs = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    let (endpoint_buffer_frames, endpoint_error) =
-        match rm_audio::beta::probe_default_render_endpoint() {
-            Ok(summary) => (Some(summary.buffer_frames), None),
-            Err(error) => (None, Some(error.to_string())),
-        };
+    let (endpoint_buffer_frames, endpoint_error) = match probe_endpoint_buffer() {
+        Ok(frames) => (Some(frames), None),
+        Err(error) => (None, Some(error)),
+    };
+    let startup_log_tail = read_startup_tail(&context.paths.logs);
     let profile_path = context
         .paths
         .profiles
@@ -303,6 +351,7 @@ pub fn collect(context: BetaContext) -> BetaReport {
         rotated_crash_logs,
         crash_logs_pending_prune,
         logs_dir_exists: context.paths.logs.is_dir(),
+        startup_log_tail,
         watchdog_present: watchdog_present(),
         ducking: measure_ducking_attack(),
         context,
@@ -498,6 +547,29 @@ pub fn render_markdown(report: &BetaReport) -> String {
     };
     lines.push(format!("- [INFO] Features compiladas: {features}"));
     lines.push(String::new());
+    lines.push("## Arranque (`startup.log`)".to_owned());
+    lines.push(String::new());
+    if report.startup_log_tail.is_empty() {
+        lines.push(
+            "- [INFO] Sin `startup.log` todavía: esta ejecución headless no deja migas (la app GUI las escribe al arrancar)."
+                .to_owned(),
+        );
+    } else {
+        lines.push(format!(
+            "- [INFO] Último checkpoint del arranque: `{}`.",
+            report
+                .startup_log_tail
+                .last()
+                .map_or("", String::as_str)
+        ));
+        lines.push(String::new());
+        lines.push("```text".to_owned());
+        for line in &report.startup_log_tail {
+            lines.push(line.clone());
+        }
+        lines.push("```".to_owned());
+    }
+    lines.push(String::new());
     lines.push("## Resultado".to_owned());
     lines.push(String::new());
     let text = lines.join("\n");
@@ -607,12 +679,30 @@ mod tests {
             "## Rendimiento",
             "## Perfiles y logs",
             "## Distribución",
+            "## Arranque (`startup.log`)",
             "## Resultado",
             "[OK] Ducking",
             "Spotify",
         ] {
             assert!(markdown.contains(needle), "missing {needle}:\n{markdown}");
         }
+    }
+
+    #[test]
+    fn startup_tail_keeps_only_the_last_lines() {
+        let dir = std::env::temp_dir().join("rustmixer-beta-startup-tail");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let body = (0..30)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(dir.join("startup.log"), body).expect("fixture log");
+        let tail = read_startup_tail(&dir);
+        assert_eq!(tail.len(), STARTUP_TAIL_LINES);
+        assert_eq!(tail.first().map_or("", String::as_str), "line-10");
+        assert_eq!(tail.last().map_or("", String::as_str), "line-29");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

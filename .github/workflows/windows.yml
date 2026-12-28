@@ -79,6 +79,10 @@ jobs:
           }
 
       - name: cargo build (release)
+        env:
+          # Static CRT: the shipped binaries need no VC++ redistributable,
+          # so the Setup installer truly has zero prerequisites (deviation 54).
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           $log = "build.log"
           cargo build --release --workspace --all-features *>&1 | Tee-Object -FilePath $log
@@ -164,6 +168,18 @@ jobs:
         with:
           name: rustmixer-windows
           path: dist
+
+      - name: Smoke test (headless Beta report runs and exits cleanly)
+        shell: pwsh
+        run: |
+          # Proves the shipped binary starts, loads its profile and writes
+          # the diagnostic report on a clean runner. The GUI itself cannot
+          # be exercised headless (no interactive desktop); see deviation 54.
+          $report = Join-Path $env:RUNNER_TEMP "beta-smoke.md"
+          $proc = Start-Process -FilePath "dist\rustmixer.exe" -ArgumentList "--beta-report=$report" -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) { throw "beta-report smoke failed with exit code $($proc.ExitCode)" }
+          if (-not (Test-Path $report)) { throw "beta report was not written" }
+          Write-Host "smoke OK: beta report written"
 
       - name: Prepare code signing (optional, needs WINDOWS_CODESIGN_PFX secret)
         if: ${{ env.CODESIGN_PFX_B64 != '' }}
@@ -265,18 +281,47 @@ jobs:
           }
           if (-not $ok) { exit 1 }
 
+      - name: Build Setup with Inno Setup (deviation 54)
+        shell: pwsh
+        env:
+          RELEASE_TAG_INPUT: ${{ github.event.inputs.release_tag }}
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF -replace '^refs/tags/', '' } else { $env:RELEASE_TAG_INPUT }
+          if (-not $tag) { $tag = "0.0.0" }
+          $version = $tag.TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            Write-Host "Tag '$tag' is not a X.Y.Z version; falling back to 0.0.0 for the Setup"
+            $version = "0.0.0"
+          }
+          $sourceDir = (Resolve-Path dist).Path
+          Copy-Item LICENSE (Join-Path $sourceDir "LICENSE") -Force
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          & $iscc "/DVersion=$version" "/DSrcDir=$sourceDir" "packaging\inno\RustMixer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed ($LASTEXITCODE)" }
+          Get-Item "dist/RustMixer-Setup-$version-x64.exe" | Select-Object Name, Length | Write-Host
+
       - name: Sign installer (Authenticode)
         if: ${{ env.CODESIGN_PFX_B64 != '' }}
         shell: pwsh
         run: |
+          $targets = @()
           $msi = Get-ChildItem dist -Filter "RustMixer-*-x64.msi" | Select-Object -First 1
           if (-not $msi) { throw "MSI not found in dist" }
-          & $env:SIGNTOOL_PATH sign /fd SHA256 /f $env:CODESIGN_PFX_PATH /p $env:CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $msi.FullName
-          if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for the MSI: $LASTEXITCODE" }
-          & $env:SIGNTOOL_PATH verify /pa $msi.FullName
-          if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for the MSI: $LASTEXITCODE" }
+          $targets += $msi.FullName
+          $setup = Get-ChildItem dist -Filter "RustMixer-Setup-*-x64.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Setup exe not found in dist" }
+          $targets += $setup.FullName
+          foreach ($file in $targets) {
+            & $env:SIGNTOOL_PATH sign /fd SHA256 /f $env:CODESIGN_PFX_PATH /p $env:CODESIGN_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $file
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for ${file}: $LASTEXITCODE" }
+            & $env:SIGNTOOL_PATH verify /pa $file
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for ${file}: $LASTEXITCODE" }
+            Write-Host "signed: $file"
+          }
           Remove-Item $env:CODESIGN_PFX_PATH -ErrorAction SilentlyContinue
-          Write-Host "signed: $($msi.Name)"
 
       - name: Publish release
         shell: pwsh
@@ -288,29 +333,32 @@ jobs:
           if (-not $tag) { throw "no release tag" }
           Write-Host "Publishing release $tag"
           $notes = @'
-          RustMixer — first Windows build produced on GitHub Actions (windows-latest).
+          RustMixer — Windows build produced on GitHub Actions (windows-latest).
+          Downloads, ordered by system and file type:
+          - Windows 10/11 (64-bit) — RustMixer-Setup-<version>-x64.exe — Inno Setup installer (recommended: closes a running instance first so the exe can be replaced; uninstaller included; no prerequisites)
+          - Windows 10/11 (64-bit) — RustMixer-<version>-x64.msi — WiX/MSI installer (§0.7; in-place MajorUpgrade, for managed deployments; uninstaller included)
+          - Windows 10/11 (64-bit) — RustMixer-portable-win-x64.zip — portable zip (§0.7); Stream Bus disabled
+          - Windows 10/11 (64-bit) — rustmixer.exe + rm-watchdog.exe — loose binaries (keep them together)
+          - Linux / macOS — no build: RustMixer is a native Windows app (WASAPI audio)
+          - packaging/wix/RustMixer.wxs — WiX source for the MSI
+          - packaging/inno/RustMixer.iss — Inno Setup source for the Setup exe
 
-          Contents:
-          - rustmixer.exe — main GUI + audio engine (Slint UI, WASAPI monitor/stream mix)
-          - rm-watchdog.exe — crash watchdog / restart helper
-          - RustMixer-portable-win-x64.zip — portable distribution (§0.7); Stream Bus disabled
-          - RustMixer-<version>-x64.msi — WiX installer (§0.7)
-          - packaging/wix/RustMixer.wxs — WiX source for the installer
-
-          Build: cargo build --release --workspace --all-features (Rust stable, x86_64-pc-windows-msvc).
-          Verified in the same run: cargo check, cargo test, cargo fmt --check, cargo clippy.
+          Build: cargo build --release --workspace --all-features, static CRT (Rust stable, x86_64-pc-windows-msvc).
+          Verified in the same run: cargo check, cargo test, cargo fmt --check, cargo clippy, headless --beta-report smoke test.
           '@
           $assets = @("dist/rustmixer.exe", "dist/rm-watchdog.exe", "dist/RustMixer-portable-win-x64.zip")
           $msi = Get-ChildItem dist -Filter "RustMixer-*-x64.msi"
           $assets += ($msi | ForEach-Object { $_.FullName })
+          $setupExe = Get-ChildItem dist -Filter "RustMixer-Setup-*-x64.exe"
+          $assets += ($setupExe | ForEach-Object { $_.FullName })
           # Drop stale MSI assets (e.g. an older version name) before uploading.
           gh release view $tag --json assets -q '.assets[].name' --repo $env:GITHUB_REPOSITORY 2>$null |
-            Where-Object { $_ -like "RustMixer-*-x64.msi" -and ($msi.Name -notcontains $_) } |
+            Where-Object { (($_ -like "RustMixer-*-x64.msi") -and ($msi.Name -notcontains $_)) -or (($_ -like "RustMixer-Setup-*-x64.exe") -and ($setupExe.Name -notcontains $_)) } |
             ForEach-Object { gh release delete-asset $tag $_ --yes --repo $env:GITHUB_REPOSITORY }
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag exists; uploading assets"
-            gh release upload $tag @assets packaging/wix/RustMixer.wxs --clobber --repo $env:GITHUB_REPOSITORY
+            gh release upload $tag @assets packaging/wix/RustMixer.wxs packaging/inno/RustMixer.iss --clobber --repo $env:GITHUB_REPOSITORY
           } else {
-            gh release create $tag @assets packaging/wix/RustMixer.wxs --title "RustMixer $tag" --notes $notes --repo $env:GITHUB_REPOSITORY
+            gh release create $tag @assets packaging/wix/RustMixer.wxs packaging/inno/RustMixer.iss --title "RustMixer $tag" --notes $notes --repo $env:GITHUB_REPOSITORY
           }
