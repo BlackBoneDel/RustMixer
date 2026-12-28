@@ -183,19 +183,19 @@ fn run_app() -> anyhow::Result<()> {
         tracing::info!("portable mode: Stream Bus disabled (§0.7)");
     }
 
-    let paths = app::default_paths()?;
-    let state = Arc::new(Mutex::new(
-        app::AppState::new(paths, app::DEFAULT_PROFILE_NAME, stream_bus_enabled)
-            .context("loading the active profile")?,
-    ));
-
-    startup_checkpoint("profile loaded");
-
     // Beta Test headless mode (`--beta-report[=PATH]` /
-    // `RUSTMIXER_BETA_REPORT`): write the Markdown report and exit
-    // before any window or audio thread is created, so a beta tester can
-    // produce it from a terminal or a shortcut.
+    // `RUSTMIXER_BETA_REPORT`): write the Markdown report and exit before any
+    // window, single-instance mutex or audio thread exists, so a beta tester
+    // can produce it from a terminal or a shortcut even while the app is
+    // already running — and even when the app cannot open its window at all
+    // (the report embeds the `startup.log` tail, see `beta_report`).
     if options.beta_report.is_some() {
+        let paths = app::default_paths()?;
+        let state = Arc::new(Mutex::new(
+            app::AppState::new(paths, app::DEFAULT_PROFILE_NAME, stream_bus_enabled)
+                .context("loading the active profile")?,
+        ));
+        startup_checkpoint("profile loaded (headless beta)");
         let mut context = {
             let guard = state.lock();
             guard.beta_context()
@@ -214,7 +214,8 @@ fn run_app() -> anyhow::Result<()> {
 
     // Single instance (§0.11 startup experience): a second launch reveals
     // the running instance (tray-minimized apps are otherwise impossible to
-    // reopen by double-clicking) instead of competing with it.
+    // reopen by double-clicking) instead of competing with it. The mutex
+    // call never blocks, so it is safe to take before the window exists.
     let _single_instance = match crate::single_instance::acquire() {
         Some(guard) => guard,
         None => {
@@ -222,6 +223,31 @@ fn run_app() -> anyhow::Result<()> {
             return Ok(());
         },
     };
+
+    // Show the window NOW — before the profile/state, the audio engine, the
+    // soundboard scan or any thread exists. A native window becomes visible
+    // synchronously in `show()` (it does not wait for the event loop), so
+    // even if a later startup step blocks forever — a wedged audio service
+    // is the historical culprit — the user sees the app, can close it, and
+    // `startup.log` pinpoints the exact step it stopped at. The window is
+    // populated by `sync_to_window` below once the state exists (§0.6).
+    let ui = MainWindow::new().context("creating the Slint main window")?;
+    if !options.minimized {
+        match ui.show() {
+            Ok(()) => startup_checkpoint("main window shown"),
+            Err(error) => {
+                tracing::warn!(%error, "could not show the main window early; ui.run() will retry");
+            },
+        }
+    }
+
+    let paths = app::default_paths()?;
+    let state = Arc::new(Mutex::new(
+        app::AppState::new(paths, app::DEFAULT_PROFILE_NAME, stream_bus_enabled)
+            .context("loading the active profile")?,
+    ));
+
+    startup_checkpoint("profile loaded");
 
     // The engine validates the configuration on construction and is kept alive
     // for the whole run. Its master fader/mute handles are attached to the UI
@@ -288,7 +314,6 @@ fn run_app() -> anyhow::Result<()> {
         let _ = state_guard.apply_session_event(&rm_audio::types::SessionEvent::CrashRecovered);
     }
 
-    let ui = MainWindow::new().context("creating the Slint main window")?;
     {
         let state = state.lock();
         state.sync_to_window(&ui);
@@ -327,18 +352,9 @@ fn run_app() -> anyhow::Result<()> {
     #[cfg(feature = "chat")]
     app::wire_chat_callbacks(&ui, Arc::clone(&state), Arc::clone(&chat_bridge));
 
-    // Show the window as soon as it exists and is wired. Everything audio
-    // below (COM session thread, render loop) is degradable and must never
-    // be able to hide the app: a slow or failing endpoint still leaves a
-    // visible, closable window instead of a silent background process.
-    if !options.minimized {
-        match ui.show() {
-            Ok(()) => startup_checkpoint("main window shown"),
-            Err(error) => {
-                tracing::warn!(%error, "could not show the main window explicitly");
-            },
-        }
-    }
+    // The window was already shown before the state/engine existed (see the
+    // top of `run_app`); by now it is fully wired and populated.
+    startup_checkpoint("callbacks wired; window shown");
 
     // Background update check (Settings → Update): the result lands through
     // this channel and the UI timer applies it (notice banner + status).
@@ -362,13 +378,21 @@ fn run_app() -> anyhow::Result<()> {
             },
         };
 
-    // Starting the render loop is degradable (§9.2): a missing endpoint is
-    // logged and the UI keeps running with silent output.
-    if let Err(error) = engine.start() {
-        tracing::warn!(%error, "audio engine did not start; continuing silently");
+    // Starting the render loop is degradable (§9.2) and runs on its own
+    // thread: `start()` builds the mixer synchronously before spawning the
+    // render thread, and a wedged audio service must never freeze the
+    // already-visible window. Endpoint failures surface through the usual
+    // render-thread logs and silent output.
+    {
+        let engine_for_start = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            if let Err(error) = engine_for_start.start() {
+                tracing::warn!(%error, "audio engine did not start; continuing silently");
+            }
+        });
     }
 
-    startup_checkpoint("audio engine start attempted");
+    startup_checkpoint("audio engine start thread spawned");
 
     // Product 2 capture controller (thread #5 supervisor): keeps one process
     // loopback worker per live session, gated on the Windows build (§11.11).
