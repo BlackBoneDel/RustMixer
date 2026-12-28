@@ -230,7 +230,6 @@ fn count_profile_files(dir: &Path) -> usize {
         .count()
 }
 
-/// Returns `(rotated count, pending prune count)` for the logs directory.
 /// Opens the default render endpoint on a helper thread with a hard
 /// timeout, returning its buffer length in frames.
 ///
@@ -267,6 +266,7 @@ fn read_startup_tail(logs_dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Returns `(rotated count, pending prune count)` for the logs directory.
 fn crash_log_state(logs_dir: &Path) -> (usize, usize) {
     let Ok(entries) = std::fs::read_dir(logs_dir) else {
         return (0, 0);
