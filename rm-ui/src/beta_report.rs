@@ -246,9 +246,9 @@ fn probe_endpoint_buffer() -> Result<u32, String> {
     });
     match rx.recv_timeout(std::time::Duration::from_millis(ENDPOINT_PROBE_TIMEOUT_MS)) {
         Ok(result) => result,
-        Err(_) => Err(
-            "sin respuesta tras 5 s: el servicio de audio puede estar colgado".to_owned(),
-        ),
+        Err(_) => {
+            Err("sin respuesta tras 5 s: el servicio de audio puede estar colgado".to_owned())
+        },
     }
 }
 
@@ -557,10 +557,7 @@ pub fn render_markdown(report: &BetaReport) -> String {
     } else {
         lines.push(format!(
             "- [INFO] Último checkpoint del arranque: `{}`.",
-            report
-                .startup_log_tail
-                .last()
-                .map_or("", String::as_str)
+            report.startup_log_tail.last().map_or("", String::as_str)
         ));
         lines.push(String::new());
         lines.push("```text".to_owned());
