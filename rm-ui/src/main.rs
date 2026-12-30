@@ -100,6 +100,7 @@ mod soundboard;
 mod theme;
 mod updater;
 mod watchdog_launcher;
+mod window_guard;
 
 #[cfg(test)]
 mod test_platform;
@@ -239,6 +240,11 @@ fn run_app() -> anyhow::Result<()> {
                 tracing::warn!(%error, "could not show the main window early; ui.run() will retry");
             },
         }
+        // Belt and braces (deviation 55): if the native window still ends
+        // up hidden, minimized or off-screen, the watchdog forces it to
+        // the centre a few seconds from now — or says so on screen when
+        // the window does not exist at all.
+        crate::window_guard::spawn_visibility_watchdog();
     }
 
     let paths = app::default_paths()?;
@@ -706,7 +712,7 @@ fn startup_log_dir() -> std::path::PathBuf {
 /// folder as the Beta Test report, to be attached together with it) is how a
 /// tester can see exactly how far the startup got when the window does not
 /// appear.
-fn startup_checkpoint(stage: &str) {
+pub(crate) fn startup_checkpoint(stage: &str) {
     use std::io::Write;
     let dir = startup_log_dir();
     if std::fs::create_dir_all(&dir).is_err() {
@@ -731,7 +737,7 @@ fn startup_checkpoint(stage: &str) {
 
 /// Shows a fatal startup error where a GUI user will actually see it.
 #[cfg(windows)]
-fn show_startup_error(message: &str) {
+pub(crate) fn show_startup_error(message: &str) {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
@@ -760,7 +766,7 @@ fn show_startup_error(message: &str) {
 /// Non-Windows fallback: there is no GUI box to show, so log the error where
 /// the terminal user can read it (the checkpoint above already persisted it).
 #[cfg(not(windows))]
-fn show_startup_error(message: &str) {
+pub(crate) fn show_startup_error(message: &str) {
     tracing::error!(message, "fatal startup error (see logs/startup.log)");
 }
 
