@@ -1122,6 +1122,43 @@ Todas están justificadas y son reversibles en una línea:
     El workspace sube a **0.3.3** y esta desviación se publica como release
     `v0.3.3`.
 
+56. **El vigía va antes de crear la ventana, con relanzamiento
+    auto-reparable:** v0.3.3 siguió sin ventana en el Windows 11 del
+    tester. Revisando el orden de arranque de v0.3.3 se encontró el fallo
+    de lógica: el vigía de visibilidad se lanzaba **después** de
+    `ui.show()`, así que si el hilo principal se quedaba bloqueado dentro
+    de la creación de la ventana nativa —el backend winit sondeando la
+    pila gráfica es el sospechoso principal: proceso vivo, 0 % CPU, unos
+    pocos MB, sin ventana ni mensaje—, el vigía nunca llegaba a existir
+    y el fallo seguía mudo. Verificación cruzada: el CI de v0.3.3
+    compiló el árbol completo, ejecutó el binario publicado (smoke
+    headless e instalado) y probó instalar/desinstalar ambos
+    instaladores, todo verde; el punto ciego restante era la creación
+    de la ventana interactiva, que ningún runner sin escritorio puede
+    ejercitar.
+
+    Correcciones:
+
+    - **El vigía nace antes que la ventana** (justo tras el mutex de
+      instancia única) y comprueba a los ~3 s y de nuevo a los ~12 s:
+      si la ventana existe la fuerza visible en el centro; si sigue
+      sin existir, **relanza el proceso una única vez** con
+      `SLINT_BACKEND=winit-software` (render por CPU, sin crear contexto
+      GPU) pasando los mismos argumentos, sale del proceso colgado y
+      deja que el reemplazo tome el mutex (el `acquire` reintenta
+      durante ~2 s cuando ve la marca `RUSTMIXER_RELAUNCHED`, para no
+      chocar con el padre agonizando). La marca y un backend ya fijado
+      por entorno impiden bucles: si el relanzamiento no aplica, se
+      muestra el mensaje fatal y queda el diagnóstico.
+    - **Checkpoints alrededor de la creación de la ventana**
+      (`creating main window` → `main window object created` →
+      `showing main window` → `main window shown`): la cola de
+      `startup.log` que incrusta el informe Beta enseña ahora en qué
+      llamada exacta se bloquea un arranque roto.
+
+    El workspace sube a **0.3.4** y esta desviación se publica como release
+    `v0.3.4`.
+
 ---
 
 ## 4. Próximos pasos recomendados
@@ -1191,7 +1228,7 @@ Todas están justificadas y son reversibles en una línea:
 
 ---
 
-## 5. Cierre del proyecto (hitos M1–M22)
+## 5. Cierre del proyecto (hitos M1–M23)
 
 Los hitos de Products 1–3, los ajustes posteriores y el cierre de huecos
 respecto al documento canónico se completaron en la rama
@@ -1222,17 +1259,18 @@ mutantes muertos y notas actualizadas:
 | M20 | este commit | Arranque visible e instancia única en Windows (53): ventana mostrada antes de arrancar el audio, mutex de instancia única que activa la ventana existente, `startup.log` + `MessageBoxW` ante fallo fatal, `--minimized` honesto sin bandeja; botón **Update** con chequeo en segundo plano contra GitHub Releases e instalación por el MSI (`MajorUpgrade`); firma Authenticode en CI condicionada a los secrets del certificado; VERSIONINFO sincronizada; workspace 0.3.1 y release `v0.3.1` | 19 ejecuciones / 2164 tests | 430/430 |
 | M21 | este commit | Ventana primero de verdad + Setup de Inno (54): la ventana se muestra antes de perfil/motor/hilos y `engine.start()` corre en su propio hilo, así ningún cuelgue de audio puede esconder la app; el informe Beta incrusta la cola de `startup.log` y el probe del endpoint lleva timeout; nuevo instalador `RustMixer-Setup-<versión>-x64.exe` (Inno) que cierra instancias vivas antes de instalar/desinstalar; CRT estático (sin prerrequisitos); smoke test `--beta-report` en CI; workspace 0.3.2 y release `v0.3.2` | 19 ejecuciones / 2174 tests | 430/430 |
 | M22 | este commit | Vigía de visibilidad de la ventana y prueba real de instalación en CI (55): un hilo comprueba a los 3 s que la ventana existe y está en pantalla (la fuerza al centro si está oculta/minimizada/fuera; avisa si no existe); el CI instala, ejecuta y desinstala MSI y Setup en el runner verificando que no queda nada; workspace 0.3.3 y release `v0.3.3` | 19 ejecuciones / 2194 tests | 430/430 |
+| M23 | este commit | El vigía va antes de crear la ventana, con relanzamiento auto-reparable (56): se lanza antes de `MainWindow::new()`, comprueba a los ~3 s y ~12 s, y si la creación se cuelga (backend/GPU) relanza una vez con `SLINT_BACKEND=winit-software` y sale del proceso colgado (reintento del mutex en el hijo); checkpoints alrededor de la creación para pinchar el bloqueo exacto en `startup.log`; workspace 0.3.4 y release `v0.3.4` | 19 ejecuciones / 2204 tests | 430/430 |
 
 ### Estado final de verificación
 
-- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2194 tests, todas
+- `bash tools/linux-verify/run-tests.sh` → **19 ejecuciones, 2204 tests, todas
   verdes**: rm-dsp 64; rm-audio 161, 176 con `clap-plugins` y 161 con
   `diagnostics`; rm-config 55; rm-ipc 33; rm-chat 2 sin feature y 36 con
-  `chat`; rm-watchdog 3; rm-ui 139 base, 152 con `ipc-api`, 143 con
-  `soundboard`, 159 con `soundboard,ipc-api`, 139 con `exclusive-mode`, 153 con
-  `exclusive-mode,ipc-api`, 154 con `chat`, 167 con `chat,ipc-api`, 142 con
-  `clap-plugins` y 155 con `clap-plugins,ipc-api` (dos tests nuevos sobre los
-  2174 de la desviación 54: el centrado de ventana del vigía de visibilidad).
+  `chat`; rm-watchdog 3; rm-ui 140 base, 153 con `ipc-api`, 144 con
+  `soundboard`, 160 con `soundboard,ipc-api`, 140 con `exclusive-mode`, 154 con
+  `exclusive-mode,ipc-api`, 155 con `chat`, 168 con `chat,ipc-api`, 143 con
+  `clap-plugins` y 156 con `clap-plugins,ipc-api` (un test nuevo sobre los
+  2194 de la desviación 55: la decisión de relanzamiento del vigía).
 - `python3 tools/linux-verify/mutate.py` → **430/430 mutantes muertos**, sin patrones
   perdidos (`MISS`) ni supervivientes. Los 30 mutantes de la tanda m400–m430
   cubren lo añadido en esta ronda: política de reintento del cliente de

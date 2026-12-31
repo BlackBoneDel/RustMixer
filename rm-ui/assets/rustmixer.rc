@@ -10,8 +10,8 @@
 
 // VERSION METADATA (VERSIONINFO)
 1 VERSIONINFO
-FILEVERSION    0,3,3,0
-PRODUCTVERSION 0,3,3,0
+FILEVERSION    0,3,4,0
+PRODUCTVERSION 0,3,4,0
 FILEFLAGSMASK  0x3fL
 FILEFLAGS      0x0L
 FILEOS         0x40004L
@@ -24,12 +24,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "RustMixer Contributors\0"
             VALUE "FileDescription",  "RustMixer Native Windows Audio Session Mixer\0"
-            VALUE "FileVersion",      "0.3.3.0\0"
+            VALUE "FileVersion",      "0.3.4.0\0"
             VALUE "InternalName",     "rustmixer\0"
             VALUE "LegalCopyright",   "Copyright 2026 RustMixer Contributors\0"
             VALUE "OriginalFilename", "rustmixer.exe\0"
             VALUE "ProductName",      "RustMixer\0"
-            VALUE "ProductVersion",   "0.3.3\0"
+            VALUE "ProductVersion",   "0.3.4\0"
         END
     END
     BLOCK "VarFileInfo"
