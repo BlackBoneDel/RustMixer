@@ -232,19 +232,26 @@ fn run_app() -> anyhow::Result<()> {
     // is the historical culprit — the user sees the app, can close it, and
     // `startup.log` pinpoints the exact step it stopped at. The window is
     // populated by `sync_to_window` below once the state exists (§0.6).
-    let ui = MainWindow::new().context("creating the Slint main window")?;
     if !options.minimized {
+        // Visibility watchdog (deviations 55-56): spawned BEFORE the window
+        // is created, so even a main thread blocked inside native window
+        // creation is covered — it forces the window back to the screen
+        // when hidden, or relaunches once with software rendering when
+        // creation wedges (see `window_guard`).
+        crate::window_guard::spawn_visibility_watchdog();
+    }
+
+    startup_checkpoint("creating main window");
+    let ui = MainWindow::new().context("creating the Slint main window")?;
+    startup_checkpoint("main window object created");
+    if !options.minimized {
+        startup_checkpoint("showing main window");
         match ui.show() {
             Ok(()) => startup_checkpoint("main window shown"),
             Err(error) => {
                 tracing::warn!(%error, "could not show the main window early; ui.run() will retry");
             },
         }
-        // Belt and braces (deviation 55): if the native window still ends
-        // up hidden, minimized or off-screen, the watchdog forces it to
-        // the centre a few seconds from now — or says so on screen when
-        // the window does not exist at all.
-        crate::window_guard::spawn_visibility_watchdog();
     }
 
     let paths = app::default_paths()?;
