@@ -100,13 +100,13 @@ fn platform_spawn() {}
 /// `false` when no window with our title exists at all.
 #[cfg(windows)]
 fn ensure_main_window_visible() -> bool {
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetSystemMetrics, GetWindowRect, IsIconic, IsWindowVisible, SM_CXSCREEN,
-        SM_CYSCREEN, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SetForegroundWindow, SetWindowPos,
-        ShowWindow, HWND_TOP,
+        FindWindowW, GetSystemMetrics, GetWindowRect, IsIconic, IsWindowVisible,
+        SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOP, SM_CXSCREEN, SM_CYSCREEN,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE,
     };
-    use windows::core::PCWSTR;
 
     let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain([0]).collect();
     // SAFETY: a null class name matches any class; `title` is NUL-terminated
@@ -118,12 +118,8 @@ fn ensure_main_window_visible() -> bool {
     };
 
     // SAFETY: both calls only read OS state.
-    let (screen_w, screen_h) = unsafe {
-        (
-            GetSystemMetrics(SM_CXSCREEN),
-            GetSystemMetrics(SM_CYSCREEN),
-        )
-    };
+    let (screen_w, screen_h) =
+        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let mut rect = RECT::default();
     // SAFETY: `rect` is a live, aligned local the API writes into.
     let rect_ok = unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok();
@@ -135,11 +131,10 @@ fn ensure_main_window_visible() -> bool {
     } else {
         (0, 0)
     };
-    let off_screen = rect_ok
-        && (rect.left < 0 || rect.top < 0 || rect.left >= screen_w || rect.top >= screen_h);
+    let off_screen =
+        rect_ok && (rect.left < 0 || rect.top < 0 || rect.left >= screen_w || rect.top >= screen_h);
     // SAFETY: both calls only read OS state.
-    let (visible, iconic) =
-        unsafe { (IsWindowVisible(hwnd).as_bool(), IsIconic(hwnd).as_bool()) };
+    let (visible, iconic) = unsafe { (IsWindowVisible(hwnd).as_bool(), IsIconic(hwnd).as_bool()) };
     if visible && !iconic && !off_screen {
         crate::startup_checkpoint("visibility watchdog: main window visible");
         return true;
