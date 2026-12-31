@@ -323,6 +323,52 @@ jobs:
           }
           Remove-Item $env:CODESIGN_PFX_PATH -ErrorAction SilentlyContinue
 
+      - name: Smoke install/uninstall (MSI and Setup)
+        shell: pwsh
+        run: |
+          # Proves both installers actually install, run (headless beta
+          # smoke from the installed path) and uninstall on a clean runner,
+          # each leaving the install directory empty. Dev 54/55: the MSI
+          # cannot replace a running exe and the Setup must kill the
+          # instance first — both paths run here against the final
+          # artifacts (signed when a certificate is configured).
+          function Invoke-ProcessWait {
+            param([string]$File, [string[]]$ArgumentList)
+            $process = Start-Process -FilePath $File -ArgumentList $ArgumentList -Wait -PassThru -NoNewWindow
+            return $process.ExitCode
+          }
+          $installDir = "C:\Program Files\RustMixer"
+          $exe = Join-Path $installDir "rustmixer.exe"
+          $report = Join-Path $env:RUNNER_TEMP "installed-smoke.md"
+
+          $msi = Get-ChildItem dist -Filter "RustMixer-*-x64.msi" | Select-Object -First 1
+          if (-not $msi) { throw "MSI not found in dist" }
+          $code = Invoke-ProcessWait "msiexec.exe" @("/i", $msi.FullName, "/qn", "/norestart", "/l*v", "msi-install.log")
+          if ($code -ne 0) { throw "MSI install failed ($code); see msi-install.log" }
+          if (-not (Test-Path $exe)) { throw "MSI install did not produce $exe" }
+          $code = Invoke-ProcessWait $exe @("--beta-report=$report")
+          if ($code -ne 0) { throw "installed app (MSI) beta smoke failed ($code)" }
+          Write-Host "MSI install + installed-app smoke OK"
+          $code = Invoke-ProcessWait "msiexec.exe" @("/x", $msi.FullName, "/qn", "/norestart")
+          if ($code -ne 0) { throw "MSI uninstall failed ($code)" }
+          if (Test-Path $exe) { throw "MSI uninstall left $exe behind" }
+          Write-Host "MSI uninstall OK"
+
+          $setup = Get-ChildItem dist -Filter "RustMixer-Setup-*-x64.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Setup exe not found in dist" }
+          $code = Invoke-ProcessWait $setup.FullName @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+          if ($code -ne 0) { throw "Setup install failed ($code)" }
+          if (-not (Test-Path $exe)) { throw "Setup install did not produce $exe" }
+          $unins = Join-Path $installDir "unins000.exe"
+          if (-not (Test-Path $unins)) { throw "Setup did not register its uninstaller ($unins)" }
+          $code = Invoke-ProcessWait $exe @("--beta-report=$report")
+          if ($code -ne 0) { throw "installed app (Setup) beta smoke failed ($code)" }
+          Write-Host "Setup install + uninstaller present + installed-app smoke OK"
+          $code = Invoke-ProcessWait $unins @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+          if ($code -ne 0) { throw "Setup uninstall failed ($code)" }
+          if (Test-Path $exe) { throw "Setup uninstall left $exe behind" }
+          Write-Host "Setup uninstall OK"
+
       - name: Publish release
         shell: pwsh
         env:

@@ -85,13 +85,17 @@ summary at the end, so a beta tester only has to send that one file back
   the same job for managed deployments but cannot replace an exe that is
   currently running.
 - **Uninstall:** *Settings → Apps → RustMixer → Uninstall* (either
-  installer). If you enabled autostart with
+  installer; the Setup also leaves its `unins000.exe` in the install
+  folder). The CI release job installs and uninstalls both installers
+  on a clean runner to prove they work. If you enabled autostart with
   `rustmixer.exe --enable-autostart`, run
   `rustmixer.exe --disable-autostart` first so the `Run` entry is removed
   too (the per-machine installers cannot delete values from your `HKCU`).
 - **Startup problems:** the window is shown before anything else can
-  block, and every launch appends breadcrumbs to `<logs>/startup.log`
-  (a fatal error also raises a message box). The Beta Test report embeds
+  block, a visibility watchdog forces it back to the centre of the
+  screen if it ever ends up hidden or off-screen, and every launch
+  appends breadcrumbs to `<logs>/startup.log` (a fatal error also
+  raises a message box). The Beta Test report embeds
   the tail of that log — send the report file when asking for help. If
   you upgrade from 0.3.0/0.3.1 with the app stuck, end its task in Task
   Manager once (`RustMixer Native Windows Au…`); the new Setup handles
